@@ -1,53 +1,89 @@
 ---
 layout: default
-description: Kai helps you see and control what AI coding agents can access and share, locally on your machine.
+description: "Let AI do the work. Stay in control. See what Claude Code, Codex and Cursor are doing on your Mac, and catch risky actions before they run. Free and open source."
 ---
 <section class="hero">
   <div class="wrap hero-grid">
     <div>
-      <div class="eyebrow">Local security for AI coding agents</div>
-      <h1>Give your agent room to work. <em>Keep your secrets yours.</em></h1>
-      <p class="lead">Kai adds local checks around the tools AI agents use to read files, run commands and connect to the internet.</p>
-      <p class="sublead">Set the boundaries, see the decisions, and keep working with Claude Code, Cursor or Codex.</p>
-      <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai#-get-started">Get Kai on GitHub ↗</a><a class="btn btn-secondary" href="{{ '/blog/' | relative_url }}">Read the blog →</a></div>
-      <div class="meta">Open source · Local first · macOS and Linux CLI</div>
+      <div class="eyebrow">The guardrail for your AI agents</div>
+      <h1 class="hero-title">Let AI do the work.<br><em>Stay in control.</em></h1>
+      <p class="lead">See what your AI agents are doing. Catch risky actions before they run. Keep using the tools you love.</p>
+      <p class="sublead">Works with Claude Code, Codex and Cursor, the way you already use them. Kai's records and checks stay on your Mac.</p>
+      <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai/releases/latest">Download for Mac ↗</a><a class="btn btn-secondary" href="#see-it">See how it works ↓</a></div>
+      <div class="meta">Free · Open source · macOS 13+ · Early preview</div>
+      <p class="signature">Built for freedom.</p>
     </div>
-    <div class="hero-art" aria-hidden="true"><div class="orb"></div><img class="hero-shield" src="{{ '/assets/kai-logo.png' | relative_url }}" alt=""><div class="floating-label label-top"><span class="dot"></span>Agent action<strong>Read private config</strong></div><div class="floating-label label-bottom"><span class="dot"></span>Kai decision<strong>Blocked · protected file</strong></div></div>
+    <figure class="shot hero-shot"><img src="{{ '/assets/screenshots/stop-detail-dark.png' | relative_url }}" width="1120" height="502" alt="Kai's decision sheet: Kai stopped Claude Code reading .env. The file can hold secrets, and your policy protects .env files. Buttons: Allow for this session, Not right, Ask about this, Done."><figcaption>Claude Code tried to read your <code>.env</code>, where passwords and API keys live. Kai stopped it and said why.</figcaption></figure>
   </div>
 </section>
-<section class="section" id="features">
-  <div class="wrap">
-    <div class="section-head"><div><div class="eyebrow">Three useful layers</div><h2>Know what your agent tried.</h2></div><p class="section-intro">Kai is designed to make protective decisions visible and explainable, from tool calls to network destinations.</p></div>
-    <div class="three">
-      <div class="card"><div class="card-number">01 / FILES</div><h3>Guard sensitive paths</h3><p>Agent hooks check supported file reads, edits and shell commands against your protected paths.</p></div>
-      <div class="card"><div class="card-number">02 / CONTENT</div><h3>Catch sensitive text</h3><p>Local rules can detect credentials or company terms and block, redact, replace or warn in supported paths.</p></div>
-      <div class="card"><div class="card-number">03 / NETWORK</div><h3>See unfamiliar hosts</h3><p>On macOS, the network wall notices agent connections outside your allowlist and can apply a destination policy.</p></div>
-    </div>
-  </div>
-</section>
+
 <section class="section">
   <div class="wrap example">
-    <div><div class="eyebrow">A decision you can understand</div><h2>“Why was that blocked?”</h2><p>Kai records the rule and reason for a decision. Current development builds can also keep a redacted excerpt of the attempted action so false positives are easier to spot.</p><a class="btn btn-secondary" href="{{ '/blog/reading-an-agent-block/' | relative_url }}">See how activity works →</a></div>
-    <div class="terminal" role="img" aria-label="Illustrative Kai decision: an agent attempted to read a protected file and Kai blocked it"><div class="term-top"><i></i><i></i><i></i></div><pre><span class="term-muted"># Illustrative example</span>
-<span class="term-lime">Agent</span>     Claude Code
-<span class="term-lime">Action</span>    Read private config
-<span class="term-lime">Policy</span>    Protected path
-<span class="term-red">Verdict</span>   Blocked by Kai
-<span class="term-muted">Reason    File is protected</span></pre></div>
+    <div>
+      <div class="eyebrow">The moment that matters</div>
+      <h2>You asked for a landing page. Did you also hand over your keys?</h2>
+      <p>To do your work, AI agents read files, run commands and connect to the internet. Usually that's exactly what you want. Sometimes an agent reaches for the file where your passwords and API keys live (<code>.env</code>), the keys to your servers, or a command you'd never have approved.</p>
+      <p>When those actions go through your agent's built-in checkpoints, Kai stops them before they run, says why in plain words, and lets you allow only what you intended: one agent, one file, for an hour.</p>
+    </div>
+    <figure class="shot"><img src="{{ '/assets/screenshots/activity-dark.png' | relative_url }}" width="2160" height="1400" loading="lazy" alt="Kai's Activity timeline grouped by session: rows labelled Agent asked to read, write or run, and a Stopped row: Kai stopped Claude Code reading .env."><figcaption>Everything your agents asked to do, with the stops marked.</figcaption></figure>
   </div>
 </section>
+
+<section class="section" id="see-it">
+  <div class="wrap">
+    <div class="section-head"><div><div class="eyebrow">Know what happened while you were away</div><h2>Your connected agents. One place.</h2></div><p class="section-intro">Kai groups what your agents do by session and project, and counts reads, edits, commands and stops. It shows only what each agent reports, and says so when an agent doesn't report something.</p></div>
+    <figure class="shot shot-wide"><img src="{{ '/assets/screenshots/now-dark.png' | relative_url }}" width="2160" height="1400" loading="lazy" alt="Kai's Now page: two Claude Code sessions working in acme-web and api-server, with what each is doing, counts of reads, edits and commands, and a line saying Kai stopped Claude Code reading .env; an idle Cursor session below."></figure>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <div class="wrap">
+    <div class="section-head"><div><div class="eyebrow">Designed for Zero Trust · Zero Wrappers · Zero Friction</div><h2>Build. Don't babysit.</h2></div><p class="section-intro">Three design goals, in plain words. <a href="https://github.com/sameehj/kai#triple-zero-in-plain-words" style="color:var(--lime);text-decoration:underline">What each one does and doesn't promise →</a></p></div>
+    <div class="three">
+      <div class="card"><div class="card-number">01 / ZERO TRUST</div><h3>Clear boundaries.</h3><p>Sensitive actions are checked at your agent's built-in checkpoints instead of trusted blindly. You allow only what you intended, and it expires.</p></div>
+      <div class="card"><div class="card-number">02 / ZERO WRAPPERS</div><h3>Your favorite tools.</h3><p>No special launch command. Claude Code, Codex and Cursor work as before, and Kai connects to them on its own.</p></div>
+      <div class="card"><div class="card-number">03 / ZERO FRICTION</div><h3>Fewer interruptions.</h3><p>Routine work stays with your agent's own approvals. Kai is designed to step in only for risky actions, so you can step away.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap example">
+    <div>
+      <div class="eyebrow">In the menu bar</div>
+      <h2>One glance. Then back to work.</h2>
+      <p>Today's actions, stops and connections, every live session, and the latest stop. Ask Kai "What did Claude Code change today?" and get an answer from Kai's own records, with what it's based on.</p>
+      <p>Kai's decisions come from fixed rules you can read, not from an AI model. No account. Kai's records stay on your Mac.</p>
+    </div>
+    <figure class="shot shot-narrow"><img src="{{ '/assets/screenshots/popover-dark.png' | relative_url }}" width="640" height="788" loading="lazy" alt="Kai's menu-bar popover: 2 working, 1 idle; Connected, hooks OK; today's actions, stops and connections; session rows; the latest stop; Open Kai and an Ask field."></figure>
+  </div>
+</section>
+
 <section class="section">
   <div class="wrap">
-    <div class="section-head"><div><div class="eyebrow">Current state</div><h2>What works today.</h2></div><p class="section-intro">The project documents its limits alongside its features. A hook decision is useful, but it is not an operating-system storage wall.</p></div>
+    <div class="section-head"><div><div class="eyebrow">Honest by design</div><h2>What works today.</h2></div><p class="section-intro">Kai tells you what it can't see. A hook check is useful, but it isn't a sandbox.</p></div>
     <div class="feature-grid">
-      <div class="feature"><div class="feature-icon">✓</div><div><h3>Agent hooks and policy</h3><p>Claude Code and Cursor checks are working and tested. Codex integration is implemented as a preview.</p><span class="status">Working / preview</span></div></div>
-      <div class="feature"><div class="feature-icon">◎</div><div><h3>Activity and audit</h3><p>Local decisions are recorded with reasons. The menu bar app shows recent activity and policy controls.</p><span class="status">Working</span></div></div>
-      <div class="feature"><div class="feature-icon">↗</div><div><h3>Network wall</h3><p>Log mode has been verified on macOS. Block mode exists but still needs full validation.</p><span class="status preview">Validation in progress</span></div></div>
-      <div class="feature"><div class="feature-icon">◇</div><div><h3>Storage wall</h3><p>Operating-system file enforcement through Apple Endpoint Security is planned and requires an entitlement.</p><span class="status planned">Planned</span></div></div>
+      <div class="feature"><div class="feature-icon">✓</div><div><h3>Checks at agent hooks</h3><p>Risky attempts to read passwords and keys, run risky commands or send files elsewhere are stopped before they run, when they go through the agent's hooks. Coverage differs per agent.</p><span class="status">Working</span></div></div>
+      <div class="feature"><div class="feature-icon">◎</div><div><h3>Activity and Ask Kai</h3><p>A local timeline of what agents read, changed and ran, and plain-English answers built from it.</p><span class="status">Working</span></div></div>
+      <div class="feature"><div class="feature-icon">↗</div><div><h3>Internet</h3><p>Optional. Records where agent processes connect. It blocks nothing in this release.</p><span class="status preview">Watch only</span></div></div>
+      <div class="feature"><div class="feature-icon">◇</div><div><h3>Files protection</h3><p>Planned OS-level file protection, including access outside agent hooks. Needs Apple's Endpoint Security entitlement, and will be claimed only after it's verified.</p><span class="status planned">Planned</span></div></div>
     </div>
-    <p class="disclosure" style="margin-top:24px"><strong>Security boundaries matter.</strong> Hook checks only cover actions an agent exposes to its hooks. Scripts that build paths at runtime can still bypass them. Read the <a href="https://github.com/sameehj/kai/blob/master/docs/ESCAPES.md" style="color:var(--lime);text-decoration:underline">escape suite</a> for measured results.</p>
+    <p class="disclosure" style="margin-top:24px"><strong>Where the line is.</strong> Kai checks only what an agent reports to its hooks. A script the agent writes and then runs can get around it. See <a href="https://github.com/sameehj/kai/blob/master/docs/COVERAGE.md" style="color:var(--lime);text-decoration:underline">coverage per agent</a> and the <a href="https://github.com/sameehj/kai/blob/master/docs/ESCAPES.md" style="color:var(--lime);text-decoration:underline">known escapes</a>, with measured results.</p>
   </div>
 </section>
+
+<section class="section">
+  <div class="wrap">
+    <div class="section-head"><div><div class="eyebrow">Get started</div><h2>Install. Open. Keep working.</h2></div><p class="section-intro"><strong style="color:var(--white)">Built for freedom.</strong> Kai helps you delegate more to AI without handing over every decision, and doesn't make decisions for you that it doesn't need to.</p></div>
+    <div class="three">
+      <div class="card"><div class="card-number">01</div><h3>Download</h3><p>Get the installer from the <a href="https://github.com/sameehj/kai/releases/latest" style="color:var(--lime);text-decoration:underline">latest release</a>. Signed and notarized by Apple.</p></div>
+      <div class="card"><div class="card-number">02</div><h3>Open Kai</h3><p>It lives in the menu bar and connects the agents it finds. Using Codex? Run <code>/hooks</code> once and trust Kai's.</p></div>
+      <div class="card"><div class="card-number">03</div><h3>See it work</h3><p>Run <code>kai demo</code> to watch Kai stop an agent reading a fake secret.</p></div>
+    </div>
+    <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai/releases/latest">Download for Mac ↗</a><a class="btn btn-secondary" href="https://github.com/sameehj/kai/issues">Early preview: tell us what got in your way ↗</a></div>
+  </div>
+</section>
+
 <section class="section">
   <div class="wrap">
     <div class="section-head"><div><div class="eyebrow">From the blog</div><h2>Notes from building Kai.</h2></div><a class="btn btn-secondary" href="{{ '/blog/' | relative_url }}">All posts →</a></div>
