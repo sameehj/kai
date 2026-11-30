@@ -1050,6 +1050,8 @@ extension Theme {
 /// a checkmark for 1.5 s. The brief never holds secret values or file contents.
 struct CopyButton: View {
     let text: String
+    /// Tooltip and VoiceOver name ("Copy details", "Copy message", "Copy path").
+    var label: String = "Copy details"
     @State private var copied = false
     @State private var hover = false
     var body: some View {
@@ -1066,7 +1068,7 @@ struct CopyButton: View {
         .buttonStyle(.plain)
         .opacity(hover || copied ? 1 : 0.35)
         .onHover { hover = $0 }
-        .help(copied ? "Copied" : "Copy details")
-        .accessibilityLabel("Copy details")
+        .help(copied ? "Copied" : label)
+        .accessibilityLabel(label)
     }
 }

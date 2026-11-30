@@ -115,6 +115,32 @@ enum CardText {
         return lines.filter { !$0.contains("REDACTED") }.joined(separator: "\n")
     }
 
+    /// The brief an Activity row / record sheet copies: what the screen shows,
+    /// as plain text. Paths and program names only, never file contents.
+    static func brief(_ e: TimelineEvent, session: String) -> String {
+        let target = e.kind == .command ? "Program" : e.isConnection ? "Site" : "Path"
+        var lines = ["What happened: \(e.title)"]
+        if !e.what.isEmpty { lines.append("Details: \(e.what)") }
+        lines.append("Where: \(session)")
+        let obj = e.fullPath.isEmpty ? e.object : e.fullPath
+        if !obj.isEmpty { lines.append("\(target): \(obj)") }
+        lines.append("Outcome: \(e.outcome)")
+        if !e.evidence.isEmpty { lines.append("Evidence: \(e.evidence)") }
+        lines.append("Time: \(when.string(from: Date(timeIntervalSince1970: e.ts)))")
+        return lines.filter { !$0.contains("REDACTED") }.joined(separator: "\n")
+    }
+
+    /// The brief an evidence sheet copies: the record and its examples.
+    static func brief(_ i: ActivityItem) -> String {
+        var lines = ["What happened: \(i.title)"]
+        if !i.explanation.isEmpty { lines.append("Details: \(i.explanation)") }
+        lines += ["Outcome: \(i.outcome)", "Agent: \(i.agent)", "Evidence source: \(i.source)",
+                  "Session: \(i.session)", "Scope: \(i.scope)"]
+        lines += i.examples.prefix(4).map { "Example: \($0)" }
+        if let d = i.decisionID { lines.append("Decision ID: \(d)") }
+        return lines.filter { !$0.contains("REDACTED") }.joined(separator: "\n")
+    }
+
     /// The brief for a protection-lowering request.
     static func policyBrief(summary: String, chain: String, team: String) -> String {
         ["What happened: \(PolicyWords.plain(summary))",

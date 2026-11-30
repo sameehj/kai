@@ -432,13 +432,18 @@ struct AskKaiPage: View {
         if m.role == .user {
             HStack {
                 Spacer(minLength: 80)
+                CopyButton(text: m.text, label: "Copy message")
                 Text(m.text).padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .textSelection(.enabled)
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text(m.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(m.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    CopyButton(text: m.text, label: "Copy message")
+                }
                 // Kai's own footer: limits and "Based on", never model text.
                 ForEach(Array(m.footer.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.system(size: 11)).foregroundStyle(Theme.muted)

@@ -521,6 +521,7 @@ struct EvidenceSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
+                CopyButton(text: CardText.brief(item))
             }
             Divider().padding(.vertical, 15)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
@@ -530,7 +531,7 @@ struct EvidenceSheet: View {
                 row("Session", item.session)
                 row("Scope", item.scope)
                 ForEach(Array(item.examples.prefix(4).enumerated()), id: \.offset) { i, ex in
-                    row(i == 0 ? "Examples" : "", ex, mono: true)
+                    row(i == 0 ? "Examples" : "", ex, mono: true, copy: true)
                 }
             }
             HStack {
@@ -547,12 +548,15 @@ struct EvidenceSheet: View {
         .frame(width: 540)
     }
 
-    @ViewBuilder private func row(_ k: String, _ v: String, mono: Bool = false) -> some View {
+    @ViewBuilder private func row(_ k: String, _ v: String, mono: Bool = false, copy: Bool = false) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
-            Text(v).font(mono ? .system(size: 12, design: .monospaced) : .system(size: 13))
-                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
-                .multilineTextAlignment(.trailing)
+            HStack(spacing: 6) {
+                Text(v).font(mono ? .system(size: 12, design: .monospaced) : .system(size: 13))
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                if copy, !v.contains("REDACTED") { CopyButton(text: v, label: "Copy example") }
+            }
         }
     }
 }
@@ -581,8 +585,13 @@ struct DecisionDetailSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // 0.5.1: what was stopped, with Kai as the subject.
-            Text(StopWords.line(event)).font(.system(size: 20, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline) {
+                Text(StopWords.line(event)).font(.system(size: 20, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                CopyButton(text: CardText.brief(event, sessionName: AgentsModel.shared.sessions
+                    .first { $0.id == event.session }?.name))
+            }
             // Why.
             Text(event.detail.sentenceEnded).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             if let r = whyRec?.retryLine {
@@ -602,9 +611,10 @@ struct DecisionDetailSheet: View {
                     detail("Rule", event.rule)
                     detail("Tool", event.tool ?? "—")
                     // A command shows only its program name, never the command line.
-                    detail("Target", event.excerpt.map { event.actionLabel == "Command" ? ActivityFeed.program($0) : $0 } ?? "—")
+                    detail("Target", event.excerpt.map { event.actionLabel == "Command" ? ActivityFeed.program($0) : $0 } ?? "—",
+                           copy: "Copy target")
                     detail("Session", whyRec?.attribution ?? event.session ?? "—")
-                    detail("Decision", event.decision_id ?? "—")
+                    detail("Decision", event.decision_id ?? "—", copy: "Copy decision ID")
                     detail("Time", event.date?.formatted(date: .abbreviated, time: .standard) ?? event.ts)
                 }
                 .font(.system(size: 12)).padding(.top, 6)
@@ -651,10 +661,13 @@ struct DecisionDetailSheet: View {
         }
     }
 
-    @ViewBuilder private func detail(_ k: String, _ v: String) -> some View {
+    @ViewBuilder private func detail(_ k: String, _ v: String, copy: String? = nil) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
-            Text(v).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+            HStack(spacing: 6) {
+                Text(v).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                if let copy, v != "—", !v.contains("REDACTED") { CopyButton(text: v, label: copy) }
+            }
         }
     }
 }
