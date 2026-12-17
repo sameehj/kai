@@ -28,7 +28,9 @@ jobs:
 
   self-scan:
     name: kai scans its own tree for secrets
-    runs-on: macos-latest
+    # macos-15, like the app job: on 2026-12-17 macos-latest (arm64) jobs went
+    # unassigned for 15 minutes and were cancelled ("capacity constraints").
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: make
