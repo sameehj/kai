@@ -75,7 +75,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
     var enforcement: String = ""
     var state: String = "active"     // active | ended | unknown
     /// One session definition (libkai): working = a call in progress or an
-    /// event in the last 15 minutes; idle otherwise; "unknown" for a value
+    /// event in the last 30 minutes; idle otherwise; "unknown" for a value
     /// this app doesn't know.
     var activity: String = "idle"
     var lastActiveUtc: Int = 0

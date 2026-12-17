@@ -238,7 +238,7 @@ static const char *sess_state(const kai_session *s) { return s->ended_utc ? "end
 
 /* One row of the Agent Control list. ONE definition, used by the list, the
  * popover count and `kai status`: live sessions are "working" (a command or
- * hook in the last 15 minutes) or "idle"; ended ones are separate. An IDE app
+ * hook in the last 30 minutes) or "idle"; ended ones are separate. An IDE app
  * is one row holding its workspaces. */
 #define ROW_MAX_WS 16
 typedef struct {
@@ -249,7 +249,7 @@ typedef struct {
     long long wslast[ROW_MAX_WS];
 } sess_row;
 
-/* Working: a tool call in progress, or an event in the last 15 minutes. */
+/* Working: a tool call in progress, or an event in the last 30 minutes. */
 static int session_busy(const kai_session *s, long long now) {
     if (s->source != KAI_SESS_SCAN && kai_session_busy(s->id, now)) return 1;
     if (s->root_pid > 0) {
