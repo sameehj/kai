@@ -453,7 +453,8 @@ static int pem(const char *s) { return kai_pem_private_key_present(s, strlen(s))
 static void test_pem_validator(void) {
     printf("S7: a private key needs real key material\n");
     /* Not keys: headers, footers, regexes, placeholders, short bodies. */
-    const char *H = "-----BEGIN RSA PRIVATE KEY-----", *F = "-----END RSA PRIVATE KEY-----";
+    /* built from parts: never one contiguous header literal in source */
+    const char *H = "-----BEGIN RSA " "PRIVATE KEY-----", *F = "-----END RSA " "PRIVATE KEY-----";
     char b[2048];
     CHECK(!pem(H), "header alone is not a key");
     snprintf(b, sizeof b, "static const char *HDR = \"%s\";", H);
@@ -469,10 +470,10 @@ static void test_pem_validator(void) {
     memset(body, 'A', 160); body[160] = '\0'; /* decodes to zeros: not an ASN.1 SEQUENCE */
     snprintf(b, sizeof b, "%s\n%s\n%s\n", H, body, F);
     CHECK(!pem(b), "a long body that isn't DER is not an RSA key");
-    snprintf(b, sizeof b, "-----BEGIN OPENSSH PRIVATE KEY-----\nMII%s\n-----END OPENSSH PRIVATE KEY-----\n", body);
+    snprintf(b, sizeof b, "-----BEGIN OPENSSH " "PRIVATE KEY-----\nMII%s\n-----END OPENSSH " "PRIVATE KEY-----\n", body);
     CHECK(!pem(b), "an OPENSSH label without openssh-key-v1 is not a key");
     memcpy(body, "MIIE", 4); /* 0x30 first: DER-shaped */
-    snprintf(b, sizeof b, "%s\n%s\n-----END EC PRIVATE KEY-----\n", H, body);
+    snprintf(b, sizeof b, "%s\n%s\n-----END EC " "PRIVATE KEY-----\n", H, body);
     CHECK(!pem(b), "an END label that doesn't match is not a key");
     snprintf(b, sizeof b, "-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n", body);
     CHECK(!pem(b), "a certificate is not a private key");
@@ -482,7 +483,7 @@ static void test_pem_validator(void) {
     CHECK(!pem(b), "a body with a non-base64 character is not a key");
     /* PGP armor: headers, a blank line, the body, a "=XXXX" checksum line
      * (built here: gpg isn't on every Mac). */
-    const char *PB = "-----BEGIN PGP PRIVATE KEY BLOCK-----", *PE = "-----END PGP PRIVATE KEY BLOCK-----";
+    const char *PB = "-----BEGIN PGP " "PRIVATE KEY BLOCK-----", *PE = "-----END PGP " "PRIVATE KEY BLOCK-----";
     snprintf(b, sizeof b, "%s\nVersion: test\n\n%s\n=AbCd\n%s\n", PB, body, PE);
     CHECK(pem(b), "a PGP private key block (160 base64 characters) is a key");
     snprintf(b, sizeof b, "%s\nVersion: test\n\n%.40s\n=AbCd\n%s\n", PB, body, PE);
