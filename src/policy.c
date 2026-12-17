@@ -55,7 +55,7 @@ static const char DEFAULT_POLICY[] =
     "injection warn\n"
     "max_scan_bytes 2000000\n"
     "egress log\n"
-    "storage off\n"
+    "storage " KAI_STORAGE_DEFAULT_WORD "\n"   /* the single switch: KAI_STORAGE_WALL_DEFAULT_ON (kai.h) */
     "audit_context on\n"
     "record_activity on\n"
     "rule_upload curl_upload (^|\\| )(curl|wget) .*(-d|--data|-T|--upload-file|-F).*@\n"
@@ -589,7 +589,7 @@ static kai_policy *policy_new(void) {
     p->injection_on = 1;
     p->max_scan = 2000000;
     p->egress_mode = KAI_EGRESS_LOG;
-    p->storage_mode = KAI_STORAGE_OFF; /* needs Apple's entitlement; off until then */
+    p->storage_mode = KAI_STORAGE_WALL_DEFAULT_ON ? KAI_STORAGE_BLOCK : KAI_STORAGE_OFF; /* the single switch (kai.h) */
     p->gateway_port = 8787;
     p->audit_context = 1;
     p->record_activity = 1; /* 0.4.1: on by default (metadata only, this Mac only) */

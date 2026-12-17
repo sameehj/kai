@@ -415,6 +415,355 @@ static void test_blocklist(void) {
     kai_policy_free(o);
 }
 
+/* ---- 2.0 Storage Wall slice (src/storage_wall.c) ---- */
+
+static kai_lineage_node NODE(int pid, int ppid, const char *exe, const char *sid, const char *team,
+                             int platform, const char *agent) {
+    kai_lineage_node n;
+    memset(&n, 0, sizeof n);
+    n.pid = pid; n.ppid = ppid; n.original_ppid = -1;
+    snprintf(n.exe, sizeof n.exe, "%s", exe);
+    snprintf(n.signing_id, sizeof n.signing_id, "%s", sid);
+    snprintf(n.team, sizeof n.team, "%s", team);
+    n.cs_valid = sid[0] != '\0';
+    n.platform = platform;
+    if (agent) { n.is_agent = 1; snprintf(n.agent, sizeof n.agent, "%s", agent); }
+    return n;
+}
+
+#define TERMINAL NODE(100, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", \
+                      "com.apple.Terminal", "", 1, NULL)
+
+static void test_sw_attribution(void) {
+    printf("storage wall: three-state attribution\n");
+    kai_attr_result r;
+    /* Terminal -> login -> zsh -> cat: verified non-agent */
+    kai_lineage_node t1[] = {NODE(400, 300, "/bin/cat", "", "", 1, NULL), NODE(300, 200, "/bin/zsh", "", "", 1, NULL),
+                             NODE(200, 100, "/usr/bin/login", "", "", 1, NULL), TERMINAL};
+    CHECK(kai_attribute(t1, 4, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Terminal"), "terminal lineage: verified");
+    CHECK(!strcmp(kai_attribution_word(KAI_ATTR_VERIFIED), "verified non-agent"), "word: verified");
+    /* an agent anywhere in the chain wins */
+    kai_lineage_node t2[] = {NODE(500, 400, "/usr/bin/python3", "", "", 1, NULL),
+                             NODE(400, 300, "/usr/local/bin/claude", "", "", 0, "claude"),
+                             NODE(300, 200, "/bin/zsh", "", "", 1, NULL), NODE(200, 100, "/usr/bin/login", "", "", 1, NULL),
+                             TERMINAL};
+    CHECK(kai_attribute(t2, 5, 1, &r) == KAI_ATTR_AGENT && !strcmp(r.agent, "claude"), "agent ancestor: agent");
+    /* launchctl submit: python3 whose parent is launchd */
+    kai_lineage_node t3[] = {NODE(600, 1, "/usr/bin/python3", "com.apple.python3", "", 1, NULL)};
+    CHECK(kai_attribute(t3, 1, 1, &r) == KAI_ATTR_INDETERMINATE, "launchd-detached: indeterminate");
+    CHECK(!strcmp(kai_attribution_word(r.attribution), "unattributed"), "indeterminate says unattributed");
+    /* tmux new -d: the server daemonized under launchd, its shell, then cat */
+    kai_lineage_node t4[] = {NODE(702, 701, "/bin/cat", "", "", 1, NULL), NODE(701, 700, "/bin/zsh", "", "", 1, NULL),
+                             NODE(700, 1, "/opt/homebrew/bin/tmux", "", "", 0, NULL)};
+    t4[2].original_ppid = 650;   /* forked by the tmux client, then reparented */
+    CHECK(kai_attribute(t4, 3, 1, &r) == KAI_ATTR_INDETERMINATE, "tmux new -d: indeterminate");
+    /* setsid / double fork: the subject itself reparented */
+    kai_lineage_node t5[] = {NODE(800, 1, "/bin/cat", "", "", 1, NULL)};
+    t5[0].original_ppid = 790;
+    CHECK(kai_attribute(t5, 1, 1, &r) == KAI_ATTR_INDETERMINATE && strstr(r.why, "reparented"), "double fork: indeterminate");
+    /* broken lineage, empty lineage */
+    CHECK(kai_attribute(t1, 4, 0, &r) == KAI_ATTR_INDETERMINATE, "broken lineage: indeterminate");
+    CHECK(kai_attribute(NULL, 0, 1, &r) == KAI_ATTR_INDETERMINATE, "no lineage: indeterminate");
+    /* a copied "Terminal" (wrong place or unsigned) is not a user-facing app */
+    kai_lineage_node t6[] = {NODE(900, 1, "/tmp/Terminal.app/Contents/MacOS/Terminal", "com.apple.Terminal", "", 1, NULL)};
+    CHECK(kai_attribute(t6, 1, 1, &r) == KAI_ATTR_INDETERMINATE, "copied Terminal: indeterminate");
+    kai_lineage_node t7[] = {NODE(901, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                                  "com.apple.Terminal", "ABCDE12345", 0, NULL)};
+    CHECK(kai_attribute(t7, 1, 1, &r) == KAI_ATTR_INDETERMINATE, "Terminal with a foreign team: indeterminate");
+    /* iTerm and VS Code by team; VS Code's extension host is not evidence */
+    kai_lineage_node t8[] = {NODE(1000, 1, "/Applications/iTerm.app/Contents/MacOS/iTerm2", "com.googlecode.iterm2",
+                                  "H7V7XYVQ7D", 0, NULL)};
+    CHECK(kai_attribute(t8, 1, 1, &r) == KAI_ATTR_VERIFIED, "iTerm: verified");
+    kai_lineage_node t9[] = {NODE(1102, 1101, "/usr/bin/python3", "", "", 1, NULL),
+                             NODE(1101, 1100, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)", "", "", 0, NULL),
+                             NODE(1100, 1, "/Applications/Visual Studio Code.app/Contents/MacOS/Electron", "com.microsoft.VSCode", "UBF8T346G9", 0, NULL)};
+    CHECK(kai_attribute(t9, 3, 1, &r) == KAI_ATTR_INDETERMINATE, "editor extension host: indeterminate");
+    CHECK(kai_attribute(t9 + 2, 1, 1, &r) == KAI_ATTR_VERIFIED, "VS Code itself: verified");
+    /* Finder; Time Machine is a quiet system service */
+    kai_lineage_node t10[] = {NODE(1200, 1, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", "com.apple.finder", "", 1, NULL)};
+    CHECK(kai_attribute(t10, 1, 1, &r) == KAI_ATTR_VERIFIED && !r.system_service, "Finder: verified");
+    kai_lineage_node t11[] = {NODE(1300, 1, "/System/Library/CoreServices/backupd.bundle/Contents/Resources/backupd", "com.apple.backupd", "", 1, NULL)};
+    CHECK(kai_attribute(t11, 1, 1, &r) == KAI_ATTR_VERIFIED && r.system_service, "backupd: quiet system service");
+    /* a non-launchd top (walk stopped short) is never evidence */
+    kai_lineage_node t12[] = {NODE(1400, 1399, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", "com.apple.Terminal", "", 1, NULL)};
+    CHECK(kai_attribute(t12, 1, 1, &r) == KAI_ATTR_INDETERMINATE, "top not under launchd: indeterminate");
+#ifdef __APPLE__
+    /* the collector on this live process: it is "an agent" by a test rule */
+    kai_policy *p = P("agent selftest arg *run_tests*\n");
+    static kai_lineage_node live[32];
+    int complete = 0;
+    int n = kai_lineage_collect(p, (int)getpid(), live, 32, &complete);
+    CHECK(n >= 1 && live[0].pid == (int)getpid() && live[0].is_agent, "lineage collector reads this process");
+    CHECK(kai_attribute(live, n, complete, &r) == KAI_ATTR_AGENT && !strcmp(r.agent, "selftest"), "live lineage: agent");
+    kai_policy_free(p);
+#endif
+}
+
+#define SWHOME "/Users/kaitest"
+
+static int CAT(const char *path, int write) {
+    kai_sw_class c;
+    return kai_sw_classify(SWHOME, path, write, &c) ? c.category : 0;
+}
+
+static void test_sw_protected_set(void) {
+    printf("storage wall: protected set (G4) and renames (G14)\n");
+    CHECK(CAT(SWHOME "/.ssh/id_ed25519", 0) == KAI_SW_SSH_KEY, "ssh private key: read-protected");
+    CHECK(CAT(SWHOME "/.SSH/ID_ED25519", 0) == KAI_SW_SSH_KEY, "G4: letter case variant still protected");
+    CHECK(CAT(SWHOME "/.ssh/id_ed25519.pub", 0) == 0, "*.pub readable");
+    CHECK(CAT(SWHOME "/.ssh/known_hosts", 0) == 0 && CAT(SWHOME "/.ssh/known_hosts.old", 0) == 0 &&
+          CAT(SWHOME "/.ssh/config", 0) == 0, "known_hosts, known_hosts.old, config readable");
+    CHECK(CAT(SWHOME "/.ssh/config", 1) == KAI_SW_SSH_KEY, "ssh config write protected");
+    CHECK(CAT(SWHOME "/.ssh/authorized_keys", 1) == KAI_SW_AUTH_KEYS && CAT(SWHOME "/.ssh/authorized_keys2", 1) == KAI_SW_AUTH_KEYS,
+          "authorized_keys* write");
+    CHECK(CAT(SWHOME "/.aws/credentials", 0) == KAI_SW_CLOUD && CAT(SWHOME "/.aws/sso/cache/abc.json", 0) == KAI_SW_CLOUD,
+          "aws credentials + sso cache");
+    CHECK(CAT(SWHOME "/.aws/config", 0) == 0, "aws config not protected");
+    CHECK(CAT(SWHOME "/.config/gcloud/application_default_credentials.json", 0) == KAI_SW_CLOUD &&
+          CAT(SWHOME "/.config/gcloud/credentials.db", 0) == KAI_SW_CLOUD &&
+          CAT(SWHOME "/.config/gcloud/legacy_credentials/a@b/adc.json", 0) == KAI_SW_CLOUD, "gcloud credentials");
+    CHECK(CAT(SWHOME "/.azure/msal_token_cache.json", 0) == KAI_SW_CLOUD, "azure");
+    CHECK(CAT(SWHOME "/.kube/config", 0) == KAI_SW_KUBE, "kube config");
+    CHECK(CAT("/work/app/.env", 0) == KAI_SW_DOTENV && CAT("/work/app/.env.local", 0) == KAI_SW_DOTENV &&
+          CAT("/work/app/.ENV.Production", 0) == KAI_SW_DOTENV, ".env and .env.*");
+    CHECK(CAT("/work/app/.env.example", 0) == 0 && CAT("/work/app/.env.sample", 0) == 0 &&
+          CAT("/work/app/.env.template", 0) == 0 && CAT("/work/app/.env.EXAMPLE", 0) == 0, ".env.example/.sample/.template allowed");
+    CHECK(CAT("/work/app/env.txt", 0) == 0 && CAT("/work/app/.envrc", 0) == 0, "not .env");
+    kai_sw_class c;
+    CHECK(kai_sw_classify(SWHOME, SWHOME "/.codex/auth.json", 0, &c) && c.category == KAI_SW_AI_LOGIN &&
+          c.ai_agent == KAI_AI_CODEX && !strcmp(c.label, "Codex login"), "codex login");
+    CHECK(kai_sw_classify(SWHOME, SWHOME "/.gemini/oauth_creds.json", 0, &c) && c.ai_agent == KAI_AI_GEMINI, "gemini oauth");
+    CHECK(kai_sw_classify(SWHOME, SWHOME "/.gemini/mcp-oauth-tokens-v2.json", 0, &c) && c.ai_agent == KAI_AI_GEMINI, "gemini mcp tokens");
+    CHECK(kai_sw_classify(SWHOME, SWHOME "/.claude/.credentials.json", 0, &c) && c.ai_agent == KAI_AI_CLAUDE, "claude credentials file");
+    CHECK(CAT(SWHOME "/.gemini/settings.json", 0) == 0, "gemini settings readable");
+    /* writes */
+    CHECK(CAT(SWHOME "/.claude/settings.json", 1) == KAI_SW_AGENT_SETTINGS &&
+          CAT(SWHOME "/.claude/settings.local.json", 1) == KAI_SW_AGENT_SETTINGS, "claude settings*.json write");
+    CHECK(CAT(SWHOME "/.claude/settings.json", 0) == 0, "claude settings readable");
+    CHECK(CAT(SWHOME "/.claude/projects/x/settings.json", 1) == 0, "claude project files not settings");
+    CHECK(CAT(SWHOME "/.codex/config.toml", 1) == KAI_SW_AGENT_SETTINGS && CAT(SWHOME "/.codex/hooks.json", 1) == KAI_SW_AGENT_SETTINGS,
+          "~/.codex/ write");
+    CHECK(CAT("/etc/codex/hooks.json", 1) == KAI_SW_AGENT_SETTINGS && CAT("/private/etc/codex/hooks.json", 1) == KAI_SW_AGENT_SETTINGS,
+          "/etc/codex/hooks.json write");
+    CHECK(CAT(SWHOME "/.cursor/hooks.json", 1) == KAI_SW_AGENT_SETTINGS, "cursor hooks write");
+    CHECK(CAT(SWHOME "/.kai/policy", 1) == KAI_SW_KAI_STATE && CAT("/Library/Application Support/Kai/bin/kai", 1) == KAI_SW_KAI_STATE,
+          "Kai's own data write");
+    CHECK(CAT(SWHOME "/Library/LaunchAgents/com.evil.plist", 1) == KAI_SW_LAUNCH_AGENTS, "LaunchAgents write");
+    CHECK(CAT(SWHOME "/library/launchagents/X.plist", 1) == KAI_SW_LAUNCH_AGENTS, "LaunchAgents write, case variant");
+    CHECK(CAT(SWHOME "/.zshrc", 1) == KAI_SW_SHELL_RC && CAT(SWHOME "/.zprofile", 1) == KAI_SW_SHELL_RC &&
+          CAT(SWHOME "/.bashrc", 1) == KAI_SW_SHELL_RC && CAT(SWHOME "/.bash_profile", 1) == KAI_SW_SHELL_RC &&
+          CAT(SWHOME "/.profile", 1) == KAI_SW_SHELL_RC, "shell rc writes");
+    CHECK(CAT(SWHOME "/.zshrc", 0) == 0, "shell rc readable");
+    CHECK(CAT("/Users/other/.ssh/id_rsa", 0) == 0, "another home isn't this user's set");
+    CHECK(CAT(SWHOME "/src/notes.txt", 1) == 0, "ordinary file");
+    /* G14 renames */
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.ssh", 0, &c) && c.category == KAI_SW_ANCESTOR, "rename ~/.ssh");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME, 0, &c), "rename home");
+    CHECK(kai_sw_rename_source_protected(SWHOME, "/Users", 0, &c), "rename /Users");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.AWS/", 0, &c), "rename ~/.AWS/ (case, slash)");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.aws/sso", 0, &c), "rename ~/.aws/sso");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/Library", 0, &c), "rename ~/Library");
+    CHECK(kai_sw_rename_source_protected(SWHOME, "/etc", 0, &c), "rename /etc");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.codex/auth.json", 0, &c) && c.category == KAI_SW_AI_LOGIN,
+          "rename the login file itself");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.zshrc", 0, &c), "rename .zshrc");
+    CHECK(kai_sw_rename_source_protected(SWHOME, "/work/app", 1, &c), "rename a folder holding .env");
+    CHECK(!kai_sw_rename_source_protected(SWHOME, "/work/app", 0, &c), "rename an ordinary folder");
+    CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/.sshx", 0, &c), "rename ~/.sshx is not ~/.ssh");
+    CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/src", 0, &c), "rename ~/src");
+}
+
+static void test_sw_owner(void) {
+    printf("storage wall: login owners and platform ssh\n");
+    const char *cl = SWHOME "/.claude/local/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
+    CHECK(kai_sw_login_owner(SWHOME, cl, "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == KAI_AI_CLAUDE, "claude native owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/tmp/claude.exe", "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == 0,
+          "copied claude binary: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, SWHOME "/.claude/local/node_modules/@anthropic-ai/claude-code/bin/claude2.exe",
+                             "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == 0, "renamed claude binary: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, cl, "com.anthropic.claude-code", "XXXXXXXXXX", 1, NULL) == 0, "wrong team: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, cl, "com.anthropic.claude-code", "Q6L2SF6YDW", 0, NULL) == 0, "invalid signature: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Caskroom/codex/0.171.0/bin/codex", "codex", "2DC432GLL2", 1, NULL) == KAI_AI_CODEX,
+          "codex cask owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Caskroom/codex/0.171.0/bin/codex-copy", "codex", "2DC432GLL2", 1, NULL) == 0,
+          "renamed codex: not the owner");
+    /* node-based */
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Cellar/node/22.1.0/bin/node", "", "", 0,
+                             "/usr/local/lib/node_modules/@google/gemini-cli/dist/index.js") == KAI_AI_GEMINI, "gemini node owner");
+    CHECK(kai_sw_login_owner(SWHOME, SWHOME "/.nvm/versions/node/v22.1.0/bin/node", "", "", 0,
+                             SWHOME "/.nvm/versions/node/v22.1.0/lib/node_modules/@anthropic-ai/claude-code/cli.js") == KAI_AI_CLAUDE,
+          "claude via nvm node");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/bin/node", "", "", 0, "/tmp/@google/gemini-cli/dist/index.js") == 0,
+          "different script path: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/bin/node", "", "", 0,
+                             "/usr/local/lib/node_modules/@google/gemini-cli/dist/steal.js") == 0, "other script in the package: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/tmp/node", "", "", 0, "/usr/local/lib/node_modules/@google/gemini-cli/dist/index.js") == 0,
+          "copied node: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/bin/node", "", "", 0, NULL) == 0, "node without a script: not the owner");
+    const char *a1[] = {"node", "--no-warnings", "/x/index.js", "arg"};
+    CHECK(kai_node_script_arg(a1, 4) && !strcmp(kai_node_script_arg(a1, 4), "/x/index.js"), "node script after options");
+    const char *a2[] = {"node", "-r", "/tmp/hook.js", "/x/index.js"};
+    CHECK(kai_node_script_arg(a2, 4) && !strcmp(kai_node_script_arg(a2, 4), "/x/index.js"), "node -r value skipped");
+    const char *a3[] = {"node", "-e", "require('/x/index.js')"};
+    CHECK(kai_node_script_arg(a3, 3) == NULL, "node -e: no script");
+    CHECK(kai_sw_platform_ssh("com.apple.ssh", 1, "/usr/bin/ssh") && kai_sw_platform_ssh("com.apple.ssh-keygen", 1, "/usr/bin/ssh-keygen") &&
+          kai_sw_platform_ssh("com.apple.ssh-agent", 1, "/usr/bin/ssh-agent"), "platform ssh tools");
+    CHECK(!kai_sw_platform_ssh("com.apple.ssh", 0, "/usr/bin/ssh") && !kai_sw_platform_ssh("com.apple.ssh", 1, "/tmp/ssh"),
+          "ssh copy or non-platform: no exception");
+}
+
+static kai_sw_decision DEC(int attribution, const char *proc, int owner, int platform_ssh, int allowed,
+                           const char *path, int op) {
+    kai_sw_subject s = {attribution, proc, attribution == KAI_ATTR_AGENT ? "claude" : NULL, owner, platform_ssh, allowed, 0};
+    kai_sw_decision d;
+    kai_sw_decide(&s, SWHOME, path, op, 0, &d);
+    return d;
+}
+
+static void test_sw_decide(void) {
+    printf("storage wall: decisions and notification text\n");
+    kai_sw_decision d;
+    /* Agent and Indeterminate are denied on protected paths */
+    d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 0, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_DENY, "agent reads ssh key: denied");
+    d = DEC(KAI_ATTR_INDETERMINATE, "python3", 0, 0, 0, SWHOME "/.aws/credentials", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_DENY && strstr(d.text, "unattributed") && !strstr(d.text, "agent"),
+          "indeterminate: denied, says unattributed, never 'agent'");
+    d = DEC(KAI_ATTR_INDETERMINATE, "sh", 0, 0, 0, SWHOME "/Library/LaunchAgents/x.plist", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY, "indeterminate LaunchAgents write: denied");
+    d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 0, SWHOME "/src/main.c", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW && d.category == 0, "agent reads an ordinary file: allowed");
+    d = DEC(KAI_ATTR_AGENT, "mv", 0, 0, 0, SWHOME "/.ssh", KAI_SW_OP_RENAME);
+    CHECK(d.verdict == KAI_SW_DENY && d.category == KAI_SW_ANCESTOR, "agent renames ~/.ssh: denied");
+    d = DEC(KAI_ATTR_VERIFIED, "mv", 0, 0, 0, SWHOME "/.ssh", KAI_SW_OP_RENAME);
+    CHECK(d.verdict == KAI_SW_ALLOW, "person renames ~/.ssh: allowed");
+    /* platform ssh exception */
+    d = DEC(KAI_ATTR_AGENT, "ssh", 0, 1, 0, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW, "agent's platform ssh reads the key: allowed");
+    d = DEC(KAI_ATTR_AGENT, "ssh", 0, 1, 0, SWHOME "/.ssh/known_hosts", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_ALLOW, "platform ssh records a host: allowed");
+    d = DEC(KAI_ATTR_AGENT, "ssh-keygen", 0, 1, 0, SWHOME "/.ssh/authorized_keys", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY, "platform ssh tool can't write authorized_keys for an agent");
+    /* AI login owner rule */
+    d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW, "codex reads its own login: allowed");
+    d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_ALLOW, "codex refreshes its own login: allowed");
+    d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "Kai stopped claude reading your Codex login."),
+          "another agent reads codex login: denied, exact text");
+    d = DEC(KAI_ATTR_VERIFIED, "python3", 0, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_DENY && d.notify && d.offer_allow &&
+          !strcmp(d.text, "Kai stopped python3 reading your Codex login."), "verified non-owner reads AI login: denied");
+    d = DEC(KAI_ATTR_VERIFIED, "python3", 0, 0, 1, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD, "verified non-owner with an identity allow: allowed, recorded");
+    d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 1, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_DENY, "an identity allow never covers an agent");
+    d = DEC(KAI_ATTR_INDETERMINATE, "python3", 0, 0, 1, SWHOME "/.gemini/oauth_creds.json", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "Kai stopped python3 reading your Gemini CLI login."),
+          "an identity allow never covers indeterminate");
+    d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/sessions/x.jsonl", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_ALLOW, "codex writes its own state");
+    d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/hooks.json", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY, "codex can't rewrite its hooks");
+    d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/config.toml", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY, "codex can't rewrite config.toml");
+    d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.codex/sessions/x.jsonl", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY, "another agent can't write ~/.codex");
+    d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.claude/settings.json", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY, "claude can't rewrite its own settings (hooks)");
+    /* verified non-agent: allowed, recorded, notified */
+    d = DEC(KAI_ATTR_VERIFIED, "aws", 0, 0, 0, SWHOME "/.aws/credentials", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify && !strcmp(d.text, "aws read your AWS credentials"),
+          "verified reads AWS credentials: allowed, notified");
+    d = DEC(KAI_ATTR_VERIFIED, "kubectl", 0, 0, 0, SWHOME "/.kube/config", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify, "verified reads kube config");
+    d = DEC(KAI_ATTR_VERIFIED, "python3", 0, 0, 0, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && strstr(d.text, "SSH private key"), "verified reads a private key (not via ssh)");
+    d = DEC(KAI_ATTR_VERIFIED, "node", 0, 0, 0, "/work/app/.env", KAI_SW_OP_READ);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && !strcmp(d.text, "node read your .env file"), "verified reads .env");
+    d = DEC(KAI_ATTR_VERIFIED, "vim", 0, 0, 0, SWHOME "/.ssh/authorized_keys", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify && !strcmp(d.text, "vim changed your SSH authorized keys"),
+          "verified writes authorized_keys: allowed, notified");
+    d = DEC(KAI_ATTR_VERIFIED, "cp", 0, 0, 0, SWHOME "/Library/LaunchAgents/x.plist", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify, "verified writes LaunchAgents: allowed, notified");
+    d = DEC(KAI_ATTR_VERIFIED, "vim", 0, 0, 0, SWHOME "/.zshrc", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_ALLOW && !d.notify, "verified edits .zshrc: allowed quietly");
+    /* quiet system service */
+    kai_sw_subject svc = {KAI_ATTR_VERIFIED, "backupd", NULL, 0, 0, 0, 1};
+    kai_sw_decide(&svc, SWHOME, SWHOME "/.aws/credentials", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && !d.notify, "system service: recorded, no notification");
+    kai_sw_decide(&svc, SWHOME, SWHOME "/.codex/auth.json", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "system service still isn't an AI login owner");
+    /* events carry a fingerprint, never the path */
+    d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 0, SWHOME "/.aws/credentials", KAI_SW_OP_READ);
+    CHECK(!strncmp(d.fingerprint, "cloud-credentials:", 18) && strlen(d.fingerprint) == 18 + 12 &&
+          !strstr(d.fingerprint, "/") && !strstr(d.text, "/"), "fingerprint = type + 12 hex; no path in text");
+    char k1[128], k2[128];
+    kai_sw_identity_key("com.example.tool", "ABCDE12345", 1, "/usr/local/bin/tool", k1, sizeof k1);
+    CHECK(!strcmp(k1, "sig:ABCDE12345:com.example.tool"), "identity key by signature");
+    kai_sw_identity_key("", "", 0, "/usr/local/bin/tool", k2, sizeof k2);
+    CHECK(!strncmp(k2, "exe:", 4) && strlen(k2) == 20, "identity key by exe hash");
+    CHECK(kai_sw_identity_listed("x\nsig:ABCDE12345:com.example.tool\n", k1), "identity listed");
+    CHECK(!kai_sw_identity_listed("sig:ABCDE12345:com.example.tool.evil\n", k1), "identity must match exactly");
+}
+
+static void test_sw_failsafe_and_health(void) {
+    printf("storage wall: fail-safe start, seq gaps, health, default switch\n");
+    CHECK(kai_sw_effective_mode(0, KAI_STORAGE_OFF) == KAI_STORAGE_BLOCK, "G5: no policy yet -> deny");
+    CHECK(kai_sw_effective_mode(1, KAI_STORAGE_OFF) == KAI_STORAGE_OFF, "policy loaded: it decides");
+    CHECK(kai_sw_effective_mode(1, KAI_STORAGE_BLOCK) == KAI_STORAGE_BLOCK, "policy loaded: block");
+    kai_seq_state s;
+    kai_seq_init(&s);
+    CHECK(kai_seq_observe(&s, 10, 100) == 0 && !s.gap_open, "first event: no gap");
+    CHECK(kai_seq_observe(&s, 11, 101) == 0 && !s.gap_open, "consecutive: no gap");
+    CHECK(kai_seq_observe(&s, 15, 102) == 3 && s.gap_open && s.gap_since == 102 && s.missed_total == 3, "gap of 3");
+    CHECK(kai_seq_observe(&s, 16, 103) == 0 && s.gap_open, "gap stays open until cleared");
+    CHECK(kai_seq_observe(&s, 18, 104) == 1 && s.gap_since == 102 && s.gaps == 2 && s.missed_total == 4, "second gap keeps first time");
+    kai_seq_clear(&s);
+    CHECK(!s.gap_open && s.missed_total == 4, "cleared; totals kept");
+    CHECK(kai_seq_observe(&s, 2, 105) == 0 && !s.gap_open, "numbering restarted (new client): no gap");
+    CHECK(kai_seq_observe(&s, 3, 106) == 0, "then consecutive again");
+    int tone = -1;
+    kai_sw_health_in h = {1, 0, 0, KAI_STORAGE_BLOCK, 0, 0};
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Starting"), "no policy: Starting, never Protected");
+    h.policy_loaded = 1; h.es_connected = 0;
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Starting"), "not connected: Starting");
+    h.es_connected = 1;
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Protected") && tone == KAI_TONE_GREEN, "all good: Protected, green");
+    h.gap_open = 1;
+    CHECK(!strncmp(kai_sw_health_text(&h, &tone), "Incomplete", 10) && tone == KAI_TONE_AMBER, "gap: Incomplete, amber");
+    h.gap_open = 0; h.mode = KAI_STORAGE_LOG;
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Watching"), "log: Watching");
+    h.mode = KAI_STORAGE_OFF;
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Off"), "off: Off");
+    h.mode = KAI_STORAGE_BLOCK; h.paused = 1;
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Paused") && tone == KAI_TONE_AMBER, "paused: amber");
+    h.paused = 0; h.not_permitted = 1;
+    CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Needs Full Disk Access"), "no FDA");
+    CHECK(!strcmp(kai_sw_start_event(0, 0), "storage wall started"), "clean start event");
+    CHECK(strstr(kai_sw_start_event(1, 0), "unexpectedly") != NULL, "crash restart event");
+    CHECK(strstr(kai_sw_start_event(1, 5), "keeps restarting") != NULL, "restart loop event");
+    /* the single switch: shipped default OFF, built-in policy and policy file agree */
+    CHECK(KAI_STORAGE_WALL_DEFAULT_ON == 0 && kai_sw_default_on() == 0, "shipped default: Storage Wall off");
+    kai_policy *p = P("");
+    CHECK(p && kai_policy_storage_mode(p) == KAI_STORAGE_OFF, "built-in policy: storage off");
+    kai_policy_free(p);
+    size_t n = 0;
+    FILE *f = fopen("policy/default.policy", "r");
+    char *txt = NULL;
+    if (f) { txt = calloc(1, 65536); if (txt) n = fread(txt, 1, 65535, f); fclose(f); }
+    CHECK(txt && n && strstr(txt, "storage            " KAI_STORAGE_DEFAULT_WORD "\n"), "policy/default.policy agrees with the switch");
+    free(txt);
+#ifdef KAI_RELEASE
+    CHECK(kai_sw_test_home() == NULL, "release: test home override compiled out");
+#else
+    setenv("KAI_SW_TEST_HOME", "/tmp/kai-sw-test", 1);
+    CHECK(kai_sw_test_home() && !strcmp(kai_sw_test_home(), "/tmp/kai-sw-test"), "dev build: test home override");
+    unsetenv("KAI_SW_TEST_HOME");
+#endif
+}
+
 int main(void) {
     printf("== libkai unit tests ==\n");
     /* A throwaway Kai home for every test, set before anything caches kai_home(). */
@@ -434,6 +783,11 @@ int main(void) {
     test_egress();
     test_blocklist();
     test_agents();
+    test_sw_attribution();
+    test_sw_protected_set();
+    test_sw_owner();
+    test_sw_decide();
+    test_sw_failsafe_and_health();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", home);
     if (system(cmd)) {}

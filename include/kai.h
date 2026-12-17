@@ -1031,6 +1031,155 @@ long long kai_hook_last_seen(const char *agent);
 const char *kai_home(void);       /* $KAI_HOME or ~/.kai */
 const char *kai_audit_path(void); /* <home>/audit.log    */
 
+/* ==== 2.0 Storage Wall slice (src/storage_wall.c) ===========================
+ * Pure decisions (no OS calls), unit-tested in tests/run_tests.c. The ES client
+ * gathers the facts and asks. Nothing here logs a path or file contents. */
+
+/* THE single switch for the shipped default. 0 = Files protection is off in the
+ * built-in policy. Flip to 1 only after the live gates pass
+ * (scripts/test/storage-gates.sh and scripts/test/owner-steps.sh). */
+#ifndef KAI_STORAGE_WALL_DEFAULT_ON
+#define KAI_STORAGE_WALL_DEFAULT_ON 0
+#endif
+#if KAI_STORAGE_WALL_DEFAULT_ON
+#define KAI_STORAGE_DEFAULT_WORD "block"
+#else
+#define KAI_STORAGE_DEFAULT_WORD "off"
+#endif
+int kai_sw_default_on(void);   /* KAI_STORAGE_WALL_DEFAULT_ON, for Swift */
+
+typedef enum {
+    KAI_ATTR_AGENT = 0,          /* an agent is in the process's lineage */
+    KAI_ATTR_VERIFIED = 1,       /* positive evidence of a person: a user-facing app, no agent */
+    KAI_ATTR_INDETERMINATE = 2   /* anything else: launchd-detached, setsid, broken lineage */
+} kai_attribution;
+const char *kai_attribution_word(int a);   /* "agent" | "verified non-agent" | "unattributed" */
+
+/* One process in a lineage chain: nodes[0] is the subject, then each parent up
+ * to (not including) launchd. */
+typedef struct {
+    int pid, ppid;
+    int original_ppid;      /* ES original_ppid; -1 unknown */
+    char exe[1024];
+    char signing_id[128];
+    char team[32];
+    int cs_valid;           /* valid, non-ad-hoc code signature */
+    int platform;           /* Apple platform binary */
+    int is_agent;           /* matched an agent rule */
+    char agent[64];
+} kai_lineage_node;
+
+typedef struct {
+    int attribution;        /* kai_attribution */
+    int system_service;     /* verified as an Apple system service (quiet) */
+    char agent[64];         /* the agent, when attribution == AGENT */
+    char anchor[64];        /* the user-facing app, when VERIFIED */
+    char why[128];
+} kai_attr_result;
+
+/* complete = every link was read and the chain reached launchd. */
+int kai_attribute(const kai_lineage_node *nodes, int n, int complete, kai_attr_result *out);
+/* Collect the lineage of pid from the process table (macOS; 0 nodes elsewhere).
+ * Signing identity is read (and validated) for the top node only. Returns n. */
+int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete);
+
+enum { KAI_AI_NONE = 0, KAI_AI_CLAUDE = 1, KAI_AI_CODEX = 2, KAI_AI_GEMINI = 3, KAI_AI_ANTIGRAVITY = 4 };
+const char *kai_ai_agent_name(int a);
+
+enum {
+    KAI_SW_NONE = 0,
+    KAI_SW_SSH_KEY, KAI_SW_CLOUD, KAI_SW_KUBE, KAI_SW_DOTENV, KAI_SW_AI_LOGIN,   /* read-protected */
+    KAI_SW_AGENT_SETTINGS, KAI_SW_KAI_STATE, KAI_SW_AUTH_KEYS, KAI_SW_LAUNCH_AGENTS,
+    KAI_SW_SHELL_RC,                                                          /* write-protected */
+    KAI_SW_ANCESTOR         /* rename source: a folder that holds a protected path */
+};
+const char *kai_sw_category_word(int c);
+
+typedef struct {
+    int category, ai_agent, known_hosts;
+    char label[64];         /* "AWS credentials", "Codex login", ... */
+} kai_sw_class;
+
+/* Is path in the built-in protected set for this op? Matched without letter
+ * case (G4). home is the console user's home. 1 protected, 0 not. */
+int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class *c);
+/* G14: a rename whose source is protected, or an ancestor of a protected path
+ * (dir_has_dotenv: the caller saw a .env directly inside src). */
+int kai_sw_rename_source_protected(const char *home, const char *src, int dir_has_dotenv, kai_sw_class *c);
+
+/* The agent whose login file this process owns (KAI_AI_*), or 0. Native: code
+ * signature + installed location. Node: a node executable + the entry script
+ * (resolved) inside the agent's installed package. */
+int kai_sw_login_owner(const char *home, const char *exe, const char *signing_id, const char *team,
+                       int cs_valid, const char *script);
+/* kai_sw_login_owner for a live pid (reads a node's script argument). */
+int kai_sw_login_owner_pid(const char *home, int pid, const char *exe, const char *signing_id,
+                           const char *team, int cs_valid);
+/* node's script argument (first non-option), NULL for -e/-p/stdin. */
+const char *kai_node_script_arg(const char *const *argv, int argc);
+/* Apple's /usr/bin/ssh, ssh-agent, ssh-keygen (git ssh signing), ssh-add. */
+int kai_sw_platform_ssh(const char *signing_id, int platform, const char *exe);
+
+/* "sig:<team|apple>:<signing id>" for a validly signed process, else
+ * "exe:<sha256 prefix of the executable path>". Allows are keyed by this. */
+void kai_sw_identity_key(const char *signing_id, const char *team, int cs_valid, const char *exe,
+                         char *out, size_t n);
+int kai_sw_identity_listed(const char *list, const char *key);   /* one key per line */
+/* "<category>:<12 hex of SHA-256(path)>": what events record instead of a path. */
+void kai_sw_fingerprint(int category, const char *path, char *out, size_t n);
+
+enum { KAI_SW_OP_READ = 0, KAI_SW_OP_WRITE = 1, KAI_SW_OP_RENAME = 2 };
+enum { KAI_SW_ALLOW = 0, KAI_SW_DENY = 1, KAI_SW_ALLOW_RECORD = 2 };
+
+typedef struct {
+    int attribution;          /* kai_attribution */
+    const char *process;      /* display name, e.g. "python3" */
+    const char *agent;        /* agent name when AGENT */
+    int owner_agent;          /* kai_sw_login_owner() */
+    int platform_ssh;         /* kai_sw_platform_ssh() */
+    int identity_allowed;     /* the person allowed this identity to read AI logins */
+    int system_service;
+} kai_sw_subject;
+
+typedef struct {
+    int verdict;              /* KAI_SW_ALLOW / DENY / ALLOW_RECORD */
+    int category, ai_agent;
+    int notify;               /* show the person `text` */
+    int offer_allow;          /* the notification may offer "Allow <process>" (by identity) */
+    char text[256];           /* "Kai stopped python3 reading your Codex login." */
+    char reason[64];
+    char fingerprint[64];
+} kai_sw_decision;
+
+int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, int op,
+                  int dir_has_dotenv, kai_sw_decision *d);
+
+/* G5: the mode the wall enforces. Not loaded yet: BLOCK (fail-safe). */
+int kai_sw_effective_mode(int policy_loaded, int storage_mode);
+
+/* ES sequence-number gap tracking (global_seq_num). */
+typedef struct {
+    unsigned long long last, missed_total, gaps;
+    int have, gap_open;
+    long long gap_since;
+} kai_seq_state;
+void kai_seq_init(kai_seq_state *s);
+unsigned long long kai_seq_observe(kai_seq_state *s, unsigned long long seq, long long now);
+void kai_seq_clear(kai_seq_state *s);
+
+enum { KAI_TONE_GREY = 0, KAI_TONE_GREEN = 1, KAI_TONE_AMBER = 2 };
+typedef struct {
+    int es_connected, not_permitted, policy_loaded, mode, gap_open, paused;
+} kai_sw_health_in;
+/* "Starting" | "Needs Full Disk Access" | "Off" | "Incomplete: ..." | "Paused"
+ * | "Watching" | "Protected". Never "Protected" before a policy is loaded. */
+const char *kai_sw_health_text(const kai_sw_health_in *h, int *tone);
+const char *kai_sw_start_event(int marker_left_running, int previous_starts_last_minute);
+/* Test-only second home for synthetic login files (KAI_SW_TEST_HOME, or the
+ * root-owned file below); always NULL in release builds. */
+#define KAI_SW_TEST_HOME_FILE "/Library/Application Support/Kai/storage-test-home"
+const char *kai_sw_test_home(void);
+
 #ifdef __cplusplus
 }
 #endif
