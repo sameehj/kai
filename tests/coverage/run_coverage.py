@@ -302,6 +302,51 @@ def cell(r, op):
     return (obs, den, BYPASS.get(op, ""))
 
 
+# 2.0 Storage Wall slice (draft, off by default): each row names the unit test
+# that holds it. Live evidence comes only from scripts/test/storage-gates.sh and
+# owner-steps.sh, which haven't been run; no row claims a live result.
+STORAGE_SLICE_ROWS = [
+    ("An agent (or its child) reads a private key, cloud credentials, a kube config or a .env",
+     "Denied", "unit: test_sw_decide, test_sw_protected_set"),
+    ("A launchd-detached process (launchctl submit, nohup after exit, setsid, double fork, tmux -d) reads one",
+     "Denied as unattributed (Indeterminate)", "unit: test_sw_attribution"),
+    ("You (Terminal, iTerm, VS Code, Finder) read one", "Allowed, recorded, notified (\"aws read your AWS credentials\")",
+     "unit: test_sw_decide"),
+    ("Another agent, or you, reads an agent's login file (Codex auth.json, Gemini OAuth, Claude's file where present)",
+     "Denied: \"Kai stopped <process> reading your <agent> login.\"; you can allow a process identity, never a path",
+     "unit: test_sw_decide, test_sw_owner"),
+    ("The agent's own installed binary reads or refreshes its login", "Allowed (code signature + install location; "
+     "node + the package's entry script)", "unit: test_sw_owner"),
+    ("Apple's ssh, ssh-agent, ssh-keygen (git ssh signing), ssh-add use a key", "Allowed", "unit: test_sw_decide"),
+    ("An agent or unattributed process writes agent settings, Kai's data, authorized_keys, LaunchAgents or a shell startup file",
+     "Denied", "unit: test_sw_decide, test_sw_protected_set"),
+    ("You write authorized_keys or a LaunchAgent", "Allowed, recorded, notified", "unit: test_sw_decide"),
+    ("Letter-case variant of a protected path (G4)", "Same decision", "unit: test_sw_protected_set"),
+    ("Rename of a protected path or a folder that holds one (G14)", "Denied to agents and unattributed processes",
+     "unit: test_sw_protected_set, test_sw_decide"),
+    ("Extension starting, no policy yet (G5)", "Built-in set denied; health \"Starting\", never \"Protected\"",
+     "unit: test_sw_failsafe_and_health"),
+    ("ES dropped events (sequence gap)", "Live sessions marked Incomplete; health amber until acknowledged",
+     "unit: test_sw_failsafe_and_health"),
+    ("Keychain items (e.g. Claude Code's login on macOS)", "Not covered: Endpoint Security sees no file open",
+     "by design"),
+]
+
+
+def storage_slice_lines():
+    lines = ["## Storage Wall 2.0 slice (draft, off by default)", "",
+             "OS-level file protection through Endpoint Security, in a draft that isn't shipped on: the default "
+             "is off (`KAI_STORAGE_WALL_DEFAULT_ON 0`) until the live gates pass "
+             "(`scripts/test/storage-gates.sh` from an agent, `scripts/test/owner-steps.sh` from your Terminal). "
+             "Evidence below is unit tests of the decision code (`tests/run_tests.c`); none of it is a live run. "
+             "Records carry a fingerprint (category + SHA-256 prefix of the path), never the path or contents.", "",
+             "| Action | Slice decision | Evidence |", "|---|---|---|"]
+    for what, dec, ev in STORAGE_SLICE_ROWS:
+        lines.append("| %s | %s | %s |" % (what, dec, ev))
+    lines.append("")
+    return lines
+
+
 def main():
     claude_bin = shutil.which("claude") or os.path.expanduser("~/.claude/local/claude")
     agents = [("Claude Code", "claude", version([claude_bin, "--version"])),
@@ -378,6 +423,7 @@ def main():
               "MCP arguments (0.4): a value that names where a secret lives (`os.environ[...]`, `process.env.X`, "
               "`ENV[...]`, `getenv(...)`, `${X}`, `{{x}}`, `$X`, a file path such as `certs/server.pem`) isn't "
               "taken for the secret; a real-shaped token still stops the call.", ""]
+    lines += storage_slice_lines()
     lines += ["## Not checked by any agent's hooks", "", "| What | Why | Status |", "|---|---|---|"]
     for what, why, st in NOT_CHECKED:
         lines.append("| %s | %s | %s |" % (what, why, st))

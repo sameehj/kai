@@ -10,6 +10,7 @@
 // never points the hooks into the app bundle: trashing the app must not leave
 // them calling a missing program.
 import AppKit
+import KaiCore
 import Foundation
 
 enum Lifecycle {
@@ -99,6 +100,21 @@ enum Lifecycle {
         }
         let r = await KaiCLI.run(["doctor", "--fix"])
         out.append(r.ok ? "Hooks checked and repaired." : "Hooks weren't repaired: \(r.message)")
+        out += storageReadinessLines(hooksOK: r.ok)
         return out
+    }
+
+    /// 2.0 Storage Wall slice: in a build that carries Files protection, Repair
+    /// ends with the readiness rows (StorageReadiness), measured from the
+    /// extensions' heartbeats, and a header that claims protection only when
+    /// every required row is verified. Nothing in a build without it.
+    @MainActor
+    static func storageReadinessLines(hooksOK: Bool) -> [String] {
+        guard StorageWall.included else { return [] }
+        let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
+        let m = StorageReadiness.measure(storageHealth: hb, networkLevel: Int(kai_wall_observed_level("network")),
+                                         hooksOK: hooksOK)
+        let r = StorageReadiness.evaluate(m)
+        return [r.header + "."] + r.rows.map { ($0.ok ? "✓ " : "✗ ") + $0.title + ($0.detail.isEmpty ? "" : ": " + $0.detail) }
     }
 }

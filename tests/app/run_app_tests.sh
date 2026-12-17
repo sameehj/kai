@@ -51,6 +51,11 @@ swiftc -O -o "$OUT/v051/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/Ask
     "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/AgentIconSource.swift" "$S/KaiWords.swift" \
     "$OUT/v051/main.swift" || exit 1
 "$OUT/v051/run" "$ROOT/app/macos/Sources/Assets.xcassets" || rc=1
+# 2.0 Storage Wall slice: readiness rows and header for the Repair panel.
+mkdir -p "$OUT/storage"
+cp "$ROOT/tests/app/storage_main.swift" "$OUT/storage/main.swift"
+swiftc -O -o "$OUT/storage/run" "$S/StorageReadiness.swift" "$OUT/storage/main.swift" || exit 1
+"$OUT/storage/run" || rc=1
 rm -rf "$OUT"
 # The app decodes the built kai's real `kai snapshot --json` with its own
 # types, so app and CLI can't drift apart.
