@@ -67,10 +67,68 @@ enum StopWords {
         case .connection: obj = e.blockedSite ?? e.target
         default: obj = nil
         }
-        return line(agent: e.agentName, kind: k, object: obj)
+        let base = line(agent: e.agentName, kind: k, object: obj)
+        return StopReason.of(e).map { base + " · " + $0.phrase(content: StopReason.isContent(e)) } ?? base
     }
 
     static func possessive(_ name: String) -> String { name.hasSuffix("s") ? name + "'" : name + "'s" }
+}
+
+/// 0.5.3 §1.2: why Kai stopped something, as one of a few categories the
+/// user knows. Built from the rule, the scanner's plain finding and the file
+/// name; never from a value. nil when none fits (the line then says no more).
+enum StopReason: String, CaseIterable, Equatable {
+    case privateKey = "private key"
+    case cloudCredential = "cloud credential"
+    case envFile = ".env file"
+    case aiLogin = "AI login"
+    case agentSettings = "agent settings"
+    case kaiSettings = "Kai settings"
+    case loginItem = "login item"
+    case shellStartup = "shell startup file"
+    case blockedSite = "blocked site"
+
+    /// "looked like a private key" (found in content: a prompt, a command, an
+    /// MCP call, a file's text), else what the file is ("your .env file").
+    func phrase(content: Bool) -> String {
+        switch self {
+        case .blockedSite: return "blocked site"
+        case .privateKey: return content ? "looked like a private key" : "private key"
+        case .cloudCredential: return content ? "looked like a cloud credential" : "cloud credential"
+        case .envFile: return content ? "looked like a .env file" : ".env file"
+        case .aiLogin: return content ? "looked like an AI login" : "AI login"
+        default: return rawValue
+        }
+    }
+
+    /// The stop was about what the content held, not which file it was.
+    static func isContent(_ e: AuditEvent) -> Bool {
+        if e.isPrompt { return true }
+        let k = StopWords.kind(e)
+        if k == .command || k == .mcp { return true }
+        return ["file_contents", "prompt_secret", "prompt", "secret"].contains(e.rule) || e.rule.hasPrefix("secret:")
+    }
+
+    static func of(_ e: AuditEvent) -> StopReason? {
+        if e.blockedSite != nil { return .blockedSite }
+        if e.isNetwork { return e.isBlock && e.rule != "not_on_allowlist" && !e.isUnknownHost ? .blockedSite : nil }
+        let file = (e.excerpt.map { ($0 as NSString).lastPathComponent } ?? "").lowercased()
+        let rule = e.rule.lowercased()
+        let path = rule + " " + (e.isPrompt || StopWords.kind(e) == .command ? "" : (e.excerpt ?? "").lowercased())
+        let detail = e.detail.lowercased()
+        func any(_ hay: String, _ needles: [String]) -> Bool { needles.contains { hay.contains($0) } }
+        if any(path, ["~/.kai", "/.kai/", "kai_self_protect", "io.github.sameehj.kai"]) || rule == "kai_self_protect" { return .kaiSettings }
+        if any(path, ["launchagents", "launchdaemons", "loginitems"]) { return .loginItem }
+        if [".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile"].contains(file)
+            || [".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile"].contains(rule) { return .shellStartup }
+        if any(path, [".codex/auth.json", ".credentials.json", ".gemini/oauth", "oauth_creds"])
+            || any(detail, ["an openai api key", "an anthropic api key", "an openrouter api key"]) { return .aiLogin }
+        if any(path, [".claude/settings", ".codex/", ".cursor/", "hooks.json", "config.toml"]) { return .agentSettings }
+        if rule == ".env" || rule.hasPrefix(".env.") || file == ".env" || (file.hasPrefix(".env.") && !detail.contains("private key")) { return .envFile }
+        if any(path, [".aws", "gcloud", ".azure", ".kube"]) || any(detail, ["an aws access key", "an aws secret key", "a google api key"]) { return .cloudCredential }
+        if any(path, ["private_key", ".pem", ".key", "id_rsa", "id_ed25519", "id_ecdsa", "/.ssh"]) || detail.contains("a private key") { return .privateKey }
+        return nil
+    }
 }
 
 extension AuditEvent {
@@ -265,8 +323,8 @@ enum EventWords {
     /// The evidence level behind a label (requested / tool-reported / confirmed / unknown).
     static func evidenceLevel(_ k: TimelineEvent.Kind) -> String {
         switch k {
-        case .file, .command, .tool: return "Requested (the agent's hook reported the request before the tool ran)"
-        case .connection: return "Observed by Kai's network extension"
+        case .file, .command, .tool: return "Reported (the agent's hook reported the request before the tool ran)"
+        case .connection: return "Confirmed (observed by Kai's network extension)"
         case .stop: return "Confirmed (Kai's own decision)"
         }
     }

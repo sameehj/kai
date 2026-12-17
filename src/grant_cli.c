@@ -490,6 +490,20 @@ static int sessions_list(int json) {
                 char k[32]; snprintf(k, sizeof k, "pid-%d", s->root_pid);
                 cJSON_AddItemToArray(keys, cJSON_CreateString(k));
             }
+            /* 0.5.3: the agent's own conversation on this session, and when
+             * Kai first saw it (one process can hold many: /clear, /resume) */
+            {
+                char asid[128] = "";
+                long long af = s->source != KAI_SESS_SCAN ? kai_session_agent_sid_get(s->id, asid, sizeof asid) : 0;
+                if (!af && s->root_pid > 0) {
+                    char k[32]; snprintf(k, sizeof k, "pid-%d", s->root_pid);
+                    af = kai_session_agent_sid_get(k, asid, sizeof asid);
+                }
+                if (af > 0) {
+                    cJSON_AddStringToObject(o, "agent_session_id", asid);
+                    cJSON_AddNumberToObject(o, "agent_session_started_utc", (double)af);
+                }
+            }
             if (kai_agent_product_kind(s->agent) == KAI_AGENT_IDE && !s->ended_utc) {
                 cJSON *ws = cJSON_AddArrayToObject(o, "workspaces");
                 for (int w = 0; w < r[i].nws; w++) {

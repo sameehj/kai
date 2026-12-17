@@ -61,7 +61,7 @@ check(acme.lastLine(now: Date()) == "Editing Pricing.tsx · now", "live line: fi
 check(acme.activity?.counts.read == 13, "pre-0.5 records in the same project join the only session there")
 check(acme.counts.first { $0.kind == .edits }?.value == 5, "edits count edits and writes")
 let cursor = secs[1].cards[0]
-check(cursor.statePill(now: Date()) == "Idle 12 min", "idle pill (\(cursor.statePill(now: Date())))")
+check(cursor.statePill(now: Date()) == "Working", "0.5.3: a hook event 12 min ago is still Working (idle after 30) (\(cursor.statePill(now: Date())))")
 check(cursor.lastLine(now: Date()) == "Read package.json · 12 min ago", "past tense with age (\(cursor.lastLine(now: Date()) ?? ""))")
 let ce = cursor.counts.first { $0.kind == .edits }!
 check(ce.value == nil && ce.text == "edits: not reported by Cursor", "Cursor edits: not reported, never 0 (\(ce.text))")
@@ -78,7 +78,7 @@ check(ActivityFeed.program("API_TOKEN=x /usr/bin/npm test --secret") == "npm", "
 
 print("now: one count for the Now header, the toolbar pill and the popover")
 let sum = NowSummary.of(secs)
-check(sum.text == "2 working · 1 idle", "summary (\(sum.text))")
+check(sum.text == "3 working", "summary (\(sum.text))")
 check(sum.working == secs.flatMap(\.cards).filter(\.working).count
       && sum.idle == secs.flatMap(\.cards).count - sum.working, "summary agrees with the cards")
 check(sum.working + sum.idle == secs.reduce(0) { $0 + $1.cards.count }, "header and pill read the same source")
@@ -93,8 +93,8 @@ check(g1 != nil && g1!.events.first?.title == "Edited Pricing.tsx", "group per s
 check(g1?.header(now: Date()).hasPrefix("Claude Code · acme-web · ") == true && g1?.header(now: Date()).hasSuffix("–now") == true,
       "group header (\(g1?.header(now: Date()) ?? ""))")
 check(g1?.events.contains { $0.kind == .stop && $0.outcome == "Stopped" } == true, "a blocked request is a stop")
-check(g1?.events.contains { $0.title == "Ran npm" && $0.outcome == "Agent asked to run" && $0.evidenceLevel.hasPrefix("Requested") } == true,
-      "commands: program name, plain label, evidence level Requested")
+check(g1?.events.contains { $0.title == "Ran npm" && $0.outcome == "Agent asked to run" && $0.evidenceLevel.hasPrefix("Reported") } == true,
+      "commands: program name, plain label, evidence label Reported")
 check(Timeline.empty(projectFilter: "/w/docs-site", working: AgentsLike.working(sessions), recording: true, anyEvents: true)
       == .elsewhere(agent: "Claude Code", project: "acme-web", filter: "docs-site"), "a filter that hides a working session says where it is")
 check(Timeline.empty(projectFilter: nil, working: [], recording: false, anyEvents: false) == .recordingOff, "recording off says so")

@@ -51,6 +51,32 @@ final class MainNav: ObservableObject {
     @Published var askContext: ActivityItem? = nil
     /// Now → Ask about this: the session the dock asks about.
     @Published var askSession: SessionFocus? = nil
+    /// 0.5.3: Kai's recent records, for "Ask about this" first answers.
+    var recentEvents: [AuditEvent] = []
+    /// 0.5.3: ask about a health, error or Repair message.
+    func ask(aboutMessage title: String, detail: String) {
+        askContext = nil; askSession = nil
+        AskController.shared.startThread(title: title, quote: title, agent: nil,
+                                         first: AskSubject.error(title, detail: detail))
+        chatHidden = false
+        focusChat += 1
+    }
+    /// 0.5.3: the copy text of the row the pointer is on (⌘C copies it).
+    var selectedCopy: String? = nil
+
+    static func copySelected() {
+        if let r = NSApp.keyWindow?.firstResponder, r is NSText || r is NSTextView {
+            NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+            return
+        }
+        guard let t = shared.selectedCopy, !t.isEmpty else {
+            NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(t, forType: .string)
+        CopiedToast.shared.show()
+    }
 
     func show(_ p: MainPage) { page = p }
     func showActivity(agent: String?) {
@@ -66,8 +92,12 @@ final class MainNav: ObservableObject {
         openEvent = nil
         askSession = nil
         askContext = item
+        // 0.5.3 §1.4: the thread opens with Kai's answer, from the records.
+        let rec = item.eventID.flatMap { id in recentEvents.first { $0.id == id } }
+            ?? item.decisionID.flatMap { id in recentEvents.first { $0.decision_id == id } }
         AskController.shared.startThread(title: item.title, quote: ([item.title, item.agent] + (item.detail.isEmpty ? [] : [item.detail]))
-                                            .filter { !$0.isEmpty }.joined(separator: " · "), agent: item.agentKey)
+                                            .filter { !$0.isEmpty }.joined(separator: " · "), agent: item.agentKey,
+                                         first: AskSubject.of(item, event: rec))
         chatHidden = false
         focusChat += 1
     }
@@ -76,7 +106,8 @@ final class MainNav: ObservableObject {
         askSession = s
         AskController.shared.startThread(title: "About \(s.agentTitle) · \(s.project)",
                                          quote: ([s.agentTitle, s.project, s.tab, s.state].filter { !$0.isEmpty && $0 != "—" })
-                                            .joined(separator: " · ") + (s.last.map { "\n" + $0 } ?? ""), agent: s.agent)
+                                            .joined(separator: " · ") + (s.last.map { "\n" + $0 } ?? ""), agent: s.agent,
+                                         first: AskSubject.session(s))
         chatHidden = false
         focusChat += 1
     }
@@ -258,6 +289,7 @@ struct MainWindowView: View {
             DecisionDetailSheet(event: e, workspace: nil).environmentObject(model)
         }
         .background(shortcuts)
+        .overlay(alignment: .bottom) { CopiedToastView() }
         .task {
             // Every 3 s while the window is visible, every 15 s otherwise.
             await reload()
@@ -272,6 +304,7 @@ struct MainWindowView: View {
     }
 
     private func reload() async {
+        defer { nav.recentEvents = model.events }
         await model.refresh()
         await agents.refresh()
         await records.refresh()
@@ -282,6 +315,9 @@ struct MainWindowView: View {
         HStack {
             Button("") { nav.chatHidden = false; nav.focusChat += 1 }.keyboardShortcut("k", modifiers: .command)
             Button("") { nav.chatHidden.toggle() }.keyboardShortcut("j", modifiers: .command)
+            // 0.5.3: ⌘C copies the selected (pointed-at) row's record; in a
+            // text field it stays the normal copy.
+            Button("") { MainNav.copySelected() }.keyboardShortcut("c", modifiers: .command)
         }
         .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
     }
@@ -371,6 +407,9 @@ struct MainWindowView: View {
                 if let d = header.detail { Text(d).font(.system(size: 12)).foregroundStyle(Theme.muted) }
             }
             Spacer()
+            CopyButton(text: CopyText.message(header.text, detail: header.detail ?? "", where: "Kai health"), label: "Copy message")
+            Button("Ask about this") { nav.ask(aboutMessage: header.text, detail: header.detail ?? "") }
+                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.teal)
             if header.text.hasSuffix("isn't connected") || header.text.hasPrefix("Codex") {
                 Button("Settings → Agents") { nav.go(.settings(.agents)) }
             }

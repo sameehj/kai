@@ -309,13 +309,61 @@ int kai_session_inflight_set(const char *sid, long long since) {
     return 0;
 }
 
+static int activity_save(const char *sid, cJSON *o) {
+    char *js = cJSON_PrintUnformatted(o);
+    if (!js) return -1;
+    char path[1300], tmp[1400];
+    mkdir(kai_home(), 0700);
+    mkdir(kai_session_dir(), 0700);
+    mkdir(kai_session_activity_dir(), 0700);
+    snprintf(path, sizeof path, "%s/%s.json", kai_session_activity_dir(), sid);
+    snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { free(js); return -1; }
+    int ok = fputs(js, f) >= 0;
+    ok = (fclose(f) == 0) && ok;
+    free(js);
+    if (!ok || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+int kai_session_agent_sid_set(const char *key, const char *asid, long long now) {
+    if (!id_ok(key) || !asid || !*asid || strlen(asid) > 120) return -1;
+    cJSON *o = activity_load(key);
+    if (!o) o = cJSON_CreateObject();
+    if (!o) return -1;
+    cJSON *cur = cJSON_GetObjectItem(o, "asid");
+    if (cJSON_IsString(cur) && !strcmp(cur->valuestring, asid)) { cJSON_Delete(o); return 0; }
+    cJSON_DeleteItemFromObject(o, "asid");
+    cJSON_DeleteItemFromObject(o, "asid_first");
+    cJSON_AddStringToObject(o, "asid", asid);
+    cJSON_AddNumberToObject(o, "asid_first", (double)now);
+    int rc = activity_save(key, o);
+    cJSON_Delete(o);
+    return rc;
+}
+
+long long kai_session_agent_sid_get(const char *key, char *out, size_t n) {
+    if (out && n) out[0] = '\0';
+    if (!id_ok(key)) return 0;
+    cJSON *o = activity_load(key);
+    cJSON *a = o ? cJSON_GetObjectItem(o, "asid") : NULL, *f = o ? cJSON_GetObjectItem(o, "asid_first") : NULL;
+    long long first = 0;
+    if (cJSON_IsString(a) && cJSON_IsNumber(f)) {
+        if (out && n) kai_strlcpy(out, a->valuestring, n);
+        first = (long long)f->valuedouble;
+    }
+    cJSON_Delete(o);
+    return first;
+}
+
 int kai_session_busy(const char *sid, long long now) {
     if (!id_ok(sid)) return 0;
     cJSON *o = activity_load(sid);
     cJSON *i = o ? cJSON_GetObjectItem(o, "inflight") : NULL;
     long long since = cJSON_IsNumber(i) ? (long long)i->valuedouble : 0;
     cJSON_Delete(o);
-    return since > 0 && now - since < 4 * 3600;   /* Step 6: idle 4 h+ leaves Working now, a stuck call too */
+    return since > 0 && now - since < KAI_WORKING_WINDOW;   /* 0.5.3: a stuck call leaves Working after 30 min */
 }
 
 long long kai_session_last_active(const char *sid, const char *workspace) {

@@ -194,10 +194,17 @@ final class AskController: ObservableObject {
     func newChat() { currentID = nil }
     /// 0.5.1: "Ask about this" always opens a new thread, titled after the
     /// item and starting with it as a quoted chip; never the current thread.
-    func startThread(title: String, quote: String, agent: String?) {
+    func startThread(title: String, quote: String, agent: String?, first: AskSubject? = nil) {
         var t = ChatThread(workspace: nil, title: String(title.prefix(48)))
         t.quote = quote
         t.quoteAgent = agent
+        // 0.5.3 §1.4: the first answer is there at once, built from Kai's
+        // records only (no model, works offline).
+        if let s = first {
+            t.messages.append(ChatMessage(role: .user, text: FirstAnswer.question))
+            t.messages.append(ChatMessage(role: .kai, text: FirstAnswer.text(s), basedOn: "Kai's records",
+                                          suggestions: FirstAnswer.chips(s)))
+        }
         upsert(t)
     }
     func open(_ t: ChatThread) { currentID = t.id }

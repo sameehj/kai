@@ -99,12 +99,21 @@ struct SessionRow: Decodable, Identifiable, Equatable {
     var activityKeys: [String] = []
     /// Step 6: the name every list shows, set by `assignNames` (unique).
     var name: String = ""
+    /// 0.5.3: the agent's own conversation id from its hooks, and when Kai
+    /// first saw it. One agent process can hold many conversations (/clear,
+    /// /resume): the card starts with the conversation, not the process.
+    var agentSessionId: String = ""
+    var agentSessionStartedUtc: Int = 0
+    /// When this conversation started: the agent's own session when the hooks
+    /// named one, else the process.
+    var conversationStartUtc: Int { agentSessionStartedUtc > 0 ? agentSessionStartedUtc : startedUtc }
 
     static func known(_ v: String, _ values: Set<String>) -> String { values.contains(v) ? v : "unknown" }
 
     enum CodingKeys: String, CodingKey {
         case id, agent, topic, topicReportedByAgent, project, hostApp, startedUtc, endedUtc, childCount,
-             source, kind, tty, enforcement, state, activity, lastActiveUtc, workspaces, activityKeys
+             source, kind, tty, enforcement, state, activity, lastActiveUtc, workspaces, activityKeys,
+             agentSessionId, agentSessionStartedUtc
     }
     init(id: String, agent: String) { self.id = id; self.agent = agent }
     init(from decoder: Decoder) throws {
@@ -128,6 +137,8 @@ struct SessionRow: Decodable, Identifiable, Equatable {
         // a workspace list that doesn't decode keeps the row (as an app with unknown workspaces)
         workspaces = (try? c.decodeIfPresent(LossyList<Workspace>.self, forKey: .workspaces))??.items
         activityKeys = c.value(.activityKeys, [String]())
+        agentSessionId = c.value(.agentSessionId, "")
+        agentSessionStartedUtc = c.value(.agentSessionStartedUtc, 0)
     }
 
     /// Only an explicit "ended" is ended: an unknown state stays listed (as unknown).

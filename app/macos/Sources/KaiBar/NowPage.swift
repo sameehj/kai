@@ -186,6 +186,7 @@ struct SessionCardView: View {
                         Text(NowCard.stopLine(e)).font(.system(size: 12)).foregroundStyle(Theme.text)
                         if let d = e.date { Text("· " + LastAction.ago(now.timeIntervalSince(d))).font(.system(size: 11.5)).foregroundStyle(Theme.muted) }
                         Spacer()
+                        CopyButton(text: CardText.brief(e, sessionName: s.name.isEmpty ? s.projectName : s.name, project: s.project))
                         Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.muted)
                     }
                     .contentShape(Rectangle())
@@ -239,7 +240,7 @@ struct SessionCardView: View {
         } else if let l = card.lastLine(now: now) {
             Text(l).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
         } else {
-            Text("Just started").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+            Text(card.quietLine(now: now)).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
         }
     }
 }
@@ -372,7 +373,8 @@ struct ActivityTimelineView: View {
                     RecordList {
                         ForEach(Array(g.events.prefix(60).enumerated()), id: \.element.id) { i, e in
                             if i > 0 { Divider() }
-                            TimelineRow(event: e, copyText: CardText.brief(e, session: g.agent.isEmpty ? "Internet watching" : g.header(now: Date())),
+                            TimelineRow(event: e, copyText: CardText.brief(e, session: g.agent.isEmpty ? "Internet watching" : g.header(now: Date()),
+                                                                          project: g.projectPath.isEmpty ? nil : g.projectPath),
                                         block: e.site.map { site in { blockSite(site) } },
                                         unblock: e.kind == .stop && e.site != nil ? { BlockList.shared.unblock(e.site!, model: model) } : nil) { open(e) }
                         }
@@ -514,7 +516,10 @@ struct TimelineRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { h in
+            hover = h
+            if h { MainNav.shared.selectedCopy = copyText } else if MainNav.shared.selectedCopy == copyText { MainNav.shared.selectedCopy = nil }
+        }
     }
     private var clock: String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"
@@ -574,11 +579,13 @@ struct TimelineEventSheet: View {
                 Spacer()
                 Button("Ask about this →") {
                     dismiss()
-                    nav.ask(about: ActivityItem(id: event.id, kind: event.kind == .file ? .read : event.kind == .command ? .command : .tool,
+                    nav.ask(about: ActivityItem(id: event.id, kind: event.kind == .stop ? .stop : event.kind == .connection ? .connection
+                                                    : event.kind == .file ? .read : event.kind == .command ? .command : .tool,
                                                 agentKey: event.agent, agent: ActivityFeed.agentTitle(event.agent),
                                                 title: event.title, detail: event.object, count: 1, countText: "1",
                                                 outcome: event.outcome, source: event.evidence, session: session,
-                                                scope: "This one request", examples: [], explanation: event.what))
+                                                scope: "This one request", examples: [], explanation: event.what,
+                                                eventID: event.stopEventID))
                     nav.page = .ask
                 }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)

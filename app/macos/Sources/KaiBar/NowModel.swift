@@ -185,9 +185,11 @@ struct NowCard: Identifiable, Equatable {
     var latestStop: AuditEvent? = nil
     var stopCount: Int = 0
     var connections: Int? = nil
-    var id: String { session.id }
+    /// 0.5.3: keyed by the agent's own session id from its hooks (one card per
+    /// conversation), not by the terminal tab or process.
+    var id: String { session.agentSessionId.isEmpty ? session.id : session.agent + ":" + session.agentSessionId }
     var agentKey: String { session.agent }
-    var working: Bool { session.isWorking }
+    var working: Bool { SessionTruth.working(session, activity: activity, now: Date()) }
 
     var counts: [CardCount] {
         let c = activity?.counts ?? SessionActivity.Counts()
@@ -208,19 +210,18 @@ struct NowCard: Identifiable, Equatable {
     /// The project folder name ("—" when unknown).
     var project: String { session.projectName }
 
-    /// "Working" or "Idle 12 min".
+    /// "Working" or "Idle 12 min" (SessionTruth: idle after 30 minutes
+    /// without a hook event).
     func statePill(now: Date) -> String {
-        if session.isWorking { return "Working" }
-        guard session.lastActiveUtc > 0 else { return "Idle" }
-        let m = max(0, Int(now.timeIntervalSince1970) - session.lastActiveUtc) / 60
-        if m < 60 { return "Idle \(max(1, m)) min" }
-        return "Idle \(m / 60) h"
+        SessionTruth.pill(session, activity: activity, now: now)
     }
 
-    /// "started 18:42 · 37 min".
+    /// "started 18:42 · 37 min": when this conversation started (the agent's
+    /// own session), not when its process or terminal tab did.
     func started(now: Date) -> String {
-        guard session.startedUtc > 0 else { return "" }
-        let d = Date(timeIntervalSince1970: TimeInterval(session.startedUtc))
+        let start = session.conversationStartUtc
+        guard start > 0 else { return "" }
+        let d = Date(timeIntervalSince1970: TimeInterval(start))
         let f = DateFormatter()
         f.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "HH:mm" : "MMM d, HH:mm"
         let s = max(0, Int(now.timeIntervalSince(d)))
@@ -228,10 +229,82 @@ struct NowCard: Identifiable, Equatable {
         return "started \(f.string(from: d)) · \(dur)"
     }
 
+    /// The line under the title when there's no recorded action to show:
+    /// "Just started" only for a fresh session with no actions; otherwise the
+    /// last hook event's time, or "No activity recorded since <time>".
+    func quietLine(now: Date, recordingSince: Double? = nil) -> String {
+        SessionTruth.quietLine(session, activity: activity, now: now, recordingSince: recordingSince)
+    }
+
     /// The card's most important line (nil when nothing was recorded yet).
     func lastLine(now: Date) -> String? {
         guard let e = activity?.events.first else { return nil }
         return LastAction.line(e, now: now, agent: session.displayAgent)
+    }
+}
+
+/// 0.5.3 §1.3: what a card may say about a session, from measured state only.
+/// Working: a hook event in the last 30 minutes (libkai's KAI_WORKING_WINDOW).
+/// Idle: 30 minutes without one. Ended: the agent process exited, or 12 hours
+/// without an event. "Just started": under 2 minutes old with no actions.
+enum SessionTruth {
+    static let idleAfter = 30 * 60
+    static let endAfter = 12 * 3600
+    static let freshFor = 120
+
+    /// The newest hook event Kai has for the session (0 = none).
+    static func lastEvent(_ s: SessionRow, activity: SessionActivity?) -> Int {
+        max(s.lastActiveUtc, Int(activity?.last ?? 0), Int(activity?.events.first?.ts ?? 0))
+    }
+
+    static func endedByTime(_ s: SessionRow, now: Date) -> Bool {
+        guard s.isActive, !s.isIDE else { return !s.isActive }
+        let n = Int(now.timeIntervalSince1970)
+        let ref = s.lastActiveUtc > 0 ? s.lastActiveUtc : s.conversationStartUtc
+        return ref > 0 && n - ref >= endAfter
+    }
+
+    static func ended(_ s: SessionRow, activity: SessionActivity?, now: Date) -> Bool {
+        if !s.isActive { return true }
+        if s.isIDE { return false }
+        let n = Int(now.timeIntervalSince1970)
+        let last = lastEvent(s, activity: activity)
+        let ref = last > 0 ? last : s.conversationStartUtc
+        return ref > 0 && n - ref >= endAfter
+    }
+
+    static func working(_ s: SessionRow, activity: SessionActivity?, now: Date) -> Bool {
+        if ended(s, activity: activity, now: now) { return false }
+        let last = lastEvent(s, activity: activity)
+        return s.isWorking || (last > 0 && Int(now.timeIntervalSince1970) - last < idleAfter)
+    }
+
+    static func pill(_ s: SessionRow, activity: SessionActivity?, now: Date) -> String {
+        if ended(s, activity: activity, now: now) { return "Ended" }
+        if working(s, activity: activity, now: now) { return "Working" }
+        let last = lastEvent(s, activity: activity)
+        guard last > 0 else { return "Idle" }
+        let m = max(0, Int(now.timeIntervalSince1970) - last) / 60
+        if m < 60 { return "Idle \(max(1, m)) min" }
+        return "Idle \(m / 60) h"
+    }
+
+    /// "Just started" only when the conversation is under 2 minutes old and no
+    /// action was seen; else when the last hook event was, or "No activity
+    /// recorded since <recording start>".
+    static func quietLine(_ s: SessionRow, activity: SessionActivity?, now: Date, recordingSince: Double?) -> String {
+        let n = Int(now.timeIntervalSince1970)
+        let start = s.conversationStartUtc
+        let last = lastEvent(s, activity: activity)
+        let actions = !(activity?.events.isEmpty ?? true) || last > start + 5
+        if start > 0 && n - start < freshFor && !actions { return "Just started" }
+        if last > 0 && actions { return "Last action · " + LastAction.ago(Double(n - last)) }
+        let since = max(Double(start), recordingSince ?? 0)
+        guard since > 0 else { return "No activity recorded yet" }
+        let d = Date(timeIntervalSince1970: since)
+        let f = DateFormatter()
+        f.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "HH:mm" : "MMM d, HH:mm"
+        return "No activity recorded since \(f.string(from: d))"
     }
 }
 
@@ -324,8 +397,9 @@ enum NowBuilder {
     /// Live sessions grouped by agent; nested sessions and background services
     /// under their parent (same agent and project), never as their own card.
     static func sections(sessions: [SessionRow], records: [SessionActivity], events: [AuditEvent],
-                         connections: [String: Int]? = nil) -> [NowSection] {
-        let live = sessions.filter(\.isActive)
+                         connections: [String: Int]? = nil, now: Date = Date()) -> [NowSection] {
+        // 0.5.3: a session 12 hours without an event has ended (Activity history).
+        let live = sessions.filter { $0.isActive && !SessionTruth.endedByTime($0, now: now) }
         let parents = live.filter(\.isSession)
         let extras = live.filter { !$0.isSession }
         var cards: [NowCard] = parents.map { s in
@@ -563,8 +637,10 @@ extension Timeline {
                 var t = event(e, agent: r.agent, key: r.key, index: i, workspace: path.isEmpty ? nil : path)
                 if e.isStop {
                     stopTimes.append((r.agent, e.ts))
-                    t.stopEventID = auditStops.first { $0.agentKey == r.agent
-                        && abs(($0.date?.timeIntervalSince1970 ?? 0) - e.ts) < 3 }?.id
+                    let a = auditStops.first { $0.agentKey == r.agent
+                        && abs(($0.date?.timeIntervalSince1970 ?? 0) - e.ts) < 3 }
+                    t.stopEventID = a?.id
+                    if let a { t.title = StopWords.line(a) }   // 0.5.3: says why
                 }
                 g.events.append(t)
             }
