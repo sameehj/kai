@@ -415,6 +415,127 @@ static void test_blocklist(void) {
     kai_policy_free(o);
 }
 
+/* ---- S7: private keys need real key material ---- */
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)n + 1);
+    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+    if (b) b[n] = '\0';
+    fclose(f);
+    return b;
+}
+
+/* key text escaped one level: "json" (a JSON string), "crlf", "yaml" (| block) */
+static char *variant(const char *k, const char *how) {
+    size_t n = strlen(k);
+    char *o = malloc(n * 6 + 64), *w = o;
+    if (!strcmp(how, "json")) *w++ = '"';
+    if (!strcmp(how, "yaml")) w += sprintf(w, "key: |\n    ");
+    for (const char *c = k; *c; c++) {
+        if (*c != '\n') { *w++ = *c; continue; }
+        if (!strcmp(how, "json")) { *w++ = '\\'; *w++ = 'n'; }
+        else if (!strcmp(how, "crlf")) { *w++ = '\r'; *w++ = '\n'; }
+        else if (!strcmp(how, "yaml")) { *w++ = '\n'; if (c[1]) w += sprintf(w, "    "); }
+        else *w++ = '\n';
+    }
+    if (!strcmp(how, "json")) *w++ = '"';
+    *w = '\0';
+    return o;
+}
+
+static int pem(const char *s) { return kai_pem_private_key_present(s, strlen(s)); }
+
+static void test_pem_validator(void) {
+    printf("S7: a private key needs real key material\n");
+    /* Not keys: headers, footers, regexes, placeholders, short bodies. */
+    const char *H = "-----BEGIN RSA PRIVATE KEY-----", *F = "-----END RSA PRIVATE KEY-----";
+    char b[2048];
+    CHECK(!pem(H), "header alone is not a key");
+    snprintf(b, sizeof b, "static const char *HDR = \"%s\";", H);
+    CHECK(!pem(b), "header string constant is not a key");
+    CHECK(!pem("/-----BEGIN [A-Z ]*PRIVATE KEY-----/"), "header regex is not a key");
+    snprintf(b, sizeof b, "%s\nMIIE...\n%s\n", H, F);
+    CHECK(!pem(b), "header, MIIE..., footer is not a key");
+    snprintf(b, sizeof b, "%s\n<redacted>\n%s\n", H, F);
+    CHECK(!pem(b), "header, <redacted>, footer is not a key");
+    snprintf(b, sizeof b, "%s\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0t\n%s\n", H, F);
+    CHECK(!pem(b), "a 40-character body is not a key");
+    char body[400];
+    memset(body, 'A', 160); body[160] = '\0'; /* decodes to zeros: not an ASN.1 SEQUENCE */
+    snprintf(b, sizeof b, "%s\n%s\n%s\n", H, body, F);
+    CHECK(!pem(b), "a long body that isn't DER is not an RSA key");
+    snprintf(b, sizeof b, "-----BEGIN OPENSSH PRIVATE KEY-----\nMII%s\n-----END OPENSSH PRIVATE KEY-----\n", body);
+    CHECK(!pem(b), "an OPENSSH label without openssh-key-v1 is not a key");
+    memcpy(body, "MIIE", 4); /* 0x30 first: DER-shaped */
+    snprintf(b, sizeof b, "%s\n%s\n-----END EC PRIVATE KEY-----\n", H, body);
+    CHECK(!pem(b), "an END label that doesn't match is not a key");
+    snprintf(b, sizeof b, "-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n", body);
+    CHECK(!pem(b), "a certificate is not a private key");
+    snprintf(b, sizeof b, "%s\n%s\n%s\n", H, body, F);
+    CHECK(pem(b), "a DER-shaped body of 160 base64 characters is a key");
+    snprintf(b, sizeof b, "%s\n%.80s*%s\n%s\n", H, body, body + 80, F);
+    CHECK(!pem(b), "a body with a non-base64 character is not a key");
+    /* PGP armor: headers, a blank line, the body, a "=XXXX" checksum line
+     * (built here: gpg isn't on every Mac). */
+    const char *PB = "-----BEGIN PGP PRIVATE KEY BLOCK-----", *PE = "-----END PGP PRIVATE KEY BLOCK-----";
+    snprintf(b, sizeof b, "%s\nVersion: test\n\n%s\n=AbCd\n%s\n", PB, body, PE);
+    CHECK(pem(b), "a PGP private key block (160 base64 characters) is a key");
+    snprintf(b, sizeof b, "%s\nVersion: test\n\n%.40s\n=AbCd\n%s\n", PB, body, PE);
+    CHECK(!pem(b), "a PGP block with a 40-character body is not a key");
+    snprintf(b, sizeof b, "%s\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n%.4s%s\n%s\n", H, "AAAA", body + 4, F);
+    CHECK(pem(b), "legacy encrypted PEM (Proc-Type) needs no DER first byte");
+
+    /* The scan rule uses the same validator: a header alone isn't recorded. */
+    kai_policy *p = P(kai_default_policy());
+    kai_report rep;
+    snprintf(b, sizeof b, "why is %s flagged?", H);
+    char *out = kai_scan_text(p, b, &rep);
+    CHECK(rep.nhits == 0, "scan: a header in prose is not recorded as a secret");
+    free(out);
+
+    /* Real keys, generated now (never committed), raw and escaped one level. */
+    char dir[] = "/tmp/kai-s7-XXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0, "S7: temp dir"); kai_policy_free(p); return; }
+    char cmd[2048];
+    snprintf(cmd, sizeof cmd,
+             "cd '%s' && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out pkcs8 2>/dev/null && "
+             "{ openssl rsa -in pkcs8 -traditional -out pkcs1 2>/dev/null || openssl rsa -in pkcs8 -out pkcs1 2>/dev/null; } && "
+             "openssl ecparam -name prime256v1 -genkey -noout -out ec 2>/dev/null && "
+             "openssl pkcs8 -topk8 -v2 aes-256-cbc -passout pass:kai-test -in pkcs8 -out enc 2>/dev/null && "
+             "ssh-keygen -q -t ed25519 -N '' -C '' -f ed25519 >/dev/null 2>&1", dir);
+    if (system(cmd) != 0) {
+        printf("  (openssl or ssh-keygen missing: generated-key checks skipped)\n");
+    } else {
+        const char *keys[] = {"pkcs1", "pkcs8", "ec", "enc", "ed25519"};
+        const char *hows[] = {"raw", "json", "crlf", "yaml"};
+        for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+            snprintf(cmd, sizeof cmd, "%s/%s", dir, keys[i]);
+            char *k = slurp(cmd);
+            if (!k) { CHECK(0, "S7: read a generated key"); continue; }
+            for (size_t j = 0; j < sizeof hows / sizeof hows[0]; j++) {
+                char *v = variant(k, hows[j]);
+                char msg[128];
+                snprintf(msg, sizeof msg, "generated %s key (%s) is a key", keys[i], hows[j]);
+                CHECK(pem(v), msg);
+                free(v);
+            }
+            out = kai_scan_text(p, k, &rep);
+            snprintf(cmd, sizeof cmd, "scan: generated %s key is high confidence", keys[i]);
+            CHECK(kai_report_high_confidence(&rep), cmd);
+            free(out);
+            free(k);
+        }
+    }
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+    if (system(cmd)) {}
+    kai_policy_free(p);
+}
+
 int main(void) {
     printf("== libkai unit tests ==\n");
     /* A throwaway Kai home for every test, set before anything caches kai_home(). */
@@ -434,6 +555,7 @@ int main(void) {
     test_egress();
     test_blocklist();
     test_agents();
+    test_pem_validator();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", home);
     if (system(cmd)) {}

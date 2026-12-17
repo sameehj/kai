@@ -211,6 +211,183 @@ int kai_plausible_secret_value(const char *match, size_t len) {
     return (h >= 3.0 && kinds >= 2) || kinds >= 3;
 }
 
+/* ---- private keys (S7) ----
+ *
+ * A private key is found only when real key material is present. A header, a
+ * footer, a regex or a placeholder between them is not a key: detector source
+ * code ("-----BEGIN RSA PRIVATE KEY-----" constants), docs and grep commands
+ * mention headers all the time. The one rule for every path (file contents,
+ * reads, commands, MCP arguments, prompts) is kai_pem_private_key_present;
+ * the private_key_block scan rule calls it through kai_pem_rule_validate.
+ *
+ * A block is a key when: a BEGIN line with a private-key label, a matching END
+ * line, and between them (after optional RFC 1421 / armor headers and a blank
+ * line) a body of only base64, at least 120 base64 characters, that decodes:
+ * DER labels start with 0x30 (an ASN.1 SEQUENCE; legacy encrypted PEM, which
+ * has Proc-Type/DEK-Info headers, is ciphertext and is exempt from that
+ * check), OPENSSH with "openssh-key-v1\0", PGP is at least 120 bytes. One
+ * level of escaping is undone first, so a key inside a JSON or code string
+ * ("\n" sequences), with CRLF endings or indented in a YAML block still counts.
+ * Never commit key material to tests: they generate keys at run time. */
+static const char *ci_strstr(const char *h, const char *n);
+static const char *const PEM_LABELS[] = {
+    "PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY",
+    "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK",
+};
+#define PEM_MIN_B64 120
+#define PEM_WINDOW (512 * 1024) /* the largest block looked at (a PGP block can be big) */
+
+static int b64_value(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* Undo one level of escaping: \n, \r\n, \t, \" \' \\ \/ and ASCII \uXXXX;
+ * carriage returns are dropped (CRLF files). Caller frees. */
+static char *pem_unescape(const char *s, size_t n, size_t *outn) {
+    char *o = malloc(n + 1);
+    if (!o) return NULL;
+    size_t j = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '\\' && i + 1 < n) {
+            char d = s[i + 1];
+            if (d == 'n') { o[j++] = '\n'; i++; continue; }
+            if (d == 'r') { i++; continue; }
+            if (d == 't') { o[j++] = ' '; i++; continue; }
+            if (d == '"' || d == '\'' || d == '\\' || d == '/') { o[j++] = d; i++; continue; }
+            if (d == 'u' && i + 5 < n && isxdigit((unsigned char)s[i + 2]) && isxdigit((unsigned char)s[i + 3]) &&
+                isxdigit((unsigned char)s[i + 4]) && isxdigit((unsigned char)s[i + 5])) {
+                char hex[5] = {s[i + 2], s[i + 3], s[i + 4], s[i + 5], 0};
+                unsigned long v = strtoul(hex, NULL, 16);
+                if (v > 0 && v < 0x80) { o[j++] = (char)v; i += 5; continue; }
+            }
+        }
+        if (c == '\r') continue;
+        o[j++] = c;
+    }
+    o[j] = '\0';
+    *outn = j;
+    return o;
+}
+
+/* One line of t[*pos..n): trimmed of surrounding blanks (YAML indentation).
+ * Advances *pos past the newline. */
+static void pem_line(const char *t, size_t n, size_t *pos, const char **ls, size_t *ll) {
+    size_t a = *pos, e = a;
+    while (e < n && t[e] != '\n') e++;
+    *pos = e < n ? e + 1 : e;
+    while (a < e && (t[a] == ' ' || t[a] == '\t')) a++;
+    while (e > a && (t[e - 1] == ' ' || t[e - 1] == '\t')) e--;
+    *ls = t + a;
+    *ll = e - a;
+}
+
+/* Is t (unescaped, starting at "-----BEGIN ") one real private-key block? */
+static int pem_block_valid(const char *t, size_t n) {
+    static const char BEGIN[] = "-----BEGIN ", END[] = "-----END ";
+    if (n < sizeof BEGIN - 1 || strncasecmp(t, BEGIN, sizeof BEGIN - 1)) return 0;
+    const char *lab = t + sizeof BEGIN - 1;
+    const char *lend = NULL;
+    for (const char *q = lab; q + 5 <= t + n && *q != '\n'; q++)
+        if (!strncmp(q, "-----", 5)) { lend = q; break; }
+    if (!lend) return 0;
+    size_t L = (size_t)(lend - lab);
+    int known = 0;
+    for (size_t k = 0; k < sizeof PEM_LABELS / sizeof PEM_LABELS[0]; k++)
+        if (strlen(PEM_LABELS[k]) == L && !strncasecmp(lab, PEM_LABELS[k], L)) known = 1;
+    if (!known) return 0;
+    int openssh = L == 19 && !strncasecmp(lab, "OPENSSH PRIVATE KEY", L);
+    int pgp = L == 21 && !strncasecmp(lab, "PGP PRIVATE KEY BLOCK", L);
+
+    size_t pos = (size_t)(lend - t);
+    while (pos < n && t[pos] != '\n') pos++; /* rest of the BEGIN line */
+    if (pos < n) pos++;
+
+    const char *ls;
+    size_t ll;
+    int encrypted = 0, in_headers = -1, ended = 0;
+    unsigned char head[16];
+    size_t nhead = 0, nb64 = 0, npad = 0;
+    unsigned acc = 0;
+    int bits = 0;
+    while (pos < n) {
+        pem_line(t, n, &pos, &ls, &ll);
+        if (in_headers == -1) { /* first line: RFC 1421 / armor headers ("Name: value")? */
+            if (ll == 0) continue;
+            size_t c = 0;
+            while (c < ll && (isalnum((unsigned char)ls[c]) || ls[c] == '-')) c++;
+            in_headers = c > 0 && c < ll && ls[c] == ':';
+        }
+        if (in_headers == 1) {
+            if (ll == 0) { in_headers = 0; continue; }
+            if (!strncasecmp(ls, "Proc-Type:", 10) || !strncasecmp(ls, "DEK-Info:", 9)) encrypted = 1;
+            if (ll >= sizeof END - 1 && !strncmp(ls, END, sizeof END - 1)) return 0; /* headers, no body */
+            continue;
+        }
+        if (ll == 0) continue;
+        if (ll >= sizeof END - 1 && !strncasecmp(ls, END, sizeof END - 1)) {
+            const char *el = ls + sizeof END - 1;
+            size_t rest = ll - (sizeof END - 1);
+            if (rest < L + 5 || strncasecmp(el, lab, L) || strncmp(el + L, "-----", 5)) return 0;
+            ended = 1;
+            break;
+        }
+        /* PGP armor checksum line "=XXXX": not part of the data */
+        if (pgp && ll == 5 && ls[0] == '=') continue;
+        for (size_t k = 0; k < ll; k++) {
+            unsigned char c = (unsigned char)ls[k];
+            if (c == '=') { npad++; continue; }
+            int v = b64_value(c);
+            if (v < 0 || npad) return 0; /* not base64, or data after padding */
+            nb64++;
+            acc = (acc << 6) | (unsigned)v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                if (nhead < sizeof head) head[nhead++] = (unsigned char)(acc >> bits);
+                acc &= (1u << bits) - 1;
+            }
+        }
+    }
+    if (!ended || nb64 < PEM_MIN_B64 || npad > 2 || nb64 % 4 == 1) return 0;
+    size_t nbytes = nb64 * 3 / 4;
+    if (openssh) return nhead >= 15 && !memcmp(head, "openssh-key-v1", 15); /* includes the NUL */
+    if (pgp) return nbytes >= PEM_MIN_B64;
+    return encrypted || (nhead && head[0] == 0x30);
+}
+
+int kai_pem_private_key_present(const char *text, size_t len) {
+    if (!text) return 0;
+    size_t n;
+    char *t = pem_unescape(text, len, &n);
+    if (!t) return 0;
+    int found = 0;
+    for (const char *b = t; !found && (b = ci_strstr(b, "-----BEGIN ")) != NULL; b++) {
+        size_t rest = n - (size_t)(b - t);
+        found = pem_block_valid(b, rest < PEM_WINDOW ? rest : PEM_WINDOW);
+    }
+    free(t);
+    return found;
+}
+
+/* The private_key_block rule's validator: the regex matched a BEGIN line at
+ * `match`, inside a NUL-terminated scan buffer; is that block a real key? */
+int kai_pem_rule_validate(const char *match, size_t len) {
+    (void)len;
+    size_t n = strnlen(match, PEM_WINDOW);
+    size_t un;
+    char *t = pem_unescape(match, n, &un);
+    if (!t) return 1; /* out of memory: keep the old, stricter answer */
+    int ok = pem_block_valid(t, un);
+    free(t);
+    return ok;
+}
+
 /* A value given for an explicit password field is a credential however weak
  * it is (all digits included), but only when the value is a literal: a quoted
  * string, or a bare value as in a config file (a key, a colon, a literal).
