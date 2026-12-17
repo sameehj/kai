@@ -101,12 +101,16 @@ enum StopReason: String, CaseIterable, Equatable {
         }
     }
 
+    private static let contentRules: Set<String> = ["file_contents", "prompt_secret", "prompt", "secret"]
+
     /// The stop was about what the content held, not which file it was.
     static func isContent(_ e: AuditEvent) -> Bool {
         if e.isPrompt { return true }
         let k = StopWords.kind(e)
         if k == .command || k == .mcp { return true }
-        return ["file_contents", "prompt_secret", "prompt", "secret"].contains(e.rule) || e.rule.hasPrefix("secret:")
+        // Rule ids of content checks (a scanner finding is "<kind>:<name>").
+        let kind = e.rule.split(separator: ":").first.map(String.init) ?? e.rule
+        return contentRules.contains(e.rule) || contentRules.contains(kind)
     }
 
     static func of(_ e: AuditEvent) -> StopReason? {
