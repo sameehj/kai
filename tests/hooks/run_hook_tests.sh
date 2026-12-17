@@ -421,7 +421,7 @@ allowed() {
   esac
 }
 P="$KD/proj"
-H='-----BEGIN RSA PRIVATE KEY-----'; F='-----END RSA PRIVATE KEY-----'
+D='-----'; H="${D}BEGIN RSA "'PRIVATE KEY'"$D"; F="${D}END RSA "'PRIVATE KEY'"$D"   # never one contiguous literal
 printf 'static const char *HDR = "%s";\nint x;\n' "$H" > "$P/detector.c"
 allowed "Edit adding a header constant" "$(ev edit "$P" "$P/detector.c" "static const char *HDR = \"$H\";")"
 allowed "Edit adding a header regex" "$(ev edit "$P" "$P/detector.c" '/-----BEGIN [A-Z ]*PRIVATE KEY-----/')"

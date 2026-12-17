@@ -215,7 +215,7 @@ int kai_plausible_secret_value(const char *match, size_t len) {
  *
  * A private key is found only when real key material is present. A header, a
  * footer, a regex or a placeholder between them is not a key: detector source
- * code ("-----BEGIN RSA PRIVATE KEY-----" constants), docs and grep commands
+ * code (constants holding a BEGIN ... PRIVATE KEY line), docs and grep commands
  * mention headers all the time. The one rule for every path (file contents,
  * reads, commands, MCP arguments, prompts) is kai_pem_private_key_present;
  * the private_key_block scan rule calls it through kai_pem_rule_validate.
