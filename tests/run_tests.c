@@ -537,6 +537,27 @@ static void test_pem_validator(void) {
     kai_policy_free(p);
 }
 
+/* 0.5.3 §1.3: one agent process, many conversations. The card starts with the
+ * conversation the hooks name, not the process. */
+static void test_agent_session_id(void) {
+    char a[128];
+    CHECK(kai_session_agent_sid_get("pid-424242", a, sizeof a) == 0 && !a[0], "no agent session yet");
+    CHECK(kai_session_agent_sid_set("pid-424242", "conv-1", 1000) == 0, "agent session recorded");
+    CHECK(kai_session_agent_sid_set("pid-424242", "conv-1", 2000) == 0, "same conversation again");
+    CHECK(kai_session_agent_sid_get("pid-424242", a, sizeof a) == 1000 && !strcmp(a, "conv-1"),
+          "first-seen kept for the same conversation");
+    kai_session_agent_sid_set("pid-424242", "conv-2", 5000);
+    CHECK(kai_session_agent_sid_get("pid-424242", a, sizeof a) == 5000 && !strcmp(a, "conv-2"),
+          "a new conversation (/clear, /resume) starts the card again");
+    kai_session_activity_touch("pid-424242", NULL, 6000);
+    CHECK(kai_session_agent_sid_get("pid-424242", a, sizeof a) == 5000, "activity keeps the conversation");
+    CHECK(kai_session_agent_sid_set("../x", "c", 1) != 0, "bad key refused");
+    CHECK(kai_session_working(1000, 1000 + 29 * 60), "working within 30 minutes");
+    CHECK(!kai_session_working(1000, 1000 + 31 * 60), "idle after 30 minutes with no hook events");
+    kai_session_inflight_set("pid-424243", 1000);
+    CHECK(!kai_session_busy("pid-424243", 1000 + 31 * 60), "a call with no end doesn't stay Working");
+}
+
 int main(void) {
     printf("== libkai unit tests ==\n");
     /* A throwaway Kai home for every test, set before anything caches kai_home(). */
@@ -557,6 +578,7 @@ int main(void) {
     test_blocklist();
     test_agents();
     test_pem_validator();
+    test_agent_session_id();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", home);
     if (system(cmd)) {}

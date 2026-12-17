@@ -195,6 +195,7 @@ private struct EditableList: View {
 private struct GeneralPage: View {
     @EnvironmentObject var model: AppModel
     var showAgents = true
+    @State private var diagCopied = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if showAgents { agents } else { app; logCheckCard }
@@ -244,6 +245,18 @@ private struct GeneralPage: View {
         CapsLabel("App")
         Card(padding: 14) {
             VStack(spacing: 12) {
+                HStack {
+                    Text("Diagnostics").font(.system(size: 13, weight: .semibold))
+                    Text("Versions, readiness and each agent's connection, as plain text. No secrets, paths or commands.")
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+                    Spacer()
+                    Button(diagCopied ? "Copied" : "Copy diagnostics") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(Diagnostics.text(model), forType: .string)
+                        diagCopied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { diagCopied = false }
+                    }.buttonStyle(GhostButtonStyle())
+                }
                 row("Notify me when Kai blocks something", isOn: $model.notifyOnBlock)
                 row("Play Kai sounds", isOn: $model.playSounds)
                 HStack(spacing: 12) {
@@ -1236,3 +1249,58 @@ struct WallPill: View {
     }
 }
 
+
+/// 0.5.3 §1.1: Settings → Copy diagnostics. Every row from measured state;
+/// what Kai can't measure says "unknown", never OK.
+@MainActor
+enum Diagnostics {
+    static func text(_ model: AppModel) -> String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let st = model.status
+        func yn(_ b: Bool?) -> String { b.map { $0 ? "yes" : "no" } ?? "unknown" }
+        let obs = st?.walls?.observed
+        let storage = obs?.storage, network = obs?.network
+        let readiness: [(String, String)] = [
+            ("System extension approved", (storage?.running == true || network?.running == true) ? "yes" : "unknown"),
+            ("Full Disk Access and network filter granted", network?.running == true ? "network filter running; Full Disk Access unknown" : "unknown"),
+            ("Protection engine running", storage?.running == true ? "yes" : yn(storage?.running)),
+            ("Policy loaded", st.map { $0.policy.ok ? "yes" : "no: \($0.policy.error)" } ?? "unknown"),
+            ("Agent integrations checked", st == nil ? "unknown" : "yes"),
+            ("Storage protection active", storage?.health?.enforcing == true ? "yes" : (storage?.health?.mode ?? "unknown")),
+        ]
+        var agents: [(String, String)] = []
+        if let st {
+            for (name, a) in [("Claude Code", Optional(st.claude)), ("Cursor", Optional(st.cursor)), ("Codex", st.codex)] {
+                guard let a else { agents.append((name, "unknown")); continue }
+                let state = !a.detected ? "not found" : !a.installed ? "not connected"
+                    : a.working == true ? "connected, hook answered" : a.working == false ? "connected, hook failing" : "connected, not checked"
+                agents.append((name, state))
+            }
+        }
+        return CopyText.diagnostics(macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+                                    extensionVersion: extensionVersion(),
+                                    policyVersion: policyVersion(st?.home),
+                                    readiness: readiness, agents: agents)
+    }
+
+    /// The bundled system extensions' versions ("unknown" when none ship).
+    static func extensionVersion() -> String {
+        let dir = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/SystemExtensions")
+        let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        let v = items.compactMap { u -> String? in
+            guard let b = Bundle(url: u) else { return nil }
+            let ver = (b.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "?"
+            let build = (b.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "?"
+            return "\(u.deletingPathExtension().lastPathComponent.split(separator: ".").last ?? "") \(ver) (\(build))"
+        }
+        return v.isEmpty ? "unknown" : v.joined(separator: ", ")
+    }
+
+    /// The policy's fingerprint (SHA-256 prefix Kai keeps), never its contents.
+    static func policyVersion(_ home: String?) -> String {
+        let h = home ?? (NSHomeDirectory() + "/.kai")
+        guard let t = try? String(contentsOfFile: h + "/policy.sha256", encoding: .utf8) else { return "unknown" }
+        let hex = t.prefix { $0.isHexDigit }
+        return hex.isEmpty ? "unknown" : "sha256:" + hex.prefix(12)
+    }
+}

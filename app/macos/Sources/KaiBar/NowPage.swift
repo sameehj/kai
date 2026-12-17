@@ -186,6 +186,7 @@ struct SessionCardView: View {
                         Text(NowCard.stopLine(e)).font(.system(size: 12)).foregroundStyle(Theme.text)
                         if let d = e.date { Text("· " + LastAction.ago(now.timeIntervalSince(d))).font(.system(size: 11.5)).foregroundStyle(Theme.muted) }
                         Spacer()
+                        CopyButton(text: CardText.brief(e, sessionName: s.name.isEmpty ? s.projectName : s.name, project: s.project))
                         Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.muted)
                     }
                     .contentShape(Rectangle())
@@ -239,7 +240,7 @@ struct SessionCardView: View {
         } else if let l = card.lastLine(now: now) {
             Text(l).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
         } else {
-            Text("Just started").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+            Text(card.quietLine(now: now)).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
         }
     }
 }
@@ -372,7 +373,9 @@ struct ActivityTimelineView: View {
                     RecordList {
                         ForEach(Array(g.events.prefix(60).enumerated()), id: \.element.id) { i, e in
                             if i > 0 { Divider() }
-                            TimelineRow(event: e, block: e.site.map { site in { blockSite(site) } },
+                            TimelineRow(event: e, copyText: CardText.brief(e, session: g.agent.isEmpty ? "Internet watching" : g.header(now: Date()),
+                                                                          project: g.projectPath.isEmpty ? nil : g.projectPath),
+                                        block: e.site.map { site in { blockSite(site) } },
                                         unblock: e.kind == .stop && e.site != nil ? { BlockList.shared.unblock(e.site!, model: model) } : nil) { open(e) }
                         }
                     }
@@ -475,6 +478,8 @@ struct ActivityTimelineView: View {
 
 struct TimelineRow: View {
     let event: TimelineEvent
+    /// What the row's copy icon copies (CardText.brief).
+    var copyText: String = ""
     /// 0.5.1: Block site (a Seen connection) / Unblock (a Stopped one).
     var block: (() -> Void)? = nil
     var unblock: (() -> Void)? = nil
@@ -503,6 +508,7 @@ struct TimelineRow: View {
                 }
                 Text(event.outcome).font(.system(size: 11)).foregroundStyle(event.kind == .stop ? Theme.amber : Theme.muted)
                 Text(clock).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.muted)
+                if !copyText.isEmpty { CopyButton(text: copyText) }
                 Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
@@ -510,7 +516,10 @@ struct TimelineRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { h in
+            hover = h
+            if h { MainNav.shared.selectedCopy = copyText } else if MainNav.shared.selectedCopy == copyText { MainNav.shared.selectedCopy = nil }
+        }
     }
     private var clock: String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"
@@ -540,6 +549,8 @@ struct TimelineEventSheet: View {
             HStack(spacing: 10) {
                 if !event.agent.isEmpty { AgentLogo(agent: event.agent, size: 28) }
                 Text(event.title).font(.system(size: 19, weight: .semibold))
+                Spacer()
+                CopyButton(text: CardText.brief(event, session: session))
             }
             Text(event.what).font(.system(size: 13)).foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
@@ -550,8 +561,8 @@ struct TimelineEventSheet: View {
                 if !event.evidenceLevel.isEmpty { row("Evidence level", event.evidenceLevel) }
                 row("Session", session)
                 if !event.object.isEmpty {
-                    row(event.kind == .command ? "Program" : event.isConnection ? "Site" : "Path",
-                        event.fullPath.isEmpty ? event.object : event.fullPath)
+                    let label = event.kind == .command ? "Program" : event.isConnection ? "Site" : "Path"
+                    row(label, event.fullPath.isEmpty ? event.object : event.fullPath, copy: "Copy \(label.lowercased())")
                 }
                 row("Time", Date(timeIntervalSince1970: event.ts).formatted(date: .abbreviated, time: .standard))
             }
@@ -568,11 +579,13 @@ struct TimelineEventSheet: View {
                 Spacer()
                 Button("Ask about this →") {
                     dismiss()
-                    nav.ask(about: ActivityItem(id: event.id, kind: event.kind == .file ? .read : event.kind == .command ? .command : .tool,
+                    nav.ask(about: ActivityItem(id: event.id, kind: event.kind == .stop ? .stop : event.kind == .connection ? .connection
+                                                    : event.kind == .file ? .read : event.kind == .command ? .command : .tool,
                                                 agentKey: event.agent, agent: ActivityFeed.agentTitle(event.agent),
                                                 title: event.title, detail: event.object, count: 1, countText: "1",
                                                 outcome: event.outcome, source: event.evidence, session: session,
-                                                scope: "This one request", examples: [], explanation: event.what))
+                                                scope: "This one request", examples: [], explanation: event.what,
+                                                eventID: event.stopEventID))
                     nav.page = .ask
                 }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -590,11 +603,15 @@ struct TimelineEventSheet: View {
         return g?.header(now: Date()) ?? ActivityFeed.agentTitle(event.agent)
     }
 
-    @ViewBuilder private func row(_ k: String, _ v: String) -> some View {
+    /// `copy`: a copy icon after the value (the path / program / site snippet).
+    @ViewBuilder private func row(_ k: String, _ v: String, copy: String? = nil) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
-            Text(v).font(.system(size: 13)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
-                .multilineTextAlignment(.trailing)
+            HStack(spacing: 6) {
+                Text(v).font(.system(size: 13)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                if let copy { CopyButton(text: v, label: copy) }
+            }
         }
     }
 }

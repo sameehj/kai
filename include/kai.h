@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "0.5.2-preview.1"
+#define KAI_VERSION "0.5.3-preview.1"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -431,16 +431,24 @@ int kai_agent_checks_on(const char *agent);   /* hooks installed and healthy: 1,
  * process reusing its pid. */
 int kai_session_live(const kai_session *s);
 /* Session label from measured wall levels (>= 1 covers: Watch or Protect). */
-/* Session activity: "working" = a command or hook in the last 15 minutes. */
-#define KAI_WORKING_WINDOW 900
+/* Session activity: "working" = a hook event in the last 30 minutes (0.5.3:
+ * idle after 30 minutes without one). */
+#define KAI_WORKING_WINDOW 1800
 int kai_session_working(long long last_active, long long now);
 /* A tool call in progress (allowed PreToolUse seen, PostToolUse not yet).
- * since 0 clears. kai_session_busy: in progress for under 4 hours. */
+ * since 0 clears. kai_session_busy: in progress for under KAI_WORKING_WINDOW
+ * (a call with no end reported doesn't keep a session Working for hours). */
 int kai_session_inflight_set(const char *sid, long long since);
 int kai_session_busy(const char *sid, long long now);
 const char *kai_session_activity_dir(void);
 /* Record activity for a session (and the working folder it ran in). */
 int kai_session_activity_touch(const char *sid, const char *workspace, long long now);
+/* 0.5.3: the agent's own session id (hook "session_id"/"conversation_id")
+ * last seen on a Kai session key, and when it was first seen there. One
+ * agent process can hold many conversations (/clear, /resume); the card
+ * starts with the conversation, not the process. Returns first-seen (0 none). */
+int kai_session_agent_sid_set(const char *key, const char *asid, long long now);
+long long kai_session_agent_sid_get(const char *key, char *out, size_t n);
 /* Last activity of a session, overall (workspace NULL) or in a folder (and below). 0 = never. */
 long long kai_session_last_active(const char *sid, const char *workspace);
 /* Remove registry records of "(delegated)" processes. Returns the count. */

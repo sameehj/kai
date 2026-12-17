@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3-preview.1 (2026-12-17)
+
+Notes: [docs/release/0.5.3-preview.1.md](docs/release/0.5.3-preview.1.md).
+
+- **Copy buttons everywhere.** Activity rows and their details, the stop details and the latest stop on a Now card, every error, health and Repair message, and each Ask answer have a Copy button; ⌘C copies the row under the pointer. Settings → App → **Copy diagnostics** copies versions, readiness and each agent's connection. Copied text is plain: version, time, agent, session, a project-relative path, action, decision, reason, rule, evidence and event ID. Never a secret, a command line, a prompt or file contents.
+- **A stop says why.** "Kai stopped Claude Code's prompt · looked like a private key". The same words on the Now card, in Activity, in the popover and in notifications. Never the value.
+- **Session state is true.** A card follows the agent's own conversation, not the terminal tab or process, so a resumed agent no longer shows "started 17 days ago". "Just started" only in the first 2 minutes with no actions. Idle after 30 minutes without a hook event; a session ends when its agent exits or after 12 hours without an event, and moves to Activity.
+- **Ask about this answers at once.** The new chat opens with Kai's answer to "What is this, and why did it happen?": what happened, why, what Kai did, what you can do and the evidence. Built from Kai's records, offline, in under a second. Follow-ups: "Is this safe?", "How do I allow it?" (where an allow exists) and "Show related activity".
+
 ## 0.5.2-preview.1 (2026-12-17)
 
 Notes: [docs/release/0.5.2-preview.1.md](docs/release/0.5.2-preview.1.md).

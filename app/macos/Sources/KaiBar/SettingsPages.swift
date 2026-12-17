@@ -36,7 +36,7 @@ struct AgentsSettingsPage: View {
             Text("Kai connects every agent it finds on this Mac. On adds Kai's checks to the agent's settings file "
                  + "(its hooks) and keeps a backup; Off removes them, and Kai won't connect that agent again on its own. "
                  + "Restart open agent sessions to pick up a change. Connected is about Kai's integration only; "
-                 + "working means a connected agent ran something in the last 15 minutes.")
+                 + "working means a connected agent ran something in the last 30 minutes.")
                 .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
     }

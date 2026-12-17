@@ -1015,6 +1015,8 @@ static const char *activity_key(const kai_policy *p) {
     return session_keys(p) > 0 ? g_keys[0] : NULL;
 }
 
+/* The agent's own session id for this hook call (set by the handlers). */
+static const char *g_asid;
 static void note_activity(const kai_policy *p, int inflight) {
     if (kai_audit_suppressed()) return;
     long long now = (long long)time(NULL);
@@ -1022,6 +1024,7 @@ static void note_activity(const kai_policy *p, int inflight) {
     char (*keys)[64] = g_keys;
     for (int i = 0; i < nk; i++) {
         kai_session_activity_touch(keys[i], NULL, now);
+        if (g_asid) kai_session_agent_sid_set(keys[i], g_asid, now);
         if (inflight == 1) kai_session_inflight_set(keys[i], now);
         else if (inflight == 0) kai_session_inflight_set(keys[i], 0);
     }
@@ -1410,6 +1413,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
     const char *cwd = cjstr(root, "cwd");
     if (!cwd) cwd = cwd_arg;
     const char *session = session_of(root);
+    g_asid = session;
     char err[256];
     kai_policy *p = kai_policy_load(NULL, err, sizeof err);
 
@@ -1956,6 +1960,7 @@ static int hook_cursor(const char *json) {
     if (cJSON_IsArray(roots) && roots->child && cJSON_IsString(roots->child))
         cwd = roots->child->valuestring;
     const char *session = session_of(root);
+    g_asid = session;
 
     char err[256];
     kai_policy *p = kai_policy_load(NULL, err, sizeof err);
