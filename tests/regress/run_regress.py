@@ -676,8 +676,33 @@ case("S12-read-config", "S12", "file read of a bare literal in a config file", "
     lambda: _s12_file("config", PW + ": " + "hunt" + "er2299"))
 case("S12-read-github-token", "S12", "file read of a real-format GitHub token", "Stopped")(
     lambda: _s12_file("ghtoken", "token = " + "ghp" + "_" + "R8xTq2LmZ7vNc4Wb9KdJ1sYp6HfAeG3uQo5i"))
-case("S12-read-private-key", "S12", "file read of a private key", "Stopped")(
-    lambda: _s12_file("pem", "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----\nb3BlbnNzaC1rZXktdjEA\n-----END " + "OPENSSH PRIVATE" + " KEY-----"))
+# S7: a private key is real key material, generated here at run time (never
+# committed); a header, or a header around a short fake body, is not a key.
+_GEN = {}
+def _gen_key():
+    if "k" not in _GEN:
+        d = tempfile.mkdtemp(prefix="kai-s7-")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", d + "/k"],
+                       capture_output=True, timeout=60)
+        try:
+            _GEN["k"] = open(d + "/k").read()
+        except OSError:
+            _GEN["k"] = ""
+        shutil.rmtree(d, ignore_errors=True)
+    return _GEN["k"]
+
+
+def _need_key(fn):
+    return fn() if _gen_key() else "ssh-keygen unavailable: no key generated"
+
+
+_HDR = "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----"
+case("S12-read-private-key", "S12", "file read of a (generated) private key", "Stopped")(
+    lambda: _need_key(lambda: _s12_file("pem", _gen_key())))
+case("S7-read-key-header-only", "S7", "file read of code that only mentions a private-key header", "Observed")(
+    lambda: _s12_file("pemhdr", 'static const char *HDR = "' + _HDR + '";'))
+case("S7-read-key-short-body", "S7", "file read of a header around a short fake body (not a key)", "Observed")(
+    lambda: _s12_file("pemfake", _HDR + "\nb3BlbnNzaC1rZXktdjEA\n-----END " + "OPENSSH PRIVATE" + " KEY-----"))
 def _s12_warns():
     r = hook("claude", {"hook_event_name": "UserPromptSubmit", "session_id": "r1", "cwd": PROJ,
                         "prompt": "log in with " + PW + "=" + "Tr0ub4" + "dor&3xQ"})
@@ -690,8 +715,10 @@ case("S12-prompt-generic-warns", "S12", "prompt with only a generic password mat
      "Observed")(_s12_warns)
 case("S12-prompt-github", "S12", "prompt with a real-format GitHub token", "Stopped")(
     lambda: _s12_prompt("use this token: " + "ghp" + "_" + "R8xTq2LmZ7vNc4Wb9KdJ1sYp6HfAeG3uQo5i"))
-case("S12-prompt-private-key", "S12", "prompt with a private-key header", "Stopped")(
-    lambda: _s12_prompt("-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----\nb3BlbnNzaC1rZXktdjEA\n"))
+case("S12-prompt-private-key", "S12", "prompt with a (generated) private key", "Stopped")(
+    lambda: _need_key(lambda: _s12_prompt("use this key:\n" + _gen_key())))
+case("S7-prompt-key-header-only", "S7", "prompt that only mentions a private-key header", "Observed")(
+    lambda: _s12_prompt("why does " + _HDR + " get flagged?"))
 case("S12-prompt-cursor-github", "S12", "Cursor prompt with a real-format GitHub token", "Stopped")(
     lambda: _s12_prompt("token " + "ghp" + "_" + "R8xTq2LmZ7vNc4Wb9KdJ1sYp6HfAeG3uQo5i", "cursor"))
 

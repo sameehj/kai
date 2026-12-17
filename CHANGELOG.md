@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2-preview.1 (2026-12-17)
+
+Notes: [docs/release/0.5.2-preview.1.md](docs/release/0.5.2-preview.1.md).
+
+- **Fixed: Kai no longer stops edits to files that only mention a private-key header.** Reading detector code, docs or a grep for `BEGIN … PRIVATE KEY`, or mentioning the header in a prompt or a tool call, is no longer treated as a private key. A real private key is still stopped, including one inside a JSON string, with Windows line endings or indented in a YAML file.
+
 ## 0.5.1-preview.1 (2026-11-22)
 
 Notes: [docs/release/0.5.1-preview.1.md](docs/release/0.5.1-preview.1.md).

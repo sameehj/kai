@@ -121,6 +121,8 @@ int kai_policy_audit_context(const kai_policy *p); /* store redacted excerpts? *
 int kai_plausible_secret_value(const char *match, size_t len);
 /* validator for explicit "password: …" fields: any non-placeholder value */
 int kai_plausible_password_value(const char *match, size_t len);
+/* validator for the private_key_block rule: real key material after the header? */
+int kai_pem_rule_validate(const char *match, size_t len);
 
 #define KAI_MAX_LIST 256
 
