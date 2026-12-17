@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "0.5.1-preview.1"
+#define KAI_VERSION "0.5.2-preview.1"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -954,6 +954,12 @@ void kai_report_plain(const kai_report *rep, char *out, size_t outlen);
 /* 1 if the scan found a known token format, a private key or a user rule,
  * not only a generic key=value guess (password_assign, generic_secret_assign). */
 int kai_report_high_confidence(const kai_report *rep);
+/* S7: 1 only if text holds real private-key material: a BEGIN/END pair with a
+ * private-key label and a base64 body (>= 120 chars) that decodes to a key
+ * (DER SEQUENCE, openssh-key-v1, or a PGP block). A header, footer, regex or
+ * placeholder is not a key. One level of escaping (\\n, CRLF, JSON, YAML
+ * indentation) is undone first. Every private-key check goes through this. */
+int kai_pem_private_key_present(const char *text, size_t len);
 /* One rule id in plain words, or NULL for a rule the user defined. */
 const char *kai_rule_plain(const char *rule);
 
