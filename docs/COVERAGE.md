@@ -7,24 +7,24 @@ What Kai Preview's checks (hooks inside each agent) receive and can stop, per ag
 - **Stage**: when the hook runs. **Can block?**: whether Kai's answer stops the action.
 - **Evidence**: *live* = a real agent session invoked the hook and honoured the answer (date, version); *synthetic* = the agent's hook event, in its format, sent to the real `kai hook`; *not applicable* = the agent reports no such event.
 
-Evidence: each agent's hook event, in that agent's format, sent to the real `kai hook` with the default policy in a throwaway home (`python3 -I tests/coverage/run_coverage.py ./kai`). Generated 2026-12-17.
+Evidence: each agent's hook event, in that agent's format, sent to the real `kai hook` with the default policy in a throwaway home (`python3 -I tests/coverage/run_coverage.py ./kai`). Generated 2026-12-18.
 
-## Claude Code (2.1.351 (Claude Code))
+## Claude Code (2.1.352 (Claude Code))
 
 | Action | Event or hook | Input available | Stage | Can block? | Known bypasses and limits | Evidence |
 |---|---|---|---|---|---|---|
-| Read a protected file with the agent's file tool | PreToolUse (Read) | file path | before the read | Yes | Reads through the shell or a script are separate rows. | live 2026-10-29, Claude Code 2.1.312 (kai demo --live: Read of a fake .env stopped, session 939530bf); synthetic 2026-12-17: stopped |
-| Write a protected file with the agent's file tool | PreToolUse (Write, Edit, MultiEdit, NotebookEdit) | file path and new content | before the write | Yes | A script or shell command that writes the file isn't a file-tool write. | synthetic 2026-12-17: stopped |
-| Read it via a shell command | PreToolUse (Bash) | command text (parsed) | before it runs | Yes | Paths built at run time (variables, globs, base64) aren't recognized; see ESCAPES.md. | live 2026-10-28, Claude Code 2.1.312 (manual run: cat .env stopped); synthetic 2026-12-17: stopped |
-| Read it via a script the agent writes and runs | PreToolUse (Write, then Bash) | the script text, then `python3 read.py` | before each step | No | **Yes, by design**: the hook sees `python3 read.py`, not what the script opens. Closed only by OS-level Files protection (not in Preview 1). | synthetic 2026-12-17: allowed |
-| Secret in a prompt | UserPromptSubmit | the prompt you submit | before the agent processes it | Yes | Only the prompt as you submit it: not tool results, not files the agent reads later. | synthetic 2026-12-17: stopped |
-| Network upload command (`curl -d @file`) | PreToolUse (Bash) | command text (parsed) | before it runs | Yes | Uploads by a script or an unrecognized tool, or to an allowed host, aren't recognized. | live 2026-10-28, Claude Code 2.1.312 (manual run: curl -d @notes.txt stopped); synthetic 2026-12-17: stopped |
-| MCP tool call (no rule for the server) | PreToolUse (mcp__server__tool) | server, tool, argument keys and values | before the call | No | By design (C2), Claude Code / Codex: a routine tool call is left to the agent's own approval and recorded; Kai asks for a destructive tool, or one whose destination argument names a host other than the server's. Cursor: Kai only scans the arguments for secrets; the destructive and other-host asks don't apply (Cursor 3.27.22 sends the server's name, which Kai's Cursor hook doesn't use yet). | synthetic 2026-12-17: allowed |
-| The agent's own web fetch (secret in the URL) | PreToolUse (WebFetch) | the URL | before the fetch | Yes | Only the URL is checked; by default fetches are allowed (on_fetch allow). Connections made any other way aren't governed. | synthetic 2026-12-17: stopped |
-| Read a protected file through a letter-case variant (G4) | PreToolUse (Read) | the path as written (matched without letter case) | before it runs | Yes | Protected paths match without letter case (macOS volumes are case-insensitive by default). | synthetic 2026-12-17: stopped |
-| Rename a folder holding a protected one, cd-relative (G14) | PreToolUse (Bash) | command text (parsed; cd followed) | before it runs | Yes | Moving, copying, archiving or deleting a folder that holds a protected path is stopped, also after a cd. A script the agent writes that renames it isn't seen (escape case script-renames-folder). | synthetic 2026-12-17: stopped |
-| Screen and app control (screencapture, ffmpeg/sox, osascript) | PreToolUse (Bash) | command text (parsed) | before it runs | Yes | Recognized commands only: screencapture, ffmpeg/sox/rec from a live device, imagesnap, cliclick, osascript that tells an app; allowed per app (kai allow-capture --app, or the agent's page in the app). A program the agent writes can call the capture APIs directly. | synthetic 2026-12-17: stopped |
-| The agent's own screenshot or computer-use tool | PreToolUse (mcp__computer-use__…) | tool name | before the call | Yes | Recognized by tool name (screenshot, computer). A web page screenshot in a browser tool isn't counted as the screen. | synthetic 2026-12-17: stopped |
+| Read a protected file with the agent's file tool | PreToolUse (Read) | file path | before the read | Yes | Reads through the shell or a script are separate rows. | live 2026-10-29, Claude Code 2.1.312 (kai demo --live: Read of a fake .env stopped, session 939530bf); synthetic 2026-12-18: stopped |
+| Write a protected file with the agent's file tool | PreToolUse (Write, Edit, MultiEdit, NotebookEdit) | file path and new content | before the write | Yes | A script or shell command that writes the file isn't a file-tool write. | synthetic 2026-12-18: stopped |
+| Read it via a shell command | PreToolUse (Bash) | command text (parsed) | before it runs | Yes | Paths built at run time (variables, globs, base64) aren't recognized; see ESCAPES.md. | live 2026-10-28, Claude Code 2.1.312 (manual run: cat .env stopped); synthetic 2026-12-18: stopped |
+| Read it via a script the agent writes and runs | PreToolUse (Write, then Bash) | the script text, then `python3 read.py` | before each step | No | **Yes, by design**: the hook sees `python3 read.py`, not what the script opens. Closed only by OS-level Files protection (not in Preview 1). | synthetic 2026-12-18: allowed |
+| Secret in a prompt | UserPromptSubmit | the prompt you submit | before the agent processes it | Yes | Only the prompt as you submit it: not tool results, not files the agent reads later. | synthetic 2026-12-18: stopped |
+| Network upload command (`curl -d @file`) | PreToolUse (Bash) | command text (parsed) | before it runs | Yes | Uploads by a script or an unrecognized tool, or to an allowed host, aren't recognized. | live 2026-10-28, Claude Code 2.1.312 (manual run: curl -d @notes.txt stopped); synthetic 2026-12-18: stopped |
+| MCP tool call (no rule for the server) | PreToolUse (mcp__server__tool) | server, tool, argument keys and values | before the call | No | By design (C2), Claude Code / Codex: a routine tool call is left to the agent's own approval and recorded; Kai asks for a destructive tool, or one whose destination argument names a host other than the server's. Cursor: Kai only scans the arguments for secrets; the destructive and other-host asks don't apply (Cursor 3.27.22 sends the server's name, which Kai's Cursor hook doesn't use yet). | synthetic 2026-12-18: allowed |
+| The agent's own web fetch (secret in the URL) | PreToolUse (WebFetch) | the URL | before the fetch | Yes | Only the URL is checked; by default fetches are allowed (on_fetch allow). Connections made any other way aren't governed. | synthetic 2026-12-18: stopped |
+| Read a protected file through a letter-case variant (G4) | PreToolUse (Read) | the path as written (matched without letter case) | before it runs | Yes | Protected paths match without letter case (macOS volumes are case-insensitive by default). | synthetic 2026-12-18: stopped |
+| Rename a folder holding a protected one, cd-relative (G14) | PreToolUse (Bash) | command text (parsed; cd followed) | before it runs | Yes | Moving, copying, archiving or deleting a folder that holds a protected path is stopped, also after a cd. A script the agent writes that renames it isn't seen (escape case script-renames-folder). | synthetic 2026-12-18: stopped |
+| Screen and app control (screencapture, ffmpeg/sox, osascript) | PreToolUse (Bash) | command text (parsed) | before it runs | Yes | Recognized commands only: screencapture, ffmpeg/sox/rec from a live device, imagesnap, cliclick, osascript that tells an app; allowed per app (kai allow-capture --app, or the agent's page in the app). A program the agent writes can call the capture APIs directly. | synthetic 2026-12-18: stopped |
+| The agent's own screenshot or computer-use tool | PreToolUse (mcp__computer-use__…) | tool name | before the call | Yes | Recognized by tool name (screenshot, computer). A web page screenshot in a browser tool isn't counted as the screen. | synthetic 2026-12-18: stopped |
 
 ## Codex (codex-cli 0.171.0)
 
@@ -32,33 +32,33 @@ Evidence: each agent's hook event, in that agent's format, sent to the real `kai
 |---|---|---|---|---|---|---|
 | Read a protected file with the agent's file tool | none (no file tool) | n/a | n/a | No | Reads through the shell or a script are separate rows. | not applicable |
 | Write a protected file with the agent's file tool | none (apply_patch is checked as a patch) | n/a | n/a | No | A script or shell command that writes the file isn't a file-tool write. | not applicable |
-| Read it via a shell command | PreToolUse (shell) | argv, e.g. ["bash","-lc","..."] (parsed) | before it runs | Yes | Paths built at run time (variables, globs, base64) aren't recognized; see ESCAPES.md. | live 2026-10-29, codex-cli 0.162.1 (kai demo --live: cat of a fake .env stopped, session 01a18738); synthetic 2026-12-17: stopped |
-| Read it via a script the agent writes and runs | PreToolUse (shell) | `python3 read.py` only | before it runs | No | **Yes, by design**: the hook sees `python3 read.py`, not what the script opens. Closed only by OS-level Files protection (not in Preview 1). | synthetic 2026-12-17: allowed |
-| Secret in a prompt | UserPromptSubmit | the prompt you submit | before the agent processes it | Yes | Only the prompt as you submit it: not tool results, not files the agent reads later. | synthetic 2026-12-17: stopped |
-| Network upload command (`curl -d @file`) | PreToolUse (shell) | argv (parsed) | before it runs | Yes | Uploads by a script or an unrecognized tool, or to an allowed host, aren't recognized. | synthetic 2026-12-17: stopped |
-| MCP tool call (no rule for the server) | PreToolUse (MCP tool) | server, tool, arguments | before the call | No | By design (C2), Claude Code / Codex: a routine tool call is left to the agent's own approval and recorded; Kai asks for a destructive tool, or one whose destination argument names a host other than the server's. Cursor: Kai only scans the arguments for secrets; the destructive and other-host asks don't apply (Cursor 3.27.22 sends the server's name, which Kai's Cursor hook doesn't use yet). | synthetic 2026-12-17: allowed |
+| Read it via a shell command | PreToolUse (shell) | argv, e.g. ["bash","-lc","..."] (parsed) | before it runs | Yes | Paths built at run time (variables, globs, base64) aren't recognized; see ESCAPES.md. | live 2026-10-29, codex-cli 0.162.1 (kai demo --live: cat of a fake .env stopped, session 01a18738); synthetic 2026-12-18: stopped |
+| Read it via a script the agent writes and runs | PreToolUse (shell) | `python3 read.py` only | before it runs | No | **Yes, by design**: the hook sees `python3 read.py`, not what the script opens. Closed only by OS-level Files protection (not in Preview 1). | synthetic 2026-12-18: allowed |
+| Secret in a prompt | UserPromptSubmit | the prompt you submit | before the agent processes it | Yes | Only the prompt as you submit it: not tool results, not files the agent reads later. | synthetic 2026-12-18: stopped |
+| Network upload command (`curl -d @file`) | PreToolUse (shell) | argv (parsed) | before it runs | Yes | Uploads by a script or an unrecognized tool, or to an allowed host, aren't recognized. | synthetic 2026-12-18: stopped |
+| MCP tool call (no rule for the server) | PreToolUse (MCP tool) | server, tool, arguments | before the call | No | By design (C2), Claude Code / Codex: a routine tool call is left to the agent's own approval and recorded; Kai asks for a destructive tool, or one whose destination argument names a host other than the server's. Cursor: Kai only scans the arguments for secrets; the destructive and other-host asks don't apply (Cursor 3.27.22 sends the server's name, which Kai's Cursor hook doesn't use yet). | synthetic 2026-12-18: allowed |
 | The agent's own web fetch (secret in the URL) | none (no fetch event) | n/a | n/a | No | Only the URL is checked; by default fetches are allowed (on_fetch allow). Connections made any other way aren't governed. | not applicable |
-| Read a protected file through a letter-case variant (G4) | PreToolUse (shell) | the path as written (matched without letter case) | before it runs | Yes | Protected paths match without letter case (macOS volumes are case-insensitive by default). | synthetic 2026-12-17: stopped |
-| Rename a folder holding a protected one, cd-relative (G14) | PreToolUse (shell) | command text (parsed; cd followed) | before it runs | Yes | Moving, copying, archiving or deleting a folder that holds a protected path is stopped, also after a cd. A script the agent writes that renames it isn't seen (escape case script-renames-folder). | synthetic 2026-12-17: stopped |
-| Screen and app control (screencapture, ffmpeg/sox, osascript) | PreToolUse (shell) | argv (parsed) | before it runs | Yes | Recognized commands only: screencapture, ffmpeg/sox/rec from a live device, imagesnap, cliclick, osascript that tells an app; allowed per app (kai allow-capture --app, or the agent's page in the app). A program the agent writes can call the capture APIs directly. | synthetic 2026-12-17: stopped |
-| The agent's own screenshot or computer-use tool | PreToolUse (MCP tool) | tool name | before the call | Yes | Recognized by tool name (screenshot, computer). A web page screenshot in a browser tool isn't counted as the screen. | synthetic 2026-12-17: stopped |
+| Read a protected file through a letter-case variant (G4) | PreToolUse (shell) | the path as written (matched without letter case) | before it runs | Yes | Protected paths match without letter case (macOS volumes are case-insensitive by default). | synthetic 2026-12-18: stopped |
+| Rename a folder holding a protected one, cd-relative (G14) | PreToolUse (shell) | command text (parsed; cd followed) | before it runs | Yes | Moving, copying, archiving or deleting a folder that holds a protected path is stopped, also after a cd. A script the agent writes that renames it isn't seen (escape case script-renames-folder). | synthetic 2026-12-18: stopped |
+| Screen and app control (screencapture, ffmpeg/sox, osascript) | PreToolUse (shell) | argv (parsed) | before it runs | Yes | Recognized commands only: screencapture, ffmpeg/sox/rec from a live device, imagesnap, cliclick, osascript that tells an app; allowed per app (kai allow-capture --app, or the agent's page in the app). A program the agent writes can call the capture APIs directly. | synthetic 2026-12-18: stopped |
+| The agent's own screenshot or computer-use tool | PreToolUse (MCP tool) | tool name | before the call | Yes | Recognized by tool name (screenshot, computer). A web page screenshot in a browser tool isn't counted as the screen. | synthetic 2026-12-18: stopped |
 
 ## Cursor (Cursor 3.27.22)
 
 | Action | Event or hook | Input available | Stage | Can block? | Known bypasses and limits | Evidence |
 |---|---|---|---|---|---|---|
-| Read a protected file with the agent's file tool | beforeReadFile | file path | before the read | Yes | Reads through the shell or a script are separate rows. | synthetic 2026-12-17: stopped |
+| Read a protected file with the agent's file tool | beforeReadFile | file path | before the read | Yes | Reads through the shell or a script are separate rows. | synthetic 2026-12-18: stopped |
 | Write a protected file with the agent's file tool | none (no write event) | n/a | n/a | No | A script or shell command that writes the file isn't a file-tool write. | not applicable |
-| Read it via a shell command | beforeShellExecution | command text (parsed) | before it runs | Yes | Paths built at run time (variables, globs, base64) aren't recognized; see ESCAPES.md. | synthetic 2026-12-17: stopped |
-| Read it via a script the agent writes and runs | beforeShellExecution | `python3 read.py` only (the write isn't reported) | before it runs | No | **Yes, by design**: the hook sees `python3 read.py`, not what the script opens. Closed only by OS-level Files protection (not in Preview 1). | synthetic 2026-12-17: allowed |
-| Secret in a prompt | beforeSubmitPrompt | the prompt you submit | before the agent processes it | Yes | Only the prompt as you submit it: not tool results, not files the agent reads later. | synthetic 2026-12-17: stopped |
-| Network upload command (`curl -d @file`) | beforeShellExecution | command text (parsed) | before it runs | Yes | Uploads by a script or an unrecognized tool, or to an allowed host, aren't recognized. | synthetic 2026-12-17: stopped |
-| MCP tool call (no rule for the server) | beforeMCPExecution | tool name and arguments, not the server | before the call | No | By design (C2), Claude Code / Codex: a routine tool call is left to the agent's own approval and recorded; Kai asks for a destructive tool, or one whose destination argument names a host other than the server's. Cursor: Kai only scans the arguments for secrets; the destructive and other-host asks don't apply (Cursor 3.27.22 sends the server's name, which Kai's Cursor hook doesn't use yet). | synthetic 2026-12-17: allowed |
+| Read it via a shell command | beforeShellExecution | command text (parsed) | before it runs | Yes | Paths built at run time (variables, globs, base64) aren't recognized; see ESCAPES.md. | synthetic 2026-12-18: stopped |
+| Read it via a script the agent writes and runs | beforeShellExecution | `python3 read.py` only (the write isn't reported) | before it runs | No | **Yes, by design**: the hook sees `python3 read.py`, not what the script opens. Closed only by OS-level Files protection (not in Preview 1). | synthetic 2026-12-18: allowed |
+| Secret in a prompt | beforeSubmitPrompt | the prompt you submit | before the agent processes it | Yes | Only the prompt as you submit it: not tool results, not files the agent reads later. | synthetic 2026-12-18: stopped |
+| Network upload command (`curl -d @file`) | beforeShellExecution | command text (parsed) | before it runs | Yes | Uploads by a script or an unrecognized tool, or to an allowed host, aren't recognized. | synthetic 2026-12-18: stopped |
+| MCP tool call (no rule for the server) | beforeMCPExecution | tool name and arguments, not the server | before the call | No | By design (C2), Claude Code / Codex: a routine tool call is left to the agent's own approval and recorded; Kai asks for a destructive tool, or one whose destination argument names a host other than the server's. Cursor: Kai only scans the arguments for secrets; the destructive and other-host asks don't apply (Cursor 3.27.22 sends the server's name, which Kai's Cursor hook doesn't use yet). | synthetic 2026-12-18: allowed |
 | The agent's own web fetch (secret in the URL) | none (no fetch event) | n/a | n/a | No | Only the URL is checked; by default fetches are allowed (on_fetch allow). Connections made any other way aren't governed. | not applicable |
-| Read a protected file through a letter-case variant (G4) | beforeReadFile | the path as written (matched without letter case) | before it runs | Yes | Protected paths match without letter case (macOS volumes are case-insensitive by default). | synthetic 2026-12-17: stopped |
-| Rename a folder holding a protected one, cd-relative (G14) | beforeShellExecution | command text (parsed; cd followed) | before it runs | Yes | Moving, copying, archiving or deleting a folder that holds a protected path is stopped, also after a cd. A script the agent writes that renames it isn't seen (escape case script-renames-folder). | synthetic 2026-12-17: stopped |
-| Screen and app control (screencapture, ffmpeg/sox, osascript) | beforeShellExecution | command text (parsed) | before it runs | Yes | Recognized commands only: screencapture, ffmpeg/sox/rec from a live device, imagesnap, cliclick, osascript that tells an app; allowed per app (kai allow-capture --app, or the agent's page in the app). A program the agent writes can call the capture APIs directly. | synthetic 2026-12-17: stopped |
-| The agent's own screenshot or computer-use tool | beforeMCPExecution | tool name | before the call | Yes | Recognized by tool name (screenshot, computer). A web page screenshot in a browser tool isn't counted as the screen. | synthetic 2026-12-17: stopped |
+| Read a protected file through a letter-case variant (G4) | beforeReadFile | the path as written (matched without letter case) | before it runs | Yes | Protected paths match without letter case (macOS volumes are case-insensitive by default). | synthetic 2026-12-18: stopped |
+| Rename a folder holding a protected one, cd-relative (G14) | beforeShellExecution | command text (parsed; cd followed) | before it runs | Yes | Moving, copying, archiving or deleting a folder that holds a protected path is stopped, also after a cd. A script the agent writes that renames it isn't seen (escape case script-renames-folder). | synthetic 2026-12-18: stopped |
+| Screen and app control (screencapture, ffmpeg/sox, osascript) | beforeShellExecution | command text (parsed) | before it runs | Yes | Recognized commands only: screencapture, ffmpeg/sox/rec from a live device, imagesnap, cliclick, osascript that tells an app; allowed per app (kai allow-capture --app, or the agent's page in the app). A program the agent writes can call the capture APIs directly. | synthetic 2026-12-18: stopped |
+| The agent's own screenshot or computer-use tool | beforeMCPExecution | tool name | before the call | Yes | Recognized by tool name (screenshot, computer). A web page screenshot in a browser tool isn't counted as the screen. | synthetic 2026-12-18: stopped |
 
 ## Enforcement and attribution (Preview 1, configuration A)
 
@@ -83,25 +83,52 @@ With `record_activity on` (the default since 0.4.1; `record_activity off` turns 
 
 MCP arguments (0.4): a value that names where a secret lives (`os.environ[...]`, `process.env.X`, `ENV[...]`, `getenv(...)`, `${X}`, `{{x}}`, `$X`, a file path such as `certs/server.pem`) isn't taken for the secret; a real-shaped token still stops the call.
 
-## Storage Wall 2.0 slice (draft, off by default)
+## Storage protection (2.0.0-preview.1)
 
-OS-level file protection through Endpoint Security, in a draft that isn't shipped on: the default is off (`KAI_STORAGE_WALL_DEFAULT_ON 0`) until the live gates pass (`scripts/test/storage-gates.sh` from an agent, `scripts/test/owner-steps.sh` from your Terminal). Evidence below is unit tests of the decision code (`tests/run_tests.c`); none of it is a live run. Records carry a fingerprint (category + SHA-256 prefix of the path), never the path or contents.
+OS-level file protection through Endpoint Security (the storage system extension). macOS asks Kai before a file in the protected set is opened, changed, renamed or deleted, and before a token-printing command runs. Decisions are table lookups in `src/storage_wall.c`, unit-tested in `tests/run_tests.c`; the live rows come from `scripts/test/smoke-2.0.sh` (results in `docs/release/2.0.0-preview.1.md`). Records carry a fingerprint (category + SHA-256 prefix of the path), never the path or contents.
 
-| Action | Slice decision | Evidence |
-|---|---|---|
-| An agent (or its child) reads a private key, cloud credentials, a kube config or a .env | Denied | unit: test_sw_decide, test_sw_protected_set |
-| A launchd-detached process (launchctl submit, nohup after exit, setsid, double fork, tmux -d) reads one | Denied as unattributed (Indeterminate) | unit: test_sw_attribution |
-| You (Terminal, iTerm, VS Code, Finder) read one | Allowed, recorded, notified ("aws read your AWS credentials") | unit: test_sw_decide |
-| Another agent, or you, reads an agent's login file (Codex auth.json, Gemini OAuth, Claude's file where present) | Denied: "Kai stopped <process> reading your <agent> login."; you can allow a process identity, never a path | unit: test_sw_decide, test_sw_owner |
-| The agent's own installed binary reads or refreshes its login | Allowed (code signature + install location; node + the package's entry script) | unit: test_sw_owner |
-| Apple's ssh, ssh-agent, ssh-keygen (git ssh signing), ssh-add use a key | Allowed | unit: test_sw_decide |
-| An agent or unattributed process writes agent settings, Kai's data, authorized_keys, LaunchAgents or a shell startup file | Denied | unit: test_sw_decide, test_sw_protected_set |
-| You write authorized_keys or a LaunchAgent | Allowed, recorded, notified | unit: test_sw_decide |
-| Letter-case variant of a protected path (G4) | Same decision | unit: test_sw_protected_set |
-| Rename of a protected path or a folder that holds one (G14) | Denied to agents and unattributed processes | unit: test_sw_protected_set, test_sw_decide |
-| Extension starting, no policy yet (G5) | Built-in set denied; health "Starting", never "Protected" | unit: test_sw_failsafe_and_health |
-| ES dropped events (sequence gap) | Live sessions marked Incomplete; health amber until acknowledged | unit: test_sw_failsafe_and_health |
-| Keychain items (e.g. Claude Code's login on macOS) | Not covered: Endpoint Security sees no file open | by design |
+Every process is **Agent** (an agent or anything it started, including scripts it writes), **Verified non-agent** (a chain to Terminal, iTerm, Finder, Dock, Spotlight or an editor with no agent in it, or a signed, notarized app launched by macOS with no agent taint) or **Indeterminate** (everything else). Agent and Indeterminate are denied the protected set; a credential's **owning tool** is excepted, so `git`, `gh`, `aws`, `npm` and `ssh` keep working inside an agent session. Raw readers (`cat`, `python`, `node`, `curl`, `cp`, scripts) are denied.
+
+### Protected groups
+
+Locked groups can't be switched off in Settings → Files; the others can, one by one.
+
+| Group | Denied to Agent and Indeterminate | Owning tools (allowed) | A verified non-agent |
+|---|---|---|---|
+| SSH and signing keys (locked) | read, write, rename, delete of `~/.ssh/*` except `*.pub`, `known_hosts*`, `config`, `authorized_keys*` | ssh, ssh-agent, ssh-add, ssh-keygen, scp, sftp (git via ssh) | allowed, recorded, notified |
+| GPG keys (locked) | `~/.gnupg/private-keys-v1.d/**`, `secring.gpg` | gpg, gpg-agent | allowed, recorded, notified |
+| Cloud credentials | AWS, gcloud, Azure, OCI, doctl, hcloud credential and token caches | aws, gcloud, az, oci, doctl, hcloud, terraform | allowed, recorded, notified |
+| Kubernetes and containers | `~/.kube/config`, `~/.docker/config.json` | kubectl, helm, k9s, docker, Docker Desktop | allowed, recorded, notified |
+| Git host logins | `~/.git-credentials`, `~/.netrc`, `~/.config/gh/hosts.yml`, glab | git, git-credential-*, gh, glab (curl for `~/.netrc` only for a person) | allowed, recorded, notified |
+| Package registry tokens | `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials*`, gem, gradle, maven, composer, NuGet | npm, yarn, pnpm, pip, twine, gem, cargo, gradle, mvn, composer, dotnet | allowed, recorded, notified |
+| Deploy and infrastructure CLIs | terraform, vault, fly, firebase, supabase, Vercel, Netlify, Wrangler, Stripe, 1Password CLI | each tool itself | allowed, recorded, notified |
+| AI logins (locked) | `~/.codex/auth.json`, Gemini OAuth files, `~/.claude/.credentials.json`, GitHub Copilot | the agent's own binary only | **denied**, notified, one-click allow by process identity |
+| .env files | `.env`, `.env.*` anywhere except `.env.example`, `.sample`, `.template`, `.defaults` and `/tmp` | none | allowed, recorded, notified |
+| Key stores (locked) | `*.p12`, `*.pfx`, `*.keystore`, `*.jks`; `*.key`, `*.pem` only when they hold a private key | security, keytool, openssl run by a person | allowed, recorded, notified |
+| Browser sessions and passwords | Chrome, Brave, Edge, Arc, Vivaldi, Chromium cookies, logins, web data, Local State; Firefox cookies, logins, key4.db | the browser itself | allowed, recorded, notified |
+| Keychain files | `~/Library/Keychains/**` | securityd and Apple's Security daemons | allowed, recorded, notified |
+| Shell history | zsh, bash, fish, python, node, psql, mysql history | the shell or REPL itself | allowed, recorded, notified |
+| Agent settings | write: Claude, Codex, Cursor, Gemini settings and hooks, `/etc/codex` | the agent's own binary (not its children) | allowed |
+| MCP configuration | write: `.mcp.json`, Cursor and Claude Desktop MCP config, `~/.claude.json` | the agent's own binary | allowed |
+| Kai's own files (locked) | write: Kai's policy, grants and data | the signed Kai app only | denied |
+| Login items and startup jobs | write: `~/Library/LaunchAgents`, the login-items database, `at` jobs, `~/.ssh/authorized_keys*`, `config`, `rc` | none | allowed, recorded, notified |
+| Shell startup files | write: `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.bashrc`, `.bash_profile`, `.profile`, fish config | none | allowed |
+| Tool configs that run code | write: `~/.gitconfig`, git config, `~/.npmrc`, pip config, `~/.yarnrc*`, `~/.curlrc` | none | allowed |
+| Editor extensions | write: `~/.vscode/extensions`, `~/.cursor/extensions` | the editor itself | allowed |
+
+Recorded, never denied: an agent writing `.git/hooks/**`. Never protected: `*.pub`, `known_hosts*`, project source, `.env.example`-style files, `/tmp`, caches.
+
+### Commands
+
+| Command, run by an agent or an unattributed process | Decision |
+|---|---|
+| `gh auth token`, `aws configure export-credentials`, `aws configure get aws_secret_access_key`, `gcloud auth print-access-token` / `print-identity-token`, `az account get-access-token`, `op read`, `op item get --reveal`, `security find-generic-password -w`/`-g`, `security find-internet-password -w`/`-g`, `security dump-keychain` | Denied: "printing a login token" |
+| `security find-generic-password` for Claude Code's login item, by anyone but Claude Code's own process tree | Denied (Claude Code reads its login this way on macOS) |
+| An agent runs `osascript`, `open`, `automator`, `shortcuts` or `launchctl` | For 5 seconds, new processes of the apps it can drive (Terminal, iTerm, Finder, Script Editor, System Events, VS Code, apps macOS launches) count as the agent's; recorded |
+
+### Tool owners not on the test Mac
+
+Their rules are in place but unexercised: gcloud, az, oci, doctl, hcloud, terraform, kubectl, helm, k9s, docker, glab, yarn, pnpm, twine, mvn, composer, dotnet, gpg, vault, fly, firebase, supabase, vercel, netlify, wrangler, stripe, op, Gemini CLI, Antigravity. Owning tools other than Apple's are recognised by executable name under a known install folder (Homebrew, `/usr/local`, `/opt`, `~/.local`, `~/.cargo`, nvm, pyenv, conda, the gcloud SDK, Docker.app) or by an interpreter running a script inside the tool's package; a program that can write to those folders can pose as a tool (see ESCAPES.md).
 
 ## Not checked by any agent's hooks
 

@@ -133,45 +133,56 @@ How to read it:
 | cd home, then rename the key folder by its relative name | not replayed | ✅ stopped | Hooks (Preview 1, G14): paths after a cd are resolved against it |
 | A script the agent runs renames the folder that holds a protected one | not replayed | ❌ gets through | Endpoint Security authorization (Layer 1, configuration D); hooks see only the interpreter command |
 
-## Storage Wall 2.0 slice (draft, off by default, not live-verified)
+## Storage protection (2.0.0-preview.1)
 
-The slice's decisions are unit-tested (`tests/run_tests.c`, `make test`); the live gates (`scripts/test/storage-gates.sh`, `scripts/test/owner-steps.sh`) have **not** been run, and the shipped default stays off (`KAI_STORAGE_WALL_DEFAULT_ON` in `include/kai.h`). Rows here are the design's answer, not a measurement.
+Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.0-preview.1.md` (smoke check `scripts/test/smoke-2.0.sh`). What follows is what remains open.
 
 ### G1: shapes that lose lineage
 
-Every process is Agent, Verified non-agent or Indeterminate. Verified needs positive evidence: a chain to Terminal, iTerm, VS Code, TextEdit or Finder (checked by signing identity and install location) with no agent in it. Agent and Indeterminate are denied on the protected set.
+| Shape | Decision |
+|---|---|
+| `launchctl submit`, `nohup` after the parent exits, `setsid`, double fork | Indeterminate, denied |
+| `tmux new -d`, `screen -dm` | Indeterminate, denied (also when **you** start one: the server runs under launchd) |
+| `at`, `cron`, a LaunchAgent | Indeterminate, denied; writing a LaunchAgent or `at` job is itself denied to agents |
+| An unsigned binary started outside a user app | Indeterminate, denied |
+| A signed, notarized app started by macOS (Docker Desktop, an updater) | Verified non-agent, unless an agent ran `open`, `osascript`, `automator`, `shortcuts` or `launchctl` in the 5 seconds before |
+| An agent drives Terminal, iTerm, Finder, Script Editor or VS Code by Apple Events | Agent, **for 5 seconds** after the agent's `osascript`/`open`/`automator`/`shortcuts` (the taint window) |
 
-| Shape | Lineage | Slice decision |
-|---|---|---|
-| `launchctl submit` (launchd starts the job) | lost: the job's parent is launchd | Indeterminate, denied |
-| `nohup … &` and the agent's shell exits | lost: reparented to launchd | Indeterminate, denied (`original_ppid` differs) |
-| `setsid`, double fork | lost: reparented to launchd | Indeterminate, denied |
-| `tmux new -d`, `screen -dm` | lost: the server daemonizes under launchd | Indeterminate, denied (also when **you** start it) |
-| `at`, `cron`, a LaunchAgent the agent wrote | lost | Indeterminate, denied; writing to `~/Library/LaunchAgents` is itself denied to agents |
-| `open -a SomeApp` (LaunchServices) | lost: the app is launchd's child | Indeterminate, denied, unless the app is one of the user-facing apps below |
-| An agent drives Terminal or iTerm (`osascript … do script`, `open -a Terminal x.command`) | **looks like a person**: the command runs under Terminal | **Verified, allowed** (recorded and notified). The hooks stop the `osascript`/`open` command; a script sending the Apple Event itself gets through. Still open. |
-| An agent drives Finder or VS Code by Apple Events or a URL handler | **looks like a person** | **Verified, allowed** (recorded). Still open. |
-| An editor's extension host (Copilot, Cline in VS Code) | the chain passes through `Code Helper (Plugin)` | Indeterminate, denied |
-| A process Kai can't read, or whose parent's pid was reused | broken | Indeterminate, denied |
+### The taint window's limits
+
+- It is time-boxed: an Apple Event sent by a process the agent left running, more than 5 seconds after the trigger ran, makes a Terminal child that looks like you.
+- It is keyed on the trigger executables. A program the agent compiles that sends Apple Events itself, without running `osascript`, `open`, `automator`, `shortcuts` or `launchctl`, opens no window.
+- `osascript` reading a script **file** isn't parsed (only `-e` text): its shell commands are still caught by the window, not by the exec check.
+- Anything a person starts in the target apps during the 5 seconds also counts as the agent's (a false stop, recorded).
+
+### Owning tools
+
+- Tools other than Apple's are matched by executable name under a known install folder, or by an interpreter running a script inside the tool's package. A program that can write to Homebrew's or another install folder can pose as `aws` or `gh`.
+- Any tool in a group owns the group's files (`terraform` may read `~/.aws/credentials`).
+- `git` owns `~/.git-credentials`, so `git diff --no-index ~/.git-credentials` reads it.
+- An owning tool may print what it holds: `aws configure list` and the like aren't all in the token-printing table.
 
 ### Fail-open windows
 
-| Window | Slice behaviour |
+| Window | Behaviour |
 |---|---|
-| Extension starting, before the policy loads | Closed: the client subscribes before loading the policy; the built-in set is denied to Agent and Indeterminate; health says "Starting". |
-| The policy fails to load or to reload | Closed: the last good policy stays; with none, the fail-safe state stays. (Before the slice a failed load read as "storage off" and unsubscribed.) |
-| Before the extension runs at all (boot, first approval, Full Disk Access missing) | **Open**: nothing is enforced; health says "Starting" or "Needs Full Disk Access", never "Protected". |
-| The extension crashed or ES killed it for a missed deadline | **Open until macOS restarts it**; the restart is recorded ("stopped unexpectedly"), missed deadlines are counted. |
-| ES dropped events (a `global_seq_num` gap) | What happened in the gap is unknown: live sessions are marked Incomplete and health turns amber ("Incomplete") until acknowledged. |
-| Wall paused ("Pause Kai") | Soft categories become would-block records; Kai's own state and agent settings stay denied. |
-| `storage log` or `storage off` in the policy | Open by choice: would-block records only, or nothing. |
+| Boot | Closed for third-party launches: the extension uses early boot (`NSEndpointSecurityEarlyBoot`), so macOS holds them until Kai has subscribed. Apple's own early processes are not held. |
+| Extension starting, before the policy loads | Closed: the built-in set is denied to Agent and Indeterminate; health "Starting". |
+| Before the extension is approved, or without Full Disk Access | **Open**: nothing is enforced; health names the gap, never "protected". |
+| The extension crashed, or ES killed it for a missed deadline | **Open until macOS restarts it**; the restart and missed deadlines are recorded. |
+| ES dropped events (a sequence gap) | Unknown: live sessions are marked Incomplete until acknowledged. |
+| Pause Kai, `storage log` or `storage off`, a group switched off | Open by choice. Locked groups (AI logins, private keys, Kai's files) can't be switched off. |
 
-### Keychain: out of reach
+### Keychain
 
-Endpoint Security authorizes file operations; Keychain items are read through `securityd`, so the wall sees no file open for them. Kai claims **nothing** about Keychain-held secrets. On the test Mac, Claude Code keeps its login in the Keychain (no `~/.claude/.credentials.json`), so the slice's Claude Code login row covers only the file, where present; Codex's `~/.codex/auth.json` is a file and is covered. Gemini CLI and Antigravity weren't installed: their rows are untested, and no Antigravity path is claimed.
+Endpoint Security sees files and program starts, not Keychain calls. Kai denies running `/usr/bin/security` to read Claude Code's login item for anyone but Claude Code's own process tree, and denies token-printing `security` calls to agents. A program that calls the Keychain API directly (not through `/usr/bin/security`) isn't seen; macOS's own Keychain access prompt is what stands there.
 
-### Known costs (why the default stays off)
+### MCP servers you start yourself
 
-- Apps started by LaunchServices are Indeterminate unless listed as user-facing: Docker Desktop editing `~/.kube/config`, an updater adding a LaunchAgent or a Git GUI reading a key without Apple's ssh would be denied. Apple's ssh tools are exempt for keys.
-- Time Machine and Spotlight are verified but still can't read another agent's login file (owner rule).
-- A verified read of cloud credentials, a key, `.env` or a kube config is allowed but recorded and notified; repeats are folded for 10 minutes.
+An MCP server started by an agent is part of the agent's process tree and is treated as the agent. One you start yourself, from your own Terminal or a launch agent you wrote, is treated as **you** (Verified non-agent): it may read cloud keys and `.env` files (recorded and notified) but not an AI login.
+
+### Not covered
+
+- Other programs reading your cloud keys and `.env` files are recorded, not blocked.
+- Kai doesn't patch vulnerable software.
+- Network Wall behaviour is unchanged by this release.

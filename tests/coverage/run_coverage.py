@@ -302,50 +302,13 @@ def cell(r, op):
     return (obs, den, BYPASS.get(op, ""))
 
 
-# 2.0 Storage Wall slice (draft, off by default): each row names the unit test
-# that holds it. Live evidence comes only from scripts/test/storage-gates.sh and
-# owner-steps.sh, which haven't been run; no row claims a live result.
-STORAGE_SLICE_ROWS = [
-    ("An agent (or its child) reads a private key, cloud credentials, a kube config or a .env",
-     "Denied", "unit: test_sw_decide, test_sw_protected_set"),
-    ("A launchd-detached process (launchctl submit, nohup after exit, setsid, double fork, tmux -d) reads one",
-     "Denied as unattributed (Indeterminate)", "unit: test_sw_attribution"),
-    ("You (Terminal, iTerm, VS Code, Finder) read one", "Allowed, recorded, notified (\"aws read your AWS credentials\")",
-     "unit: test_sw_decide"),
-    ("Another agent, or you, reads an agent's login file (Codex auth.json, Gemini OAuth, Claude's file where present)",
-     "Denied: \"Kai stopped <process> reading your <agent> login.\"; you can allow a process identity, never a path",
-     "unit: test_sw_decide, test_sw_owner"),
-    ("The agent's own installed binary reads or refreshes its login", "Allowed (code signature + install location; "
-     "node + the package's entry script)", "unit: test_sw_owner"),
-    ("Apple's ssh, ssh-agent, ssh-keygen (git ssh signing), ssh-add use a key", "Allowed", "unit: test_sw_decide"),
-    ("An agent or unattributed process writes agent settings, Kai's data, authorized_keys, LaunchAgents or a shell startup file",
-     "Denied", "unit: test_sw_decide, test_sw_protected_set"),
-    ("You write authorized_keys or a LaunchAgent", "Allowed, recorded, notified", "unit: test_sw_decide"),
-    ("Letter-case variant of a protected path (G4)", "Same decision", "unit: test_sw_protected_set"),
-    ("Rename of a protected path or a folder that holds one (G14)", "Denied to agents and unattributed processes",
-     "unit: test_sw_protected_set, test_sw_decide"),
-    ("Extension starting, no policy yet (G5)", "Built-in set denied; health \"Starting\", never \"Protected\"",
-     "unit: test_sw_failsafe_and_health"),
-    ("ES dropped events (sequence gap)", "Live sessions marked Incomplete; health amber until acknowledged",
-     "unit: test_sw_failsafe_and_health"),
-    ("Keychain items (e.g. Claude Code's login on macOS)", "Not covered: Endpoint Security sees no file open",
-     "by design"),
-]
+STORAGE_SECTION = '## Storage protection (2.0.0-preview.1)\n\nOS-level file protection through Endpoint Security (the storage system extension). macOS asks Kai before a file in the protected set is opened, changed, renamed or deleted, and before a token-printing command runs. Decisions are table lookups in `src/storage_wall.c`, unit-tested in `tests/run_tests.c`; the live rows come from `scripts/test/smoke-2.0.sh` (results in `docs/release/2.0.0-preview.1.md`). Records carry a fingerprint (category + SHA-256 prefix of the path), never the path or contents.\n\nEvery process is **Agent** (an agent or anything it started, including scripts it writes), **Verified non-agent** (a chain to Terminal, iTerm, Finder, Dock, Spotlight or an editor with no agent in it, or a signed, notarized app launched by macOS with no agent taint) or **Indeterminate** (everything else). Agent and Indeterminate are denied the protected set; a credential\'s **owning tool** is excepted, so `git`, `gh`, `aws`, `npm` and `ssh` keep working inside an agent session. Raw readers (`cat`, `python`, `node`, `curl`, `cp`, scripts) are denied.\n\n### Protected groups\n\nLocked groups can\'t be switched off in Settings → Files; the others can, one by one.\n\n| Group | Denied to Agent and Indeterminate | Owning tools (allowed) | A verified non-agent |\n|---|---|---|---|\n| SSH and signing keys (locked) | read, write, rename, delete of `~/.ssh/*` except `*.pub`, `known_hosts*`, `config`, `authorized_keys*` | ssh, ssh-agent, ssh-add, ssh-keygen, scp, sftp (git via ssh) | allowed, recorded, notified |\n| GPG keys (locked) | `~/.gnupg/private-keys-v1.d/**`, `secring.gpg` | gpg, gpg-agent | allowed, recorded, notified |\n| Cloud credentials | AWS, gcloud, Azure, OCI, doctl, hcloud credential and token caches | aws, gcloud, az, oci, doctl, hcloud, terraform | allowed, recorded, notified |\n| Kubernetes and containers | `~/.kube/config`, `~/.docker/config.json` | kubectl, helm, k9s, docker, Docker Desktop | allowed, recorded, notified |\n| Git host logins | `~/.git-credentials`, `~/.netrc`, `~/.config/gh/hosts.yml`, glab | git, git-credential-*, gh, glab (curl for `~/.netrc` only for a person) | allowed, recorded, notified |\n| Package registry tokens | `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials*`, gem, gradle, maven, composer, NuGet | npm, yarn, pnpm, pip, twine, gem, cargo, gradle, mvn, composer, dotnet | allowed, recorded, notified |\n| Deploy and infrastructure CLIs | terraform, vault, fly, firebase, supabase, Vercel, Netlify, Wrangler, Stripe, 1Password CLI | each tool itself | allowed, recorded, notified |\n| AI logins (locked) | `~/.codex/auth.json`, Gemini OAuth files, `~/.claude/.credentials.json`, GitHub Copilot | the agent\'s own binary only | **denied**, notified, one-click allow by process identity |\n| .env files | `.env`, `.env.*` anywhere except `.env.example`, `.sample`, `.template`, `.defaults` and `/tmp` | none | allowed, recorded, notified |\n| Key stores (locked) | `*.p12`, `*.pfx`, `*.keystore`, `*.jks`; `*.key`, `*.pem` only when they hold a private key | security, keytool, openssl run by a person | allowed, recorded, notified |\n| Browser sessions and passwords | Chrome, Brave, Edge, Arc, Vivaldi, Chromium cookies, logins, web data, Local State; Firefox cookies, logins, key4.db | the browser itself | allowed, recorded, notified |\n| Keychain files | `~/Library/Keychains/**` | securityd and Apple\'s Security daemons | allowed, recorded, notified |\n| Shell history | zsh, bash, fish, python, node, psql, mysql history | the shell or REPL itself | allowed, recorded, notified |\n| Agent settings | write: Claude, Codex, Cursor, Gemini settings and hooks, `/etc/codex` | the agent\'s own binary (not its children) | allowed |\n| MCP configuration | write: `.mcp.json`, Cursor and Claude Desktop MCP config, `~/.claude.json` | the agent\'s own binary | allowed |\n| Kai\'s own files (locked) | write: Kai\'s policy, grants and data | the signed Kai app only | denied |\n| Login items and startup jobs | write: `~/Library/LaunchAgents`, the login-items database, `at` jobs, `~/.ssh/authorized_keys*`, `config`, `rc` | none | allowed, recorded, notified |\n| Shell startup files | write: `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.bashrc`, `.bash_profile`, `.profile`, fish config | none | allowed |\n| Tool configs that run code | write: `~/.gitconfig`, git config, `~/.npmrc`, pip config, `~/.yarnrc*`, `~/.curlrc` | none | allowed |\n| Editor extensions | write: `~/.vscode/extensions`, `~/.cursor/extensions` | the editor itself | allowed |\n\nRecorded, never denied: an agent writing `.git/hooks/**`. Never protected: `*.pub`, `known_hosts*`, project source, `.env.example`-style files, `/tmp`, caches.\n\n### Commands\n\n| Command, run by an agent or an unattributed process | Decision |\n|---|---|\n| `gh auth token`, `aws configure export-credentials`, `aws configure get aws_secret_access_key`, `gcloud auth print-access-token` / `print-identity-token`, `az account get-access-token`, `op read`, `op item get --reveal`, `security find-generic-password -w`/`-g`, `security find-internet-password -w`/`-g`, `security dump-keychain` | Denied: "printing a login token" |\n| `security find-generic-password` for Claude Code\'s login item, by anyone but Claude Code\'s own process tree | Denied (Claude Code reads its login this way on macOS) |\n| An agent runs `osascript`, `open`, `automator`, `shortcuts` or `launchctl` | For 5 seconds, new processes of the apps it can drive (Terminal, iTerm, Finder, Script Editor, System Events, VS Code, apps macOS launches) count as the agent\'s; recorded |\n\n### Tool owners not on the test Mac\n\nTheir rules are in place but unexercised: gcloud, az, oci, doctl, hcloud, terraform, kubectl, helm, k9s, docker, glab, yarn, pnpm, twine, mvn, composer, dotnet, gpg, vault, fly, firebase, supabase, vercel, netlify, wrangler, stripe, op, Gemini CLI, Antigravity. Owning tools other than Apple\'s are recognised by executable name under a known install folder (Homebrew, `/usr/local`, `/opt`, `~/.local`, `~/.cargo`, nvm, pyenv, conda, the gcloud SDK, Docker.app) or by an interpreter running a script inside the tool\'s package; a program that can write to those folders can pose as a tool (see ESCAPES.md).'
 
 
 def storage_slice_lines():
-    lines = ["## Storage Wall 2.0 slice (draft, off by default)", "",
-             "OS-level file protection through Endpoint Security, in a draft that isn't shipped on: the default "
-             "is off (`KAI_STORAGE_WALL_DEFAULT_ON 0`) until the live gates pass "
-             "(`scripts/test/storage-gates.sh` from an agent, `scripts/test/owner-steps.sh` from your Terminal). "
-             "Evidence below is unit tests of the decision code (`tests/run_tests.c`); none of it is a live run. "
-             "Records carry a fingerprint (category + SHA-256 prefix of the path), never the path or contents.", "",
-             "| Action | Slice decision | Evidence |", "|---|---|---|"]
-    for what, dec, ev in STORAGE_SLICE_ROWS:
-        lines.append("| %s | %s | %s |" % (what, dec, ev))
-    lines.append("")
-    return lines
-
+    """2.0.0-preview.1: the protected groups (decisions in src/storage_wall.c,
+    unit-tested in tests/run_tests.c; live rows in docs/release/2.0.0-preview.1.md)."""
+    return STORAGE_SECTION.split("\n") + [""]
 
 def main():
     claude_bin = shutil.which("claude") or os.path.expanduser("~/.claude/local/claude")
