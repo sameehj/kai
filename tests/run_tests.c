@@ -955,6 +955,14 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(AG, "/Users/x/bin/git-credential-osxkeychain", "com.apple.git-credential-osxkeychain", "59GAB85EFG", 1, 0, NULL,
              SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
     CHECK(DENIED(d), "keychain: the git helper outside Xcode/CLT denied");
+    d = SUBJ(AG, "/usr/bin/codesign", "com.apple.security.codesign", "", 1, 1, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(ALLOWED(d), "keychain: codesign signs with your identity (uses, doesn't print)");
+    d = SUBJ(AG, "/Applications/Xcode.app/Contents/Developer/usr/bin/notarytool", "com.apple.gke.notary.tool",
+             "59GAB85EFG", 1, 0, NULL, SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(ALLOWED(d), "keychain: notarytool");
+    d = SUBJ(AG, "/bin/cat", "com.apple.cat", "", 1, 1, NULL, SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(DENIED(d), "keychain: cat (platform) still denied");
     CHECK(CAT(SWHOME "/Library/KeychainsX/a", 0) == 0, "keychain: only ~/Library/Keychains");
     /* Shell history */
     d = RAWR(AG, SWHOME "/.zsh_history", RD);

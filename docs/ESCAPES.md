@@ -175,7 +175,7 @@ Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.
 
 ### Keychain
 
-Endpoint Security sees files and program starts, not Keychain calls. Kai denies running `/usr/bin/security` to read Claude Code's login item for anyone but Claude Code's own process tree, and denies token-printing `security` calls to agents. A program that calls the Keychain API directly (not through `/usr/bin/security`) isn't seen; macOS's own Keychain access prompt is what stands there.
+Endpoint Security sees files and program starts, not Keychain calls. Kai denies running `/usr/bin/security` to read Claude Code's login item for anyone but Claude Code's own process tree, and denies token-printing `security` calls to agents. A program that calls the Keychain API directly (not through `/usr/bin/security`) isn't seen; macOS's own Keychain access prompt is what stands there. The keychain files themselves are open only to macOS's Security services and to Apple's Keychain clients that use an item without printing it: `/usr/bin/security` (its calls are checked when it starts), `codesign`, `productsign`, `productbuild`, `pkgbuild`, `notarytool` and git's credential helper. So an agent can still sign and notarize with your Developer ID identity; it can't copy the keychain files. `gh` may read its own `gh:<host>` login item; `gh auth token` and `gh auth status --show-token` are denied.
 
 ### MCP servers you start yourself
 

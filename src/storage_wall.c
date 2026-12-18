@@ -1219,21 +1219,29 @@ static int history_owner(const char *home, const char *path, const char *exe, co
 }
 
 /* Security framework daemons: Apple platform binaries in system locations.
- * Also /usr/bin/security and Apple's git credential helper: Claude Code and gh
- * read their own logins through /usr/bin/security, and git over https through
- * git-credential-osxkeychain. Which `security` calls may run at all is decided
- * at exec (token printing, §3C), so the file rule only has to keep everything
- * else (cat, cp, scripts) away from the keychain files. */
+ * Also Apple's Keychain clients that use an item without printing it:
+ * /usr/bin/security (Claude Code and gh read their own logins through it;
+ * which security calls may run is decided at exec: token printing, §3C), the
+ * signing tools (codesign, productsign, productbuild, pkgbuild, notarytool)
+ * and git's credential helper. The file rule keeps everything else (cat, cp,
+ * scripts) away from the keychain files. */
 static int keychain_owner(const char *exe, const char *sid, const char *team, int cs_valid, int platform) {
     if (!exe || !sid || !cs_valid) return 0;
     char le[1024];
     lower_copy(le, sizeof le, exe);
-    if (!strcmp(sid, "com.apple.git-credential-osxkeychain") &&
-        ((platform) || (team && !strcmp(team, "59GAB85EFG"))) &&
-        (starts_with(le, "/applications/xcode") || starts_with(le, "/library/developer/commandlinetools/")))
-        return 1;
+    static const char *const DEV_TOOLS[] = {"com.apple.git-credential-osxkeychain", "com.apple.gke.notary.tool"};
+    for (size_t i = 0; i < sizeof DEV_TOOLS / sizeof DEV_TOOLS[0]; i++)
+        if (!strcmp(sid, DEV_TOOLS[i]) && (platform || (team && !strcmp(team, "59GAB85EFG"))) &&
+            (starts_with(le, "/applications/xcode") || starts_with(le, "/library/developer/commandlinetools/")))
+            return 1;
     if (!platform || strncmp(sid, "com.apple.", 10) != 0) return 0;
-    if (!strcmp(sid, "com.apple.security") && !strcmp(le, "/usr/bin/security")) return 1;
+    static const char *const USR_BIN[][2] = {
+        {"com.apple.security", "/usr/bin/security"},       {"com.apple.security.codesign", "/usr/bin/codesign"},
+        {"com.apple.productsign", "/usr/bin/productsign"}, {"com.apple.productbuild", "/usr/bin/productbuild"},
+        {"com.apple.pkgbuild", "/usr/bin/pkgbuild"},
+    };
+    for (size_t i = 0; i < sizeof USR_BIN / sizeof USR_BIN[0]; i++)
+        if (!strcmp(sid, USR_BIN[i][0]) && !strcmp(le, USR_BIN[i][1])) return 1;
     return starts_with(le, "/usr/libexec/") || starts_with(le, "/usr/sbin/") || starts_with(le, "/system/library/");
 }
 
