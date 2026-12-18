@@ -197,7 +197,7 @@ enum CopyText {
         let w = CardText.why(e.detail)
         if !w.isEmpty { lines.append("Why: \(w)") }
         if !e.rule.isEmpty { lines.append("Rule: \(e.rule)") }
-        lines.append("Evidence: \(e.isStorage && (e.session ?? "").isEmpty ? "Incomplete (not tied to an agent session)" : "Confirmed (Kai's own decision)")")
+        lines.append("Evidence: \(e.isUnattributed ? "Incomplete (unattributed: Kai couldn't tell which program this was)" : e.isStorage && (e.session ?? "").isEmpty ? "Incomplete (not tied to an agent session)" : "Confirmed (Kai's own decision)")")
         lines.append("Event ID: \(e.decision_id ?? e.id)")
         lines.append("What happened: \(StopWords.line(e))")
         return clean(lines)

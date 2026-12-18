@@ -23,11 +23,11 @@ check(!r.rows[4].ok && !r.rows[4].detail.isEmpty, "row 5 shows its gap")
 
 m = all; m.policyLoaded = false
 r = StorageReadiness.evaluate(m)
-check(r.header == "Not protected yet: the policy isn't loaded", "no policy: names the gap")
+check(r.header == "Storage protection isn't active: the policy isn't loaded", "no policy: names the gap")
 
 m = all; m.extensionApproved = nil
 r = StorageReadiness.evaluate(m)
-check(r.header == "Not protected yet: the system extension isn't approved", "unmeasured is a gap, not a tick")
+check(r.header == "Storage protection status is unknown: Kai hasn't measured whether the system extension is approved", "unmeasured is a gap, not a tick")
 check(r.rows[0].detail == "Not measured yet.", "unmeasured says so")
 
 m = all; m.fullDiskAccess = false
@@ -39,7 +39,7 @@ check(!r.rows[1].ok && r.rows[1].detail.contains("network filter"), "no network 
 
 m = all; m.storageActive = false; m.health = "Incomplete: Kai missed file events"
 r = StorageReadiness.evaluate(m)
-check(r.header == "Not protected yet: storage protection isn't active", "gap in events: not protected")
+check(r.header == "Storage protection isn't active: the extension doesn't report it as enforcing", "gap in events: not protected")
 check(r.rows[5].detail.contains("Incomplete"), "the health word is shown")
 
 // measure() from heartbeats
@@ -47,7 +47,7 @@ let now = Date(timeIntervalSince1970: 1_000_000)
 func hb(_ fields: String, ts: Int = 1_000_000) -> Data { "{\(fields),\"ts\":\(ts)}".data(using: .utf8)! }
 var mm = StorageReadiness.measure(storageHealth: nil, networkLevel: -1, hooksOK: nil, now: now)
 check(mm.extensionApproved == nil && mm.engineRunning == nil && mm.networkFilter == nil, "no heartbeat: nothing measured")
-check(StorageReadiness.evaluate(mm).header.hasPrefix("Not protected yet"), "no heartbeat: not protected")
+check(StorageReadiness.evaluate(mm).header.hasPrefix("Storage protection status is unknown"), "no heartbeat: not protected")
 mm = StorageReadiness.measure(storageHealth: hb("\"es\":\"connected\",\"policy_loaded\":true,\"health\":\"Protected\""),
                               networkLevel: 2, hooksOK: true, now: now)
 check(StorageReadiness.evaluate(mm).header == StorageReadiness.protectedHeader, "fresh, connected, loaded, Protected")

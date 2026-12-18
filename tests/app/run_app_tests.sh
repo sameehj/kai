@@ -30,26 +30,26 @@ swiftc -O -o "$OUT/activity/run" "$S/AuditLog.swift" "$S/ActivityRules.swift" "$
 mkdir -p "$OUT/cardtext"
 cp "$ROOT/tests/app/cardtext_main.swift" "$OUT/cardtext/main.swift"
 swiftc -O -o "$OUT/cardtext/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
-    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" "$OUT/cardtext/main.swift" || exit 1
+    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" "$OUT/cardtext/main.swift" || exit 1
 "$OUT/cardtext/run" || rc=1
 # 0.4 Ask Kai and Activity: intents, answers from records, one entry per stop.
 mkdir -p "$OUT/ask"
 cp "$ROOT/tests/app/ask_main.swift" "$OUT/ask/main.swift"
 swiftc -O -o "$OUT/ask/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
-    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$OUT/ask/main.swift" || exit 1
+    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$OUT/ask/main.swift" || exit 1
 "$OUT/ask/run" || rc=1
 # 0.5 Now, Activity timeline, model chip, icon fallback, footer, deep links.
 mkdir -p "$OUT/now"
 cp "$ROOT/tests/app/now_main.swift" "$OUT/now/main.swift"
 swiftc -O -o "$OUT/now/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" \
     "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/ModelChip.swift" "$S/Routes.swift" \
-    "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$OUT/now/main.swift" || exit 1
+    "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$OUT/now/main.swift" || exit 1
 "$OUT/now/run" || rc=1
 # 0.5.1: who stopped it, card = Activity counts, Internet words, Blocked sites, paths, logos.
 mkdir -p "$OUT/v051"
 cp "$ROOT/tests/app/v051_main.swift" "$OUT/v051/main.swift"
 swiftc -O -o "$OUT/v051/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" \
-    "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/AgentIconSource.swift" "$S/KaiWords.swift" \
+    "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" \
     "$OUT/v051/main.swift" || exit 1
 "$OUT/v051/run" "$ROOT/app/macos/Sources/Assets.xcassets" || rc=1
 # 2.0 Storage Wall slice: readiness rows and header for the Repair panel.
@@ -61,8 +61,16 @@ swiftc -O -o "$OUT/storage/run" "$S/StorageReadiness.swift" "$OUT/storage/main.s
 mkdir -p "$OUT/v053"
 cp "$ROOT/tests/app/v053_main.swift" "$OUT/v053/main.swift"
 swiftc -O -o "$OUT/v053/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
-    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" "$OUT/v053/main.swift" || exit 1
+    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" "$OUT/v053/main.swift" || exit 1
 "$OUT/v053/run" || rc=1
+# 2.0.0-preview.1 Storage Wall: readiness header, storage stop reasons, the
+# tool-use line in Ask's first answer, protected-group list parsing.
+mkdir -p "$OUT/storage2"
+cp "$ROOT/tests/app/storage2_main.swift" "$OUT/storage2/main.swift"
+swiftc -O -o "$OUT/storage2/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
+    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" \
+    "$S/StorageReadiness.swift" "$OUT/storage2/main.swift" || exit 1
+"$OUT/storage2/run" || rc=1
 rm -rf "$OUT"
 # The app decodes the built kai's real `kai snapshot --json` with its own
 # types, so app and CLI can't drift apart.

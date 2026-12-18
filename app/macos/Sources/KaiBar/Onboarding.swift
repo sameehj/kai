@@ -84,6 +84,8 @@ struct OnboardingView: View {
                    + "Turn any of them off in Settings → Agents.")
                 .font(.system(size: 13)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             if connectedNames.contains("codex") && model.codexNeedsTrust { CodexTrustRow() }
+            // 2.0 preview: Storage protection ships off; one button turns it on.
+            if StorageWall.included && StorageProtection.isOff(model) == true { StorageTurnOnBar() }
         }
     }
 

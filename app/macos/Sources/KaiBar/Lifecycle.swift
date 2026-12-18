@@ -114,7 +114,6 @@ enum Lifecycle {
         let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
         let m = StorageReadiness.measure(storageHealth: hb, networkLevel: Int(kai_wall_observed_level("network")),
                                          hooksOK: hooksOK)
-        let r = StorageReadiness.evaluate(m)
-        return [r.header + "."] + r.rows.map { ($0.ok ? "✓ " : "✗ ") + $0.title + ($0.detail.isEmpty ? "" : ": " + $0.detail) }
+        return StorageReadiness.lines(StorageReadiness.evaluate(m))
     }
 }
