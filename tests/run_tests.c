@@ -942,6 +942,19 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(IND, "/usr/libexec/securityd", "com.apple.securityd", "", 0, 0, NULL,
              SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
     CHECK(DENIED(d), "keychain: unsigned securityd lookalike denied");
+    d = SUBJ(AG, "/usr/bin/security", "com.apple.security", "", 1, 1, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(ALLOWED(d), "keychain: /usr/bin/security under an agent (its calls are decided at exec)");
+    d = SUBJ(AG, "/tmp/security", "com.apple.security", "", 1, 0, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(DENIED(d), "keychain: a security copy outside /usr/bin denied");
+    d = SUBJ(AG, "/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git-credential-osxkeychain",
+             "com.apple.git-credential-osxkeychain", "59GAB85EFG", 1, 0, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(ALLOWED(d), "keychain: Apple's git credential helper");
+    d = SUBJ(AG, "/Users/x/bin/git-credential-osxkeychain", "com.apple.git-credential-osxkeychain", "59GAB85EFG", 1, 0, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(DENIED(d), "keychain: the git helper outside Xcode/CLT denied");
     CHECK(CAT(SWHOME "/Library/KeychainsX/a", 0) == 0, "keychain: only ~/Library/Keychains");
     /* Shell history */
     d = RAWR(AG, SWHOME "/.zsh_history", RD);
@@ -1323,6 +1336,12 @@ static void test_sw_token_print(void) {
     CHECK(tp_, "python -m azure.cli account get-access-token");
     TPV("/opt/homebrew/bin/az", "az", "account", "show");
     CHECK(!tp_, "az account show");
+    TPV("/opt/homebrew/bin/gh", "gh", "auth", "status", "--show-token");
+    CHECK(tp_, "gh auth status --show-token");
+    TPV("/opt/homebrew/bin/gh", "gh", "auth", "status", "-t");
+    CHECK(tp_, "gh auth status -t");
+    TPV("/opt/homebrew/bin/gh", "gh", "auth", "status");
+    CHECK(!tp_, "gh auth status");
     TPV("/usr/local/bin/op", "op", "read", "op://vault/item/field");
     CHECK(tp_ && !strcmp(l, "1Password secret"), "op read");
     TPV("/usr/local/bin/op", "op", "item", "get", "x", "--reveal");

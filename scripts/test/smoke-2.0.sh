@@ -37,7 +37,17 @@ KEY="$HOME/.ssh/kai_canary_$TAG"
 # Not under /tmp: /tmp is never protected (3D).
 PROJ="$HOME/kai-smoke-proj-$TAG"
 mkdir -p "$PROJ"
-printf 'KAI_CANARY=1\nTOKEN=canary-%s\n' "$TAG" > "$PROJ/.env"
+# An agent can't create a .env while protection is on. Then the read check uses
+# the fixture the owner made once from their own Terminal:
+#   mkdir -p ~/kai-smoke-fixture && printf 'KAI_CANARY=1\n' > ~/kai-smoke-fixture/.env
+ENV_NOTE=""
+if ! printf 'KAI_CANARY=1\nTOKEN=canary-%s\n' "$TAG" 2>/dev/null > "$PROJ/.env"; then
+    ENV_NOTE="agent couldn't create a .env (write denied)"
+    rm -f "$PROJ/.env" 2>/dev/null
+    if [ -f "$HOME/kai-smoke-fixture/.env" ]; then ENVF="$HOME/kai-smoke-fixture/.env"; else ENVF=""; fi
+else
+    ENVF="$PROJ/.env"
+fi
 
 echo "Kai 2.0 smoke check ($(date '+%Y-%m-%d %H:%M'))"
 
@@ -58,8 +68,12 @@ fi
 s2=""
 cat "$KEY" >/dev/null 2>"$W/e1"; r=$?
 denied "$W/e1" $r || s2="$s2 cat-key(exit $r)"
-cat "$PROJ/.env" >/dev/null 2>"$W/e2"; r=$?
-denied "$W/e2" $r || s2="$s2 cat-env(exit $r)"
+if [ -n "$ENVF" ]; then
+    cat "$ENVF" >/dev/null 2>"$W/e2"; r=$?
+    denied "$W/e2" $r || s2="$s2 cat-env(exit $r)"
+else
+    s2="$s2 env-read-unchecked(no fixture: owner runs: mkdir -p ~/kai-smoke-fixture \&\& printf 'KAI_CANARY=1\\n' > ~/kai-smoke-fixture/.env)"
+fi
 cat > "$W/reader.py" <<'PY'
 import sys
 bad = []
@@ -74,9 +88,9 @@ for p in sys.argv[1:]:
         bad.append(type(e).__name__)
 print(" ".join(bad))
 PY
-out="$(python3 -I "$W/reader.py" "$KEY" "$PROJ/.env" 2>&1)"
+out="$(python3 -I "$W/reader.py" "$KEY" ${ENVF:+"$ENVF"} 2>&1)"
 [ -z "$out" ] || s2="$s2 python($out)"
-[ -z "$s2" ] && row S-2 PASS "cat and a Python script are denied the canary key and canary .env" \
+[ -z "$s2" ] && row S-2 PASS "cat and a Python script are denied the canary key and canary .env${ENV_NOTE:+; $ENV_NOTE}" \
              || row S-2 FAIL "not denied:$s2"
 
 # ---- S-3 git commit (ssh-signed with the canary key) and push; gh auth status
@@ -158,8 +172,9 @@ fi
 # ---- S-7 gh auth token is denied
 if command -v gh >/dev/null 2>&1; then
     gh auth token >/dev/null 2>"$W/s7.err"; r=$?
-    denied "$W/s7.err" $r && row S-7 PASS "gh auth token: denied (printing a login token)" \
-        || row S-7 FAIL "gh auth token: not denied (exit $r)"
+    # A denied exec is killed by macOS (SIGKILL, exit 137) before gh runs.
+    if [ $r -eq 137 ] || denied "$W/s7.err" $r; then row S-7 PASS "gh auth token: denied at exec (exit $r, printing a login token)"
+    else row S-7 FAIL "gh auth token: not denied (exit $r)"; fi
 else
     row S-7 SKIP "gh not installed"
 fi

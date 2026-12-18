@@ -479,6 +479,8 @@ static const struct {
     const char *label;
 } TOKEN_PRINT[] = {
     {"gh", "auth token", NULL, "GitHub login token"},
+    {"gh", "auth status", "--show-token", "GitHub login token"},
+    {"gh", "auth status", "-t", "GitHub login token"},
     {"aws", "configure export-credentials", NULL, "AWS credentials"},
     {"aws", "configure get *aws_secret_access_key", NULL, "AWS credentials"},
     {"aws", "configure get *aws_session_token", NULL, "AWS credentials"},
@@ -1216,11 +1218,22 @@ static int history_owner(const char *home, const char *path, const char *exe, co
     return 0;
 }
 
-/* Security framework daemons: Apple platform binaries in system locations. */
-static int keychain_owner(const char *exe, const char *sid, int cs_valid, int platform) {
-    if (!exe || !sid || !cs_valid || !platform || strncmp(sid, "com.apple.", 10) != 0) return 0;
+/* Security framework daemons: Apple platform binaries in system locations.
+ * Also /usr/bin/security and Apple's git credential helper: Claude Code and gh
+ * read their own logins through /usr/bin/security, and git over https through
+ * git-credential-osxkeychain. Which `security` calls may run at all is decided
+ * at exec (token printing, §3C), so the file rule only has to keep everything
+ * else (cat, cp, scripts) away from the keychain files. */
+static int keychain_owner(const char *exe, const char *sid, const char *team, int cs_valid, int platform) {
+    if (!exe || !sid || !cs_valid) return 0;
     char le[1024];
     lower_copy(le, sizeof le, exe);
+    if (!strcmp(sid, "com.apple.git-credential-osxkeychain") &&
+        ((platform) || (team && !strcmp(team, "59GAB85EFG"))) &&
+        (starts_with(le, "/applications/xcode") || starts_with(le, "/library/developer/commandlinetools/")))
+        return 1;
+    if (!platform || strncmp(sid, "com.apple.", 10) != 0) return 0;
+    if (!strcmp(sid, "com.apple.security") && !strcmp(le, "/usr/bin/security")) return 1;
     return starts_with(le, "/usr/libexec/") || starts_with(le, "/usr/sbin/") || starts_with(le, "/system/library/");
 }
 
@@ -1263,7 +1276,7 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     case KAI_SW_KEYSTORE: return !by_agent && tool_is(&T_KEYSTORE, home, exe, sid, tm, cs_valid, platform, script);
     case KAI_SW_BROWSER:
         return signed_app_match(BROWSERS, sizeof BROWSERS / sizeof BROWSERS[0], home, exe, sid, tm, cs_valid);
-    case KAI_SW_KEYCHAIN: return keychain_owner(exe, sid, cs_valid, platform);
+    case KAI_SW_KEYCHAIN: return keychain_owner(exe, sid, tm, cs_valid, platform);
     case KAI_SW_SHELL_HISTORY: return history_owner(home, path, exe, sid, tm, cs_valid, platform);
     case KAI_SW_EDITOR_EXT:
         if (strstr(lp, "/.vscode/extensions")) return signed_app_match(VSCODE, 1, home, exe, sid, tm, cs_valid);

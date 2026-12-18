@@ -1303,13 +1303,17 @@ final class StorageClient {
             let service = Self.keychainService(argv)
             let loginItemOwner = service.map(Self.aiLoginItemOwner) ?? nil   // "claude" for Claude Code's login item
             let ownerIsCaller = loginItemOwner != nil && agent.lowercased().contains(loginItemOwner!)
+            // gh reads its own login (service "gh:<host>") through /usr/bin/security;
+            // the caller is the image doing the exec, so it must be gh itself.
+            let toolOwnsItem = base == "security" && (service?.lowercased().hasPrefix("gh:") ?? false) &&
+                callerIsGitHostTool(proc)
             if base == "security", loginItemOwner != nil, Self.readsSecret(argv) || argv.contains(where: { $0.hasPrefix("find-") }) {
                 // §3C: Claude Code reads its login with /usr/bin/security on this
                 // Mac; only Claude Code's own lineage may ask for that item.
                 if !ownerIsCaller {
                     deny = true; text = "Kai stopped \(procName) reading your Claude Code login."
                 }
-            } else if kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified {
+            } else if kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem {
                 deny = true
                 text = "Kai stopped \(isAgent ? who : "an unattributed process") printing a login token (\(String(cString: label)))."
             }
@@ -1329,6 +1333,17 @@ final class StorageClient {
             sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr, text: text, notify: true, decision: "block")
             return false
         }
+    }
+
+    /// The process is gh, an owning tool of GitHub logins (kai_sw_tool_owner).
+    private func callerIsGitHostTool(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+        let exe = path(proc.pointee.executable)
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let flags = proc.pointee.codesigning_flags
+        let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        return kai_sw_tool_owner(Int32(KAI_SW_GIT_HOST), home, home + "/.config/gh/hosts.yml", exe,
+                                 esString(proc.pointee.signing_id), esString(proc.pointee.team_id),
+                                 csValid, proc.pointee.is_platform_binary ? 1 : 0, nil, 1) == 1
     }
 
     /// The -s <service> (or -l <label>) of a `security find-*-password` call.
