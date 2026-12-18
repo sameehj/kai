@@ -1342,7 +1342,7 @@ final class StorageClient {
     /// The process is gh, an owning tool of GitHub logins (kai_sw_tool_owner).
     private func callerIsGitHostTool(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
         let exe = path(proc.pointee.executable)
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
         let flags = proc.pointee.codesigning_flags
         let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
         return kai_sw_tool_owner(Int32(KAI_SW_GIT_HOST), home, home + "/.config/gh/hosts.yml", exe,
@@ -1432,7 +1432,9 @@ final class StorageClient {
         if eff == Int32(KAI_STORAGE_OFF.rawValue) { return true }
         // The console user's home, plus (dev builds only, for the live gates)
         // a test home whose synthetic login files are protected the same way.
-        let realHome = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        // getenv, not ProcessInfo.environment: that copies the whole environment
+        // into a dictionary on every call, and this runs for every file event.
+        let realHome = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
         let homes = [realHome] + (kai_sw_test_home().map { [String(cString: $0)] } ?? [])
         let exe = path(proc.pointee.executable)
         let procName = (exe as NSString).lastPathComponent

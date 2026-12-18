@@ -380,7 +380,10 @@ static void *mut_decider(void *p) {   /* returns count of ILLEGAL control-path a
         long long now = (long long)time(NULL);
         kai_approval_store_decide(MUT.s, "/secrets/data", NULL, KAI_OP_READ, &sub, now, why, sizeof why);
         /* a builtin/control path must NEVER be granted, even mid-mutation */
-        if (kai_approval_store_decide(MUT.s, "/home/u/.claude/settings.json", NULL,
+        /* not /home/u: on macOS /home is autofs, and every realpath there is an
+         * automountd round trip (22 ms with Kai's storage extension on); this
+         * test is about locking, not the automounter. */
+        if (kai_approval_store_decide(MUT.s, "/Users/kai-test-u/.claude/settings.json", NULL,
                                       KAI_OP_READ, &sub, now, why, sizeof why) == 1) ctrl_allowed++;
     }
     (void)p;
