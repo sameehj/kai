@@ -1099,7 +1099,8 @@ int kai_attribute(const kai_lineage_node *nodes, int n, int complete, kai_attr_r
  * Signing identity is read (and validated) for the top node only. Returns n. */
 int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete);
 
-enum { KAI_AI_NONE = 0, KAI_AI_CLAUDE = 1, KAI_AI_CODEX = 2, KAI_AI_GEMINI = 3, KAI_AI_ANTIGRAVITY = 4 };
+enum { KAI_AI_NONE = 0, KAI_AI_CLAUDE = 1, KAI_AI_CODEX = 2, KAI_AI_GEMINI = 3, KAI_AI_ANTIGRAVITY = 4,
+       KAI_AI_COPILOT = 5 /* 2.0: GitHub Copilot's login (owned by the editors that run it) */ };
 const char *kai_ai_agent_name(int a);
 
 enum {
@@ -1107,13 +1108,21 @@ enum {
     KAI_SW_SSH_KEY, KAI_SW_CLOUD, KAI_SW_KUBE, KAI_SW_DOTENV, KAI_SW_AI_LOGIN,   /* read-protected */
     KAI_SW_AGENT_SETTINGS, KAI_SW_KAI_STATE, KAI_SW_AUTH_KEYS, KAI_SW_LAUNCH_AGENTS,
     KAI_SW_SHELL_RC,                                                          /* write-protected */
-    KAI_SW_ANCESTOR         /* rename source: a folder that holds a protected path */
+    KAI_SW_ANCESTOR,        /* rename source: a folder that holds a protected path */
+    /* 2.0.0-preview.1 (appended; the values above stay stable) */
+    KAI_SW_GPG, KAI_SW_GIT_HOST, KAI_SW_PKG_REGISTRY, KAI_SW_DEPLOY, KAI_SW_KEYSTORE,
+    KAI_SW_BROWSER, KAI_SW_KEYCHAIN, KAI_SW_SHELL_HISTORY,                  /* read-protected */
+    KAI_SW_MCP, KAI_SW_PERSISTENCE, KAI_SW_TOOL_CONFIG, KAI_SW_EDITOR_EXT,  /* write-protected */
+    KAI_SW_GIT_HOOK         /* writes inside .git/hooks: recorded, never denied */
 };
 const char *kai_sw_category_word(int c);
 
 typedef struct {
     int category, ai_agent, known_hosts;
     char label[64];         /* "AWS credentials", "Codex login", ... */
+    int needs_content;      /* 2.0: *.key / *.pem: protected only if the file holds a private
+                             * key. The client reads it, runs kai_pem_private_key_present and
+                             * passes the answer in kai_sw_subject.file_key_material. */
 } kai_sw_class;
 
 /* Is path in the built-in protected set for this op? Matched without letter
@@ -1159,6 +1168,10 @@ typedef struct {
     const char *exe, *signing_id, *team, *script;   /* NULL = unknown */
     int cs_valid, platform;
     unsigned groups_off;      /* kai_sw_groups_off_mask(); locked groups never off */
+    /* For a kai_sw_class.needs_content path (*.key, *.pem): 1 = the file holds a
+     * private key (kai_pem_private_key_present), 0 = read and it does not,
+     * -1 = unknown (not read). 1 and -1 are protected; 0 is not. */
+    int file_key_material;
 } kai_sw_subject;
 
 typedef struct {
@@ -1246,11 +1259,19 @@ enum {
     KAI_SWG_COUNT
 };
 const char *kai_sw_group_key(int g);    /* "ssh", "ai-login", ... (policy word) */
+int kai_sw_group_from_key(const char *key);   /* KAI_SWG_* for a policy word (any case), -1 unknown */
 const char *kai_sw_group_label(int g);  /* "SSH and signing keys", ... */
 int kai_sw_group_locked(int g);         /* 1: can't be switched off (AI logins, private keys, Kai) */
 int kai_sw_group_of(int category);      /* KAI_SWG_* for a KAI_SW_* category, -1 none */
 /* Parse "storage_off <key>" policy lines into a mask; locked groups ignored. */
 unsigned kai_sw_groups_off_mask(const char *const *keys, int n);
+/* The policy's `storage_off <group-key>` lines as a mask (locked groups ignored;
+ * an unknown key is a policy error). */
+unsigned kai_policy_storage_groups_off(const kai_policy *p);
+/* `kai storage group list [--json]` and `kai storage group <key> on|off`, the
+ * way kai_policy_dispatch edits the policy (the app calls it in-process; "off"
+ * loosens, so it is held for confirmation like other loosening changes). */
+int kai_storage_dispatch(int argc, char **argv, int caller_is_agent);
 
 /* §3A owning tools: may this process read (or, for its own files, write) a
  * file of this category as its owner? Code signature, or interpreter + a
