@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
-# Kai release package: Kai.app with its network system extension (Developer
-# ID signed, notarized, stapled; Step 7) and a Universal (arm64 + x86_64),
+# Kai release package: Kai.app with its network and (2.0) storage system
+# extensions (Developer ID signed, notarized, stapled; Step 7) and a Universal (arm64 + x86_64),
 # macOS 13+ `kai` CLI, in a signed, notarized and stapled .pkg, plus SHA-256
 # checksums. One tagged commit in, one artifact out. Every check is fatal.
 #
@@ -11,6 +11,7 @@
 #   KAI_DEVID_INSTALLER="Developer ID Installer: Name (TEAMID)" \
 #   KAI_APP_PROFILE=Kai_DeveloperID.provisionprofile \
 #   KAI_EXT_PROFILE=KaiNetwork_DeveloperID.provisionprofile \
+#   KAI_STORAGE_PROFILE=Kai_Storage_Developer_ID.provisionprofile \
 #   KAI_NOTARY_PROFILE=kai-notary \
 #   make release            # = sh scripts/release/build-preview-pkg.sh <version>
 #
@@ -27,7 +28,7 @@ STAGE="$OUT/stage"
 cd "$ROOT"
 
 if [ "$MODE" != "--test" ]; then
-    for v in KAI_TEAM KAI_DEVID_APP KAI_DEVID_INSTALLER KAI_APP_PROFILE KAI_EXT_PROFILE KAI_NOTARY_PROFILE; do
+    for v in KAI_TEAM KAI_DEVID_APP KAI_DEVID_INSTALLER KAI_APP_PROFILE KAI_EXT_PROFILE KAI_STORAGE_PROFILE KAI_NOTARY_PROFILE; do
         eval "[ -n \"\${$v:-}\" ]" || { echo "release needs $v (see the top of this script), or --test"; exit 2; }
     done
     [ -z "$(git status --porcelain)" ] || { echo "release needs a clean tree (one tagged commit)"; exit 2; }
@@ -73,7 +74,8 @@ notarize() {
 # The app's build compiles src/ (manage.c needs src/kai_commit.h): generate it
 # first, so the app's bundled kai names this commit, not a stale header.
 make src/kai_commit.h >/dev/null
-( cd app/macos && KAI_APP_ID=io.github.sameehj.kai KAI_TEAM="${KAI_TEAM:-}" xcodegen generate --quiet )
+# 2.0: the storage.yml overlay embeds the storage (Endpoint Security) extension.
+( cd app/macos && KAI_APP_ID=io.github.sameehj.kai KAI_TEAM="${KAI_TEAM:-}" xcodegen generate --quiet --spec storage.yml )
 # With signing off, Xcode leaves $(TeamIdentifierPrefix) empty, so the
 # extension's NEMachServiceName would lose its team prefix: set it here.
 # 0.4: the app's one Swift package (llama.cpp's pinned xcframework, checked by
@@ -92,8 +94,10 @@ if [ "$MODE" != "--test" ]; then   # fail before signing, not after
         "$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.network.systemextension/Contents/Info.plist")
     case "$mach" in "$KAI_TEAM".*) ;; *) echo "NEMachServiceName '$mach' lacks the team prefix $KAI_TEAM."; exit 1 ;; esac
 fi
-[ ! -e "$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.storage.systemextension" ] || {
-    echo "Kai.app contains the storage extension; Files isn't in this release"; exit 1; }
+STO="$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.storage.systemextension"
+[ -d "$STO" ] || { echo "Kai.app has no storage extension"; exit 1; }
+/usr/libexec/PlistBuddy -c "Print :NSEndpointSecurityEarlyBoot" "$STO/Contents/Info.plist" 2>/dev/null | grep -q true || {
+    echo "the storage extension's Info.plist lacks NSEndpointSecurityEarlyBoot"; exit 1; }
 appv=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
 [ "$appv" = "${VERSION%%-*}" ] || { echo "Kai.app is version $appv, not ${VERSION%%-*} (project.yml MARKETING_VERSION)"; exit 1; }
 if [ "$MODE" = "--test" ]; then
@@ -132,7 +136,7 @@ if [ "$MODE" != "--test" ]; then
 fi
 {   # traceable build: what this package was built from, and with what (BUILDINFO.txt)
     echo "kai: $("$K" version)"
-    echo "app: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist") build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist"), network extension build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.network.systemextension/Contents/Info.plist")"
+    echo "app: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist") build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist"), network extension build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.network.systemextension/Contents/Info.plist"), storage extension build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$STO/Contents/Info.plist")"
     echo "commit: $(git rev-parse HEAD)"
     echo "compiler: $(cc --version | head -1)"
     echo "xcode: $(xcodebuild -version 2>/dev/null | tr '\n' ' ')"
@@ -213,7 +217,7 @@ else
     productbuild --distribution "$DIST" --resources "$RES" --package-path "$OUT" \
                  --sign "$KAI_DEVID_INSTALLER" --timestamp "$PKG" >/dev/null
     rm -f "$COMP"
-    ! pkgutil --payload-files "$PKG" | grep -q "kai.storage" || { echo "the package contains the storage extension"; exit 1; }
+    pkgutil --payload-files "$PKG" | grep -q "kai.storage.systemextension" || { echo "the package has no storage extension"; exit 1; }
     pkgutil --check-signature "$PKG" | grep -q "Developer ID Installer" || { echo "package isn't Developer ID Installer signed"; exit 1; }
     notarize "$PKG"
     xcrun stapler staple "$PKG"

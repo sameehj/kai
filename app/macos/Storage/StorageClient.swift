@@ -131,6 +131,12 @@ final class StorageClient {
     // MARK: lifecycle
 
     func start() {
+        // 2.0 early boot (NSEndpointSecurityEarlyBoot): macOS holds third-party
+        // launches until this client subscribes, under ES deadlines. So connect
+        // and subscribe FIRST, before any slow framework (SystemConfiguration,
+        // file I/O, date formatting). G5: with no policy yet the wall is up and
+        // denying the built-in set to Agent and Indeterminate ("Starting").
+        connect()
         adoptConsoleUser()
         recordStart()
         // A launchd system extension inherits no shell env, so the dev/benchmark
@@ -153,7 +159,7 @@ final class StorageClient {
         // there is no window where the wall is up but allowing everything.
         // Until a policy loads, the built-in set is denied to Agent and
         // Indeterminate processes and health says "Starting".
-        connect()
+        if filter == .path, let c = client { setupPathMuting(c) }
         reloadPolicy(force: true)
         dlog("start: euid=\(geteuid()) adoptedUID=\(userUID) mode=\(modeName) filter=\(filter) profiling=\(profiling) policyLoaded=\(policyLoaded)")
         scheduleTimingExport()
@@ -602,7 +608,6 @@ final class StorageClient {
     private func connect() {
         var c: OpaquePointer?
         let res = es_new_client(&c) { [weak self] _, msg in self?.handle(msg) }
-        dlog("es_new_client result=\(res.rawValue)")
         guard res == ES_NEW_CLIENT_RESULT_SUCCESS, let c else {
             if res == ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED {
                 esState = "not_permitted"
@@ -613,11 +618,22 @@ final class StorageClient {
         }
         client = c
         esState = "connected"
+        // Mute this process: the client reads files itself (key-material check
+        // for *.pem / *.key), and its own AUTH events must never queue behind
+        // the message it is answering.
+        var selfToken = audit_token_t()
+        var size = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &selfToken) { tp in
+            tp.withMemoryRebound(to: integer_t.self, capacity: Int(size)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_AUDIT_TOKEN), $0, &size)
+            }
+        }
+        if kr == KERN_SUCCESS { _ = es_mute_process(c, &selfToken) }
         // Lifecycle is always on, in every mode, so classification and identity
         // transitions are never missed.
         _ = es_subscribe(c, lifecycleEvents, UInt32(lifecycleEvents.count))
-        if filter == .path { setupPathMuting(c) }
         syncSubscription()
+        dlog("es_new_client: connected and subscribed")   // logged after the first subscription (early boot)
     }
 
     /// Subscribe the file auth events when protection is on; unsubscribe them
