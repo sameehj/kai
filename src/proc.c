@@ -390,6 +390,35 @@ int kai_sw_login_owner_pid(const char *home, int pid, const char *exe, const cha
     return real[0] ? kai_sw_login_owner(home, exe, signing_id, team, cs_valid, real) : 0;
 }
 
+/* 2.0 tool owners: the resolved script a node or python process runs (its
+ * first non-option argument), for kai_sw_tool_owner. 1 = found. Relative
+ * paths aren't vouched for (they depend on the process's cwd): 0. */
+int kai_proc_script_path(int pid, const char *exe, char *out, size_t n) {
+    if (n) out[0] = '\0';
+    if (!exe) return 0;
+    const char *b = strrchr(exe, '/');
+    b = b ? b + 1 : exe;
+    int py = strncmp(b, "python", 6) == 0, java = strcmp(b, "java") == 0;
+    if (!py && !java && strcmp(b, "node") && strcmp(b, "ruby") && strcmp(b, "perl")) return 0;
+    kai_proc pr;
+    if (kai_proc_read_fast(pid, &pr) != 0) return 0;
+    const char *const *av = (const char *const *)pr.argv;
+    int found = 0;
+    if (py) {   /* python -m <module>: the module name (no slash) */
+        for (int i = 1; i + 1 < pr.argc && av[i]; i++)
+            if (!strcmp(av[i], "-m") && av[i + 1]) { snprintf(out, n, "%s", av[i + 1]); found = 1; break; }
+            else if (!strcmp(av[i], "-c")) break;
+    }
+    if (!found) {
+        const char *arg = kai_node_script_arg(av, pr.argc);
+        char real[4096] = "";
+        if (arg && arg[0] == '/' && realpath(arg, real)) { snprintf(out, n, "%s", real); found = 1; }
+        else if (arg && java) { snprintf(out, n, "%s", arg); found = 1; }   /* classpath / jar (gradle wrapper) */
+    }
+    kai_proc_free(&pr);
+    return found;
+}
+
 /* ---- storage-wall-free session discovery (S-redesign item 1) ---- */
 #ifdef __APPLE__
 /* Session scan (perf-tuned + classified). ONE fast pass over all processes (no

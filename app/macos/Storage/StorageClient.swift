@@ -54,6 +54,7 @@ final class StorageClient {
     // G5: no policy yet -> the built-in set is enforced (deny Agent and
     // Indeterminate) and health says "Starting", never "Protected".
     private var policyLoaded = false
+    private var storageGroupsOff: UInt32 = 0      // §3 groups the person switched off (policy storage_off)
     private var esState = "starting"              // "connected" | "not_permitted" | "starting"
     private var seqState = kai_seq_state()        // global_seq_num gap tracking
     private var incompleteSessions = Set<String>()
@@ -699,6 +700,7 @@ final class StorageClient {
         if let p = policy { kai_policy_free(p) }
         policy = np
         let newMode = kai_policy_storage_mode(policy)
+        storageGroupsOff = kai_policy_storage_groups_off(policy)
         let changed = newMode != mode || !policyLoaded
         mode = newMode
         policyLoaded = true
@@ -1342,6 +1344,46 @@ final class StorageClient {
     }
     private static func readsSecret(_ argv: [String]) -> Bool { argv.contains("-w") || argv.contains("-g") }
 
+    /// The script an interpreter runs (kai_sw_tool_owner), cached per pid version.
+    private var scriptCache: [pid_t: (pidv: UInt32, script: String)] = [:]
+    private func scriptOf(_ proc: UnsafeMutablePointer<es_process_t>, exe: String) -> String {
+        let p = pid(proc), pidv = UInt32(proc.pointee.audit_token.val.7)
+        lock.lock()
+        if let c = scriptCache[p], c.pidv == pidv { lock.unlock(); return c.script }
+        lock.unlock()
+        var buf = [CChar](repeating: 0, count: 1024)
+        let s = kai_proc_script_path(p, exe, &buf, buf.count) == 1 ? String(cString: buf) : ""
+        lock.lock()
+        if scriptCache.count > 4096 { scriptCache.removeAll() }
+        scriptCache[p] = (pidv, s)
+        lock.unlock()
+        return s
+    }
+
+    /// 1 when a *.pem / *.key file holds a private key, 0 when it doesn't, -1 when
+    /// it can't be read (protected). Reads at most 64 KB; this process is muted,
+    /// so its own read raises no event. Cached by path + size + mtime.
+    private var keyCache: [String: (size: off_t, mtime: Int, key: Int32)] = [:]
+    private func keyMaterialOf(_ path: String) -> Int32 {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return -1 }
+        lock.lock()
+        if let c = keyCache[path], c.size == st.st_size, c.mtime == st.st_mtimespec.tv_sec { lock.unlock(); return c.key }
+        lock.unlock()
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return -1 }
+        defer { close(fd) }
+        var buf = [CChar](repeating: 0, count: 65536)
+        let n = read(fd, &buf, buf.count)
+        guard n >= 0 else { return -1 }
+        let k: Int32 = kai_pem_private_key_present(buf, n) != 0 ? 1 : 0
+        lock.lock()
+        if keyCache.count > 4096 { keyCache.removeAll() }
+        keyCache[path] = (st.st_size, st.st_mtimespec.tv_sec, k)
+        lock.unlock()
+        return k
+    }
+
     /// Copy a Swift string into a fixed C char array (NUL-terminated, truncated).
     private func setC<T>(_ field: inout T, _ s: String) {
         withUnsafeMutableBytes(of: &field) { raw in
@@ -1383,6 +1425,8 @@ final class StorageClient {
         var attr: Int32 = -1, system = false          // lineage only when a path is protected
         var identity = ""
         var owner: Int32 = -1                         // only a login or ~/.codex path needs it
+        var script: String? = nil                     // node/python/java script (tool owners), read once
+        lock.lock(); let groupsOff = storageGroupsOff; lock.unlock()
         for (i, p) in paths.enumerated() where !p.isEmpty {
             // rename: the source is checked as a rename (G14), the destination as a write
             let isRename = op == "rename" && i == 0
@@ -1415,16 +1459,22 @@ final class StorageClient {
             let subjAttr = attr, subjSystem = system, subjOwner = max(owner, 0)
             let allowed = kai_sw_identity_listed(allowList, identity)
             let pssh = kai_sw_platform_ssh(sid, platform, exe)
+            if script == nil { script = scriptOf(proc, exe: exe) }
+            // *.pem / *.key: protected only if the file holds a private key (-1 unknown = protected)
+            let keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p) : -1
+            let scr = script ?? ""
             let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
-                var subj = kai_sw_subject(attribution: subjAttr, process: pn, agent: an, owner_agent: subjOwner,
-                                          platform_ssh: pssh, identity_allowed: allowed,
-                                          system_service: subjSystem ? 1 : 0,
-                                          exe: nil, signing_id: nil, team: nil, script: nil,
-                                          cs_valid: csValid, platform: platform, groups_off: 0)
+              exe.withCString { ex in sid.withCString { sg in team.withCString { tm in scr.withCString { sc in
+                var subj = kai_sw_subject()
+                subj.attribution = subjAttr; subj.process = pn; subj.agent = an; subj.owner_agent = subjOwner
+                subj.platform_ssh = pssh; subj.identity_allowed = allowed; subj.system_service = subjSystem ? 1 : 0
+                subj.exe = ex; subj.signing_id = sg; subj.team = tm; subj.script = scr.isEmpty ? nil : sc
+                subj.cs_valid = csValid; subj.platform = platform; subj.groups_off = groupsOff
+                subj.file_key_material = keyMaterial
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
-            }}
+            }}}}}}
             let reason = cString(decision.reason)
             let text = cString(decision.text)
             let fp = cString(decision.fingerprint)

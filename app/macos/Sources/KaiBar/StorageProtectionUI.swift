@@ -127,8 +127,20 @@ final class StorageGroupsModel: ObservableObject {
         if !on, !(await OwnerAuth.shared.confirm("stop protecting \(StorageGroups.label(key) ?? key)")) { return }
         busy = true
         defer { busy = false }
-        let r = await KaiCLI.run(StorageGroups.toggleArgs(key, on: on))
-        error = r.ok ? nil : r.message
+        // The app is the policy's one writer: run libkai's dispatcher in-process
+        // (the kai command refuses changes: "Change this in Kai"). Switching off
+        // loosens, so the engine holds it as a pending change; the owner just
+        // confirmed above, so apply what it held.
+        let before = Set(PendingPolicyStore.load().map(\.id))
+        let args = Array(StorageGroups.toggleArgs(key, on: on).dropFirst())   // drop "storage"
+        var cargs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+        let rc = cargs.withUnsafeMutableBufferPointer { kai_storage_dispatch(Int32(args.count), $0.baseAddress, 0) }
+        cargs.forEach { free($0) }
+        var failed = rc != 0
+        for c in PendingPolicyStore.load() where !before.contains(c.id) {
+            if !PendingPolicyStore.apply(c) { failed = true }
+        }
+        error = failed ? "Kai couldn't change \(StorageGroups.label(key) ?? key) (code \(rc))." : nil
         await refresh()
     }
 }

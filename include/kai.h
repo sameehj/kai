@@ -1142,6 +1142,8 @@ int kai_sw_login_owner_pid(const char *home, int pid, const char *exe, const cha
                            const char *team, int cs_valid);
 /* node's script argument (first non-option), NULL for -e/-p/stdin. */
 const char *kai_node_script_arg(const char *const *argv, int argc);
+/* The resolved script a node / python process runs (absolute paths only). 1 = found. */
+int kai_proc_script_path(int pid, const char *exe, char *out, size_t n);
 /* Apple's /usr/bin/ssh, ssh-agent, ssh-keygen (git ssh signing), ssh-add. */
 int kai_sw_platform_ssh(const char *signing_id, int platform, const char *exe);
 

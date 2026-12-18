@@ -890,6 +890,8 @@ int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class 
     /* Anywhere (projects included), never in caches (§3D). */
     if (strstr(lp, "/library/caches/") || (lh[0] && (inside(lp, lh) && starts_with(lp + strlen(lh), "/.cache/"))))
         return 0;
+    /* §3D: /tmp is never protected (a .env or key file there is scratch). */
+    if (starts_with(lp, "/tmp/") || starts_with(lp, "/private/tmp/")) return 0;
     const char *b = base_of(lp);
     if (is_dotenv(b)) return set_class(c, KAI_SW_DOTENV, ".env file", 0);
     if (ends_with(b, ".p12") || ends_with(b, ".pfx") || ends_with(b, ".keystore") || ends_with(b, ".jks"))
