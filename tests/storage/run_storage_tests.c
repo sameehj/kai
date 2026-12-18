@@ -1650,7 +1650,8 @@ static void test_session_model(void) {
 
     /* the activity store and the 15-minute window */
     CHECK(kai_session_working(now - 60, now) == 1, "active a minute ago: working");
-    CHECK(kai_session_working(now - 901, now) == 0, "active 15+ minutes ago: idle");
+    CHECK(kai_session_working(now - 1801, now) == 0, "active 30+ minutes ago: idle (0.5.3)");
+    CHECK(kai_session_working(now - 901, now) == 1, "active 15 minutes ago: still working (0.5.3)");
     CHECK(kai_session_working(0, now) == 0, "never active: idle");
     CHECK(kai_session_activity_touch("act-1", "/w/proj/sub", now - 30) == 0, "touch activity");
     kai_session_activity_touch("act-1", "/w/other", now - 1200);
@@ -2631,22 +2632,22 @@ static void test_switch_migration(void) {
 }
 
 /* "Working": a tool call in progress (PreToolUse seen, PostToolUse not yet),
- * or an event in the last 15 minutes. */
+ * or an event in the last 30 minutes (0.5.3). */
 static void test_working_inflight(void) {
-    printf("working = a call in progress or an event in 15 min\n");
+    printf("working = a call in progress or an event in 30 min\n");
     long long now = (long long)time(NULL);
     const char *sid = "test-inflight-1";
+    /* 0.5.3: idle after 30 minutes with no hook event; a call with no end
+     * reported doesn't keep a session Working past that either. */
     kai_session_activity_touch(sid, NULL, now - 25 * 60);   /* last event 25 min ago */
     kai_session_inflight_set(sid, now - 25 * 60);            /* a long command started then */
-    CHECK(kai_session_busy(sid, now) == 1, "a long-running command keeps the session working past 15 minutes");
-    CHECK(kai_session_last_active(sid, NULL) == now - 25 * 60 && !kai_session_working(now - 25 * 60, now),
-          "...although its last event alone would say idle");
+    CHECK(kai_session_busy(sid, now) == 1, "a command started 25 minutes ago still counts as in progress");
+    CHECK(kai_session_last_active(sid, NULL) == now - 25 * 60 && kai_session_working(now - 25 * 60, now),
+          "...and its last event (25 min) is within the 30-minute window");
     kai_session_inflight_set(sid, 0);                        /* PostToolUse */
     CHECK(kai_session_busy(sid, now) == 0, "after PostToolUse, no longer in progress");
-    kai_session_inflight_set(sid, now - 3 * 3600);
-    CHECK(kai_session_busy(sid, now) == 1, "a call in progress for 3 hours still counts");
-    kai_session_inflight_set(sid, now - 4 * 3600 - 60);
-    CHECK(kai_session_busy(sid, now) == 0, "a call left in progress for over 4 hours leaves Working now (Step 6)");
+    kai_session_inflight_set(sid, now - 31 * 60);
+    CHECK(kai_session_busy(sid, now) == 0, "a call with no end for 31 minutes leaves Working (0.5.3)");
     kai_session_inflight_set(sid, now - 7 * 3600);
     CHECK(kai_session_busy(sid, now) == 0, "a call left in progress for 7 hours (agent crashed) doesn't count");
     kai_session_activity_touch(sid, NULL, now - 60);

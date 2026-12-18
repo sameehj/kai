@@ -373,6 +373,7 @@ struct MenuView: View {
                     Text(h.tone == .ok ? "Connected · hooks OK" : h.text).font(.system(size: 11))
                         .foregroundStyle(h.tone == .ok ? Theme.muted : h.color)
                         .fixedSize(horizontal: false, vertical: true)
+                    if h.tone != .ok { CopyButton(text: CopyText.message(h.text, detail: h.detail ?? "", where: "Kai health"), label: "Copy message") }
                 }
                 // Today's numbers (stops amber when above 0; connections only while watching).
                 todayLine
@@ -794,6 +795,7 @@ struct ErrorBanner: View {
             Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(Theme.coral)
             Text(message).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
             Spacer()
+            CopyButton(text: CopyText.message(message, where: "Kai error"), label: "Copy message")
             Button(action: dismiss) { Image(systemName: "xmark") }
                 .buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityLabel("Dismiss")
         }
@@ -966,7 +968,11 @@ struct BlockedAgentBanner: View {
     @State private var result: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(banner.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.coral)
+            HStack {
+                Text(banner.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.coral)
+                Spacer()
+                CopyButton(text: CopyText.message(banner.title, detail: result ?? banner.detail, where: "Agent hooks"), label: "Copy message")
+            }
             Text(result ?? banner.detail).font(.system(size: 11)).foregroundStyle(Theme.soft)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
@@ -1025,7 +1031,10 @@ struct RepairButton: View {
                 if busy { ProgressView().controlSize(.small) }
             }
             if let r = result {
-                Text(r).font(.system(size: 11)).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top) {
+                    Text(r).font(.system(size: 11)).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                    CopyButton(text: CopyText.message("Repair result", detail: r, where: "Repair"), label: "Copy message")
+                }
             }
         }
         .padding(.top, 2)
@@ -1050,6 +1059,8 @@ extension Theme {
 /// a checkmark for 1.5 s. The brief never holds secret values or file contents.
 struct CopyButton: View {
     let text: String
+    /// Tooltip and VoiceOver name ("Copy details", "Copy message", "Copy path").
+    var label: String = "Copy details"
     @State private var copied = false
     @State private var hover = false
     var body: some View {
@@ -1059,14 +1070,40 @@ struct CopyButton: View {
             copied = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11)).foregroundStyle(copied ? Theme.lime : Theme.muted)
-                .frame(width: 18, height: 18).contentShape(Rectangle())
+            HStack(spacing: 3) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11)).foregroundStyle(copied ? Theme.lime : Theme.muted)
+                    .frame(width: 18, height: 18)
+                if copied { Text("Copied").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.lime) }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity(hover || copied ? 1 : 0.35)
         .onHover { hover = $0 }
-        .help(copied ? "Copied" : "Copy details")
-        .accessibilityLabel("Copy details")
+        .help(copied ? "Copied" : label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// 0.5.3: a short "Copied" confirmation for ⌘C, which has no button to change.
+final class CopiedToast: ObservableObject {
+    static let shared = CopiedToast()
+    @Published var visible = false
+    func show() {
+        visible = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.visible = false }
+    }
+}
+
+struct CopiedToastView: View {
+    @ObservedObject private var toast = CopiedToast.shared
+    var body: some View {
+        if toast.visible {
+            Label("Copied", systemImage: "checkmark").font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Theme.surface, in: Capsule()).overlay(Capsule().stroke(Theme.border))
+                .transition(.opacity).padding(.bottom, 14)
+        }
     }
 }

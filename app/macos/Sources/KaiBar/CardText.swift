@@ -98,21 +98,41 @@ enum CardText {
     }
 
     /// The brief a card's copy icon copies. No secret values, no file contents.
-    static func brief(_ e: AuditEvent, sessionName: String?) -> String {
-        var happened = e.plainSentence
-        for cut in [" Don't retry", " (Kai decision"] { if let r = happened.range(of: cut) { happened = String(happened[..<r.lowerBound]) } }
-        let whereParts = [e.agentName, sessionName ?? "", e.cwd ?? ""].filter { !$0.isEmpty }
-        let todo = e.isNetwork && e.isBlock ? "allow it for this task in Kai, or keep it blocked"
-                 : e.isBlock || e.decision == "ask" ? "allow it in Kai if it was intended, or keep it blocked"
-                 : "nothing is needed"
-        var lines = ["What happened: \(happened)", "Where: \(whereParts.joined(separator: " · "))"]
-        let w = why(e.detail)
-        if !w.isEmpty { lines.append("Why: \(w)") }
-        let t = e.date.map { when.string(from: $0) } ?? e.ts
-        lines.append("Decision ID: \(e.decision_id ?? "none") · \(t)")
-        lines.append("What you can do: \(todo)")
-        // belt and braces: a redaction marker never leaves Kai
-        return lines.filter { !$0.contains("REDACTED") }.joined(separator: "\n")
+    /// 0.5.3 §1.1: one plain-text record (CopyText.stop).
+    static func brief(_ e: AuditEvent, sessionName: String?, project: String? = nil) -> String {
+        CopyText.stop(e, session: sessionName, project: project)
+    }
+
+    /// The brief an Activity row / record sheet copies: what the screen shows,
+    /// as plain text. Paths and program names only, never file contents.
+    static func brief(_ e: TimelineEvent, session: String, project: String? = nil) -> String {
+        var lines = [CopyText.header, "Time: \(CopyText.iso(e.ts))", "Agent: \(e.agent.isEmpty ? "—" : ActivityFeed.agentTitle(e.agent))",
+                     "Session: \(session)"]
+        if e.kind == .command || e.kind == .tool {
+            if !e.object.isEmpty { lines.append("Program: \(e.object)") }
+        } else if e.isConnection {
+            if !e.object.isEmpty { lines.append("Site: \(e.site ?? e.object)") }
+        } else {
+            let full = e.fullPath.split(separator: "\n").first.map(String.init) ?? ""
+            let p = !full.isEmpty && full.hasPrefix("/") ? CopyText.path(full, project: project) : e.object
+            if !p.isEmpty { lines.append("Path: \(p)") }
+        }
+        lines.append("Action: \(e.title)")
+        lines.append("Decision: \(e.outcome)")
+        lines.append("Evidence: \(CopyText.label(e.evidenceLevel.isEmpty ? e.evidence : e.evidenceLevel))")
+        lines.append("Event ID: \(e.stopEventID ?? e.id)")
+        return CopyText.clean(lines)
+    }
+
+    /// The brief an evidence sheet copies: the record and its examples.
+    static func brief(_ i: ActivityItem) -> String {
+        var lines = ["What happened: \(i.title)"]
+        if !i.explanation.isEmpty { lines.append("Details: \(i.explanation)") }
+        lines += ["Outcome: \(i.outcome)", "Agent: \(i.agent)", "Evidence source: \(i.source)",
+                  "Session: \(i.session)", "Scope: \(i.scope)"]
+        lines += i.examples.prefix(4).map { "Example: \($0)" }
+        if let d = i.decisionID { lines.append("Event ID: \(d)") }
+        return CopyText.clean([CopyText.header] + lines)
     }
 
     /// The brief for a protection-lowering request.
@@ -122,5 +142,81 @@ enum CardText {
          "If you turn protection down: \(PolicyWords.loses(summary))",
          "Details: \(summary) (caller \(chain.isEmpty ? "unknown" : chain), signed \(team.isEmpty ? "unknown" : team))",
          "What you can do: keep protection (recommended), or turn it down in Kai"].joined(separator: "\n")
+    }
+}
+
+/// 0.5.3 §1.1: the plain text every Copy button and ⌘C put on the clipboard.
+/// Kai version, ISO time, agent, session, a project-relative path (or
+/// "outside project"), action, decision, reason, rule id, evidence label and
+/// event id. Never a value, a command line, a prompt or file contents: the
+/// same redaction the UI uses, and any line holding a redaction marker or a
+/// canary is dropped.
+enum CopyText {
+    /// Set by the app at launch (the bundle's version); tests set their own.
+    static var version: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "unknown"
+    static var header: String { "Kai \(version)" }
+
+    private static let isoF: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
+    static func iso(_ ts: Double) -> String { isoF.string(from: Date(timeIntervalSince1970: ts)) }
+
+    /// "src/app.ts" inside the project, else "outside project".
+    static func path(_ p: String, project: String?) -> String {
+        guard let w = project, !w.isEmpty, w != "/" else { return p.hasPrefix("/") ? "outside project" : p }
+        if p == w { return (w as NSString).lastPathComponent }
+        if p.hasPrefix(w + "/") { return String(p.dropFirst(w.count + 1)) }
+        return p.hasPrefix("/") || p.hasPrefix("~") ? "outside project" : p
+    }
+
+    /// "Confirmed", "Reported" or "Incomplete" from a longer evidence text.
+    static func label(_ evidence: String) -> String {
+        let l = evidence.lowercased()
+        if l.hasPrefix("confirmed") || l.hasPrefix("observed") { return "Confirmed" }
+        if l.hasPrefix("reported") || l.hasPrefix("requested") || l.contains("hook") { return "Reported" }
+        if l.hasPrefix("incomplete") || l.contains("unattributed") || l.isEmpty { return "Incomplete" }
+        return "Confirmed"
+    }
+
+    static func clean(_ lines: [String]) -> String {
+        lines.filter { !$0.contains("REDACTED") && !$0.contains("KAI_CANARY") }.joined(separator: "\n")
+    }
+
+    static func stop(_ e: AuditEvent, session: String?, project: String?) -> String {
+        let ts = e.date.map { isoF.string(from: $0) } ?? e.ts
+        var lines = [header, "Time: \(ts)", "Agent: \(e.agentName)", "Session: \(session ?? "unknown")"]
+        let k = StopWords.kind(e)
+        if k == .read || k == .change, let p = e.excerpt, !p.isEmpty {
+            let full = p.hasPrefix("/") || p.hasPrefix("~") ? p : ((e.cwd ?? "") as NSString).appendingPathComponent(p)
+            lines.append("Path: \(path(full, project: project ?? e.cwd))")
+        } else if k == .connection, let site = e.blockedSite ?? e.target {
+            lines.append("Site: \(site)")
+        }
+        lines.append("Action: \(e.actionLabel ?? "Request")")
+        let decided = e.isBlock ? "Stopped" : e.decision == "ask" ? "Asked you" : e.verb
+        lines.append("Decision: \(decided)")
+        lines.append("Reason: \(StopReason.of(e)?.rawValue ?? "other rule")")
+        let w = CardText.why(e.detail)
+        if !w.isEmpty { lines.append("Why: \(w)") }
+        if !e.rule.isEmpty { lines.append("Rule: \(e.rule)") }
+        lines.append("Evidence: \(e.isStorage && (e.session ?? "").isEmpty ? "Incomplete (not tied to an agent session)" : "Confirmed (Kai's own decision)")")
+        lines.append("Event ID: \(e.decision_id ?? e.id)")
+        lines.append("What happened: \(StopWords.line(e))")
+        return clean(lines)
+    }
+
+    /// A health, error or Repair message.
+    static func message(_ title: String, detail: String = "", where place: String) -> String {
+        clean([header, "Time: \(isoF.string(from: Date()))", "Where: \(place)", "Message: \(title)"]
+              + (detail.isEmpty ? [] : ["Details: \(detail)"]))
+    }
+
+    /// Settings → Copy diagnostics.
+    static func diagnostics(macOS: String, extensionVersion: String, policyVersion: String,
+                            readiness: [(String, String)], agents: [(String, String)]) -> String {
+        var lines = [header, "Time: \(isoF.string(from: Date()))", "macOS: \(macOS)",
+                     "Extension: \(extensionVersion)", "Policy: \(policyVersion)", "", "Readiness:"]
+        lines += readiness.map { "  \($0.0): \($0.1)" }
+        lines += ["", "Agents:"]
+        lines += agents.map { "  \($0.0): \($0.1)" }
+        return clean(lines)
     }
 }

@@ -75,8 +75,10 @@ static const struct {
     const char *name, *re;
 } BUILTIN_SECRETS[] = {
     /* Patterns avoid \b and \s for POSIX portability (glibc + macOS BSD). */
+    /* S7: the header only finds a candidate; kai_pem_rule_validate decides
+     * whether real key material follows (a header alone is not a key). */
     {"private_key_block",
-     "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"},
+     "-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----"},
     {"aws_access_key", "(AKIA|ASIA)[0-9A-Z]{16}"},
     {"aws_secret_key", "aws_secret_access_key[\"'= :]+[A-Za-z0-9/+]{40}"},
     {"github_token", "(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}"},
@@ -834,6 +836,8 @@ static kai_policy *parse(const char *text, const char *source, char *err,
                 p->rules[p->nrules - 1].validate = kai_plausible_secret_value;
             if (strcmp(BUILTIN_SECRETS[i].name, "password_assign") == 0)
                 p->rules[p->nrules - 1].validate = kai_plausible_password_value;
+            if (strcmp(BUILTIN_SECRETS[i].name, "private_key_block") == 0)
+                p->rules[p->nrules - 1].validate = kai_pem_rule_validate;
         }
     }
     return p;

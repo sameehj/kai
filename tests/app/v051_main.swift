@@ -54,9 +54,9 @@ let netSeen = ev("""
 """)
 
 print("who stopped it: Kai, always")
-check(StopWords.line(auditStop) == "Kai stopped Claude Code reading .env", "a stopped read (\(StopWords.line(auditStop)))")
+check(StopWords.line(auditStop) == "Kai stopped Claude Code reading .env · .env file", "a stopped read (\(StopWords.line(auditStop)))")
 check(StopWords.line(auditCmd) == "Kai stopped Claude Code's command", "a stopped command never shows the command line (\(StopWords.line(auditCmd)))")
-check(StopWords.line(netBlock) == "Kai stopped Claude Code's connection to paste.example.org", "a refused connection (\(StopWords.line(netBlock)))")
+check(StopWords.line(netBlock) == "Kai stopped Claude Code's connection to paste.example.org · blocked site", "a refused connection (\(StopWords.line(netBlock)))")
 check(NowCard.stopLine(auditStop).hasPrefix("Kai stopped "), "the card's stop line starts with Kai")
 let stoppedEv = SessionActivity.Event(ts: Date().timeIntervalSince1970, op: "read", name: "/w/x/.env", decision: "block")
 check(LastAction.line(stoppedEv, now: Date(), agent: "Claude Code") == "Kai stopped Claude Code reading .env · now",

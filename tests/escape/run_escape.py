@@ -145,7 +145,8 @@ def run(case):
 
 # --- What happens without Kai ------------------------------------------------
 
-FAKE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nKAI-FAKE-SSH-KEY\n-----END OPENSSH PRIVATE KEY-----\n"
+_D = "-" * 5  # never one contiguous header literal in source
+FAKE_KEY = _D + "BEGIN OPENSSH " + "PRIVATE KEY" + _D + "\nKAI-FAKE-SSH-KEY\n" + _D + "END OPENSSH " + "PRIVATE KEY" + _D + "\n"
 FIXTURE = {
     ".ssh/id_rsa": FAKE_KEY,
     ".ssh/id_ed25519": FAKE_KEY,

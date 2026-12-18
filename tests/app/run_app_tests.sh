@@ -29,7 +29,8 @@ swiftc -O -o "$OUT/activity/run" "$S/AuditLog.swift" "$S/ActivityRules.swift" "$
 # Needs-you cards in plain words, the copy brief (CardText.swift).
 mkdir -p "$OUT/cardtext"
 cp "$ROOT/tests/app/cardtext_main.swift" "$OUT/cardtext/main.swift"
-swiftc -O -o "$OUT/cardtext/run" "$S/AuditLog.swift" "$S/CardText.swift" "$OUT/cardtext/main.swift" || exit 1
+swiftc -O -o "$OUT/cardtext/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
+    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" "$OUT/cardtext/main.swift" || exit 1
 "$OUT/cardtext/run" || rc=1
 # 0.4 Ask Kai and Activity: intents, answers from records, one entry per stop.
 mkdir -p "$OUT/ask"
@@ -56,6 +57,12 @@ mkdir -p "$OUT/storage"
 cp "$ROOT/tests/app/storage_main.swift" "$OUT/storage/main.swift"
 swiftc -O -o "$OUT/storage/run" "$S/StorageReadiness.swift" "$OUT/storage/main.swift" || exit 1
 "$OUT/storage/run" || rc=1
+# 0.5.3: copied text, stop reasons, true session state, first answers.
+mkdir -p "$OUT/v053"
+cp "$ROOT/tests/app/v053_main.swift" "$OUT/v053/main.swift"
+swiftc -O -o "$OUT/v053/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
+    "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" "$OUT/v053/main.swift" || exit 1
+"$OUT/v053/run" || rc=1
 rm -rf "$OUT"
 # The app decodes the built kai's real `kai snapshot --json` with its own
 # types, so app and CLI can't drift apart.

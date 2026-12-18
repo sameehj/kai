@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "0.5.1-preview.1"
+#define KAI_VERSION "0.5.3-preview.1"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -431,16 +431,24 @@ int kai_agent_checks_on(const char *agent);   /* hooks installed and healthy: 1,
  * process reusing its pid. */
 int kai_session_live(const kai_session *s);
 /* Session label from measured wall levels (>= 1 covers: Watch or Protect). */
-/* Session activity: "working" = a command or hook in the last 15 minutes. */
-#define KAI_WORKING_WINDOW 900
+/* Session activity: "working" = a hook event in the last 30 minutes (0.5.3:
+ * idle after 30 minutes without one). */
+#define KAI_WORKING_WINDOW 1800
 int kai_session_working(long long last_active, long long now);
 /* A tool call in progress (allowed PreToolUse seen, PostToolUse not yet).
- * since 0 clears. kai_session_busy: in progress for under 4 hours. */
+ * since 0 clears. kai_session_busy: in progress for under KAI_WORKING_WINDOW
+ * (a call with no end reported doesn't keep a session Working for hours). */
 int kai_session_inflight_set(const char *sid, long long since);
 int kai_session_busy(const char *sid, long long now);
 const char *kai_session_activity_dir(void);
 /* Record activity for a session (and the working folder it ran in). */
 int kai_session_activity_touch(const char *sid, const char *workspace, long long now);
+/* 0.5.3: the agent's own session id (hook "session_id"/"conversation_id")
+ * last seen on a Kai session key, and when it was first seen there. One
+ * agent process can hold many conversations (/clear, /resume); the card
+ * starts with the conversation, not the process. Returns first-seen (0 none). */
+int kai_session_agent_sid_set(const char *key, const char *asid, long long now);
+long long kai_session_agent_sid_get(const char *key, char *out, size_t n);
 /* Last activity of a session, overall (workspace NULL) or in a folder (and below). 0 = never. */
 long long kai_session_last_active(const char *sid, const char *workspace);
 /* Remove registry records of "(delegated)" processes. Returns the count. */
@@ -954,6 +962,12 @@ void kai_report_plain(const kai_report *rep, char *out, size_t outlen);
 /* 1 if the scan found a known token format, a private key or a user rule,
  * not only a generic key=value guess (password_assign, generic_secret_assign). */
 int kai_report_high_confidence(const kai_report *rep);
+/* S7: 1 only if text holds real private-key material: a BEGIN/END pair with a
+ * private-key label and a base64 body (>= 120 chars) that decodes to a key
+ * (DER SEQUENCE, openssh-key-v1, or a PGP block). A header, footer, regex or
+ * placeholder is not a key. One level of escaping (\\n, CRLF, JSON, YAML
+ * indentation) is undone first. Every private-key check goes through this. */
+int kai_pem_private_key_present(const char *text, size_t len);
 /* One rule id in plain words, or NULL for a rule the user defined. */
 const char *kai_rule_plain(const char *rule);
 
@@ -1067,6 +1081,8 @@ typedef struct {
     int platform;           /* Apple platform binary */
     int is_agent;           /* matched an agent rule */
     char agent[64];
+    int notarized;          /* 2.0: Developer ID + notarized (client-checked, cached by cdhash) */
+    int tainted;            /* 2.0: marked Agent by the taint window (kai_taint_match) */
 } kai_lineage_node;
 
 typedef struct {
@@ -1139,6 +1155,10 @@ typedef struct {
     int platform_ssh;         /* kai_sw_platform_ssh() */
     int identity_allowed;     /* the person allowed this identity to read AI logins */
     int system_service;
+    /* 2.0.0-preview.1: facts for owning tools (kai_sw_tool_owner) and groups */
+    const char *exe, *signing_id, *team, *script;   /* NULL = unknown */
+    int cs_valid, platform;
+    unsigned groups_off;      /* kai_sw_groups_off_mask(); locked groups never off */
 } kai_sw_subject;
 
 typedef struct {
@@ -1179,6 +1199,70 @@ const char *kai_sw_start_event(int marker_left_running, int previous_starts_last
  * root-owned file below); always NULL in release builds. */
 #define KAI_SW_TEST_HOME_FILE "/Library/Application Support/Kai/storage-test-home"
 const char *kai_sw_test_home(void);
+
+/* ---- 2.0.0-preview.1 additions (API contract; see docs/COVERAGE.md) ---- */
+
+/* §2 Verified non-agent by launch: a process whose parent is launchd and that
+ * is a signed + notarized app bundle (or an Apple platform app bundle / system
+ * service), with no agent and no taint in its lineage. Shells, interpreters
+ * and unsigned binaries started by launchd stay Indeterminate. The client
+ * fills kai_lineage_node.notarized / .tainted; kai_attribute applies it. */
+int kai_sw_launch_verified(const kai_lineage_node *top);
+
+/* §2 agent taint window (closes the Apple Events bypass). */
+#define KAI_TAINT_WINDOW_MS 5000
+#define KAI_TAINT_MAX 32
+typedef struct {
+    long long until_ms;
+    char target[128];       /* signing id of the target app, or "launchd" (any launchd child) */
+    char agent[64];
+    char trigger[32];       /* "osascript", "open", "automator", "shortcuts", "launchctl" */
+} kai_taint_entry;
+typedef struct { kai_taint_entry e[KAI_TAINT_MAX]; int n; } kai_taint_table;
+void kai_taint_init(kai_taint_table *t);
+/* An Agent-lineage process exec'd exe/argv: open a 5 s window on the target
+ * apps when it is a trigger. Returns the number of targets added (0: not a trigger). */
+int kai_taint_on_agent_exec(kai_taint_table *t, const char *exe, const char *const *argv, int argc,
+                            const char *agent, long long now_ms);
+/* A new process (fork or exec): its parent's signing id (NULL/"" unknown),
+ * whether the parent is launchd (pid 1), and its own signing id. 1 = tainted:
+ * treat as Agent (agent and why filled; record the decision). */
+int kai_taint_match(const kai_taint_table *t, const char *parent_sid, int parent_is_launchd,
+                    const char *sid, long long now_ms, char *agent, size_t an, char *why, size_t wn);
+/* osascript argv that runs a shell (`do script`, `do shell script`), from -e
+ * arguments. 1 = yes. (A script file argument can't be read here: 0.) */
+int kai_osascript_runs_shell(const char *const *argv, int argc);
+
+/* §3 token-printing commands (AUTH_EXEC by argv). 1 = deny for Agent and
+ * Indeterminate; label filled ("GitHub login token"). Reason: "printing a login token". */
+int kai_sw_token_print(const char *exe, const char *const *argv, int argc, char *label, size_t n);
+
+/* §3 protected groups (Settings → Storage protection). Bit per group. */
+enum {
+    KAI_SWG_SSH = 0, KAI_SWG_GPG, KAI_SWG_CLOUD, KAI_SWG_KUBE, KAI_SWG_GIT_HOST, KAI_SWG_PKG_REGISTRY,
+    KAI_SWG_DEPLOY, KAI_SWG_AI_LOGIN, KAI_SWG_DOTENV, KAI_SWG_KEYSTORE, KAI_SWG_BROWSER,
+    KAI_SWG_KEYCHAIN, KAI_SWG_SHELL_HISTORY, KAI_SWG_AGENT_CONTROL, KAI_SWG_MCP, KAI_SWG_KAI,
+    KAI_SWG_PERSISTENCE, KAI_SWG_SHELL_STARTUP, KAI_SWG_TOOL_CONFIG, KAI_SWG_EDITOR_EXT,
+    KAI_SWG_COUNT
+};
+const char *kai_sw_group_key(int g);    /* "ssh", "ai-login", ... (policy word) */
+const char *kai_sw_group_label(int g);  /* "SSH and signing keys", ... */
+int kai_sw_group_locked(int g);         /* 1: can't be switched off (AI logins, private keys, Kai) */
+int kai_sw_group_of(int category);      /* KAI_SWG_* for a KAI_SW_* category, -1 none */
+/* Parse "storage_off <key>" policy lines into a mask; locked groups ignored. */
+unsigned kai_sw_groups_off_mask(const char *const *keys, int n);
+
+/* §3A owning tools: may this process read (or, for its own files, write) a
+ * file of this category as its owner? Code signature, or interpreter + a
+ * script inside the tool's installed package. by_agent: the subject is in
+ * Agent lineage (curl's ~/.netrc exception and openssl/keytool/security for
+ * key stores apply only to non-agents). 1 = owner. */
+int kai_sw_tool_owner(int category, const char *home, const char *path, const char *exe,
+                      const char *signing_id, const char *team, int cs_valid, int platform,
+                      const char *script, int by_agent);
+/* §3B the agent's own binary for agent control / MCP files (not its children). */
+int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
+                            const char *signing_id, const char *team, int cs_valid, const char *script);
 
 #ifdef __cplusplus
 }
