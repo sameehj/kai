@@ -1315,7 +1315,11 @@ final class StorageClient {
                 }
             } else if kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem {
                 deny = true
-                text = "Kai stopped \(isAgent ? who : "an unattributed process") printing a login token (\(String(cString: label)))."
+                // "Kai stopped gh auth token: it prints your login token." (rule words, never arguments).
+                // macOS kills a denied exec (SIGKILL, "Killed: 9", exit 137); Ask explains that.
+                var cmd = [CChar](repeating: 0, count: 96), why = [CChar](repeating: 0, count: 96)
+                _ = kai_sw_token_print_words(exe, cargv, argc, &cmd, cmd.count, &why, why.count)
+                text = "Kai stopped \(String(cString: cmd)): \(String(cString: why))."   // who is in the record
             }
             guard deny else { return true }
             lock.lock(); let paused = pausedStorage; lock.unlock()

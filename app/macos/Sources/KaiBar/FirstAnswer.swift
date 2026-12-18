@@ -117,8 +117,12 @@ extension AskSubject {
                                                   : $0 == .tokenPrint ? "was " + $0.phrase(content: false)
                                                   : StopReason.isContent(e) ? $0.phrase(content: true) : "touched your " + $0.rawValue) }
             s.why = [category, w.isEmpty ? nil : "Kai's rule: " + w].compactMap { $0 }.joined(separator: ". ") + "."
+            if e.isStorage && reason == .tokenPrint, let t = StopWords.tokenPrintSentence(e.detail) {
+                s.why = t
+            }
             s.did = e.isNetwork ? "refused the connection."
-                : e.isStorage && reason == .tokenPrint ? "refused to run the command."
+                : e.isStorage && reason == .tokenPrint
+                    ? "refused to run the command. macOS ends a refused command at once, so the terminal shows \"Killed: 9\" (exit code 137). The command never ran and nothing was printed."
                 : e.isStorage ? "refused it before the file was opened."
                 : "stopped it before it ran. The agent was told why."
         }

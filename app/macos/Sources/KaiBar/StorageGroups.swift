@@ -32,7 +32,6 @@ enum StorageGroups {
         ("dotenv", ".env files", false),
         ("keystore", "Key stores", true),
         ("browser", "Browser sessions and passwords", false),
-        ("keychain", "Keychain files", false),
         ("shell-history", "Shell history", false),
         ("agent-control", "Agent settings", false),
         ("mcp", "MCP configuration", false),

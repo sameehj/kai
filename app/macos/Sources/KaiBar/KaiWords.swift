@@ -78,12 +78,22 @@ enum StopWords {
     static func storageLine(_ e: AuditEvent) -> String {
         let who = e.isUnattributed ? "an unattributed process" : e.agentName
         let reason = StopReason.of(e)
+        // 2.0 token-print records already read "Kai stopped gh auth token: it prints your login token."
+        if reason == .tokenPrint, let t = tokenPrintSentence(e.detail) { return t }
         let op = (e.tool ?? "").lowercased()
         let k: Kind = reason == .tokenPrint || op == "exec" ? .command
             : ["write", "rename", "unlink", "create", "truncate", "link", "edit"].contains(op) ? .change : .read
         let obj = reason.flatMap { $0 == .tokenPrint ? nil : article($0.rawValue) }
         let base = line(agent: who, kind: k, object: obj ?? (k == .command ? nil : "a protected file"))
         return reason == .tokenPrint ? base + " · printing a login token" : base
+    }
+
+    /// "Kai stopped gh auth token: it prints your login token." from a record's text, else nil.
+    static func tokenPrintSentence(_ detail: String) -> String? {
+        guard let r = detail.range(of: "Kai stopped "), detail[r.upperBound...].contains(": it prints ") else { return nil }
+        var t = String(detail[r.lowerBound...])
+        if let p = t.range(of: " (Kai paused)") { t.removeSubrange(p) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func article(_ s: String) -> String {
@@ -183,7 +193,7 @@ enum StopReason: String, CaseIterable, Equatable {
         if e.blockedSite != nil { return .blockedSite }
         if e.isStorage {
             if let w = e.storageCategory, let r = of(storageWord: w) { return r }
-            if e.detail.lowercased().contains("printing a login token") { return .tokenPrint }
+            if e.detail.lowercased().contains("printing a login token") || e.detail.contains(": it prints ") { return .tokenPrint }
             if e.storageCategory != nil { return nil }   // a word this app doesn't know yet: say no more
         }
         if e.isNetwork { return e.isBlock && e.rule != "not_on_allowlist" && !e.isUnknownHost ? .blockedSite : nil }

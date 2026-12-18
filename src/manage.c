@@ -1377,6 +1377,7 @@ static int storage_group_list(int json) {
     kai_policy_free(p);
     cJSON *arr = json ? cJSON_CreateArray() : NULL;
     for (int g = 0; g < KAI_SWG_COUNT; g++) {
+        if (!*kai_sw_group_key(g)) continue;   /* retired group */
         int on = !(off & (1u << g));
         if (json) {
             cJSON *o = cJSON_CreateObject();

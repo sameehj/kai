@@ -1251,6 +1251,10 @@ int kai_osascript_runs_shell(const char *const *argv, int argc);
 /* §3 token-printing commands (AUTH_EXEC by argv). 1 = deny for Agent and
  * Indeterminate; label filled ("GitHub login token"). Reason: "printing a login token". */
 int kai_sw_token_print(const char *exe, const char *const *argv, int argc, char *label, size_t n);
+/* What a token-print stop says: cmd "gh auth token" (tool + the rule's literal
+ * words, no arguments), why "it prints your login token". 1 on a match. */
+int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
+                             char *cmd, size_t cn, char *why, size_t wn);
 
 /* §3 protected groups (Settings → Storage protection). Bit per group. */
 enum {

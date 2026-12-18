@@ -495,6 +495,40 @@ static const struct {
     {"security", "dump-keychain", NULL, "keychain"},
 };
 
+/* The words a stop names: "gh auth token" (the tool and the rule's literal
+ * subcommand words, never an argument), and why: "it prints your login token". */
+int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
+                             char *cmd, size_t cn, char *why, size_t wn) {
+    char label[64];
+    if (cmd && cn) cmd[0] = '\0';
+    if (why && wn) why[0] = '\0';
+    if (!kai_sw_token_print(exe, argv, argc, label, sizeof label)) return 0;
+    for (size_t k = 0; k < sizeof TOKEN_PRINT / sizeof TOKEN_PRINT[0]; k++) {
+        if (strcmp(label, TOKEN_PRINT[k].label) != 0) continue;
+        char tool[256];
+        lower_base(exe && *exe ? exe : argv[0], tool, sizeof tool);
+        if (strcmp(tool, TOKEN_PRINT[k].tool) != 0 && !any_glob(INTERPRETERS, tool)) continue;
+        if (!words_in_order(argv, argc, 1, TOKEN_PRINT[k].words) && !any_glob(INTERPRETERS, tool)) continue;
+        if (cmd && cn) {
+            char w[256];
+            kai_strlcpy(w, TOKEN_PRINT[k].words, sizeof w);
+            snprintf(cmd, cn, "%s", TOKEN_PRINT[k].tool);
+            for (char *t = strtok(w, " "); t; t = strtok(NULL, " "))
+                if (!strchr(t, '*')) { size_t l = strlen(cmd); snprintf(cmd + l, cn - l, " %s", t); }
+        }
+        break;
+    }
+    if (why && wn) {
+        const char *r = !strcmp(label, "keychain password") ? "it prints a Keychain password"
+                      : !strcmp(label, "keychain") ? "it prints your Keychain"
+                      : !strcmp(label, "1Password secret") ? "it prints a 1Password secret"
+                      : !strcmp(label, "AWS credentials") ? "it prints your AWS credentials"
+                      : "it prints your login token";
+        kai_strlcpy(why, r, wn);
+    }
+    return 1;
+}
+
 int kai_sw_token_print(const char *exe, const char *const *argv, int argc, char *label, size_t n) {
     if (label && n) label[0] = '\0';
     if (!argv || argc < 2) return 0;
@@ -594,7 +628,7 @@ static const struct { const char *key, *label; int locked; } GROUPS[KAI_SWG_COUN
     [KAI_SWG_DOTENV] = {"dotenv", ".env files", 0},
     [KAI_SWG_KEYSTORE] = {"keystore", "Private keys and key stores", 1},
     [KAI_SWG_BROWSER] = {"browser", "Browser cookies and saved passwords", 0},
-    [KAI_SWG_KEYCHAIN] = {"keychain", "Keychain files", 0},
+    [KAI_SWG_KEYCHAIN] = {"", "", 0},   /* retired in 2.0: Keychain items have their own ACLs */
     [KAI_SWG_SHELL_HISTORY] = {"shell-history", "Shell and REPL history", 0},
     [KAI_SWG_AGENT_CONTROL] = {"agent-control", "Agent settings and hooks", 0},
     [KAI_SWG_MCP] = {"mcp", "MCP server settings", 0},
@@ -716,7 +750,6 @@ static const sw_rule HOME_RW[] = {
     {".config/stripe/config.toml", KAI_SW_DEPLOY, "Stripe CLI login", 0},
     {".config/op/**", KAI_SW_DEPLOY, "1Password CLI login", 0},
     {".op/**", KAI_SW_DEPLOY, "1Password CLI login", 0},
-    {"library/keychains/**", KAI_SW_KEYCHAIN, "keychain", 0},
     {".zsh_history", KAI_SW_SHELL_HISTORY, "shell history", 0},
     {".zsh_sessions/**", KAI_SW_SHELL_HISTORY, "shell history", 0},
     {".bash_history", KAI_SW_SHELL_HISTORY, "shell history", 0},
@@ -1218,33 +1251,6 @@ static int history_owner(const char *home, const char *path, const char *exe, co
     return 0;
 }
 
-/* Security framework daemons: Apple platform binaries in system locations.
- * Also Apple's Keychain clients that use an item without printing it:
- * /usr/bin/security (Claude Code and gh read their own logins through it;
- * which security calls may run is decided at exec: token printing, §3C), the
- * signing tools (codesign, productsign, productbuild, pkgbuild, notarytool)
- * and git's credential helper. The file rule keeps everything else (cat, cp,
- * scripts) away from the keychain files. */
-static int keychain_owner(const char *exe, const char *sid, const char *team, int cs_valid, int platform) {
-    if (!exe || !sid || !cs_valid) return 0;
-    char le[1024];
-    lower_copy(le, sizeof le, exe);
-    static const char *const DEV_TOOLS[] = {"com.apple.git-credential-osxkeychain", "com.apple.gke.notary.tool"};
-    for (size_t i = 0; i < sizeof DEV_TOOLS / sizeof DEV_TOOLS[0]; i++)
-        if (!strcmp(sid, DEV_TOOLS[i]) && (platform || (team && !strcmp(team, "59GAB85EFG"))) &&
-            (starts_with(le, "/applications/xcode") || starts_with(le, "/library/developer/commandlinetools/")))
-            return 1;
-    if (!platform || strncmp(sid, "com.apple.", 10) != 0) return 0;
-    static const char *const USR_BIN[][2] = {
-        {"com.apple.security", "/usr/bin/security"},       {"com.apple.security.codesign", "/usr/bin/codesign"},
-        {"com.apple.productsign", "/usr/bin/productsign"}, {"com.apple.productbuild", "/usr/bin/productbuild"},
-        {"com.apple.pkgbuild", "/usr/bin/pkgbuild"},
-    };
-    for (size_t i = 0; i < sizeof USR_BIN / sizeof USR_BIN[0]; i++)
-        if (!strcmp(sid, USR_BIN[i][0]) && !strcmp(le, USR_BIN[i][1])) return 1;
-    return starts_with(le, "/usr/libexec/") || starts_with(le, "/usr/sbin/") || starts_with(le, "/system/library/");
-}
-
 #define KAI_TEAM_ID "KD446VDTM2"
 static int kai_app(const char *sid, const char *team, int cs_valid) {
     return cs_valid && sid && team && !strcmp(team, KAI_TEAM_ID) &&
@@ -1284,7 +1290,6 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     case KAI_SW_KEYSTORE: return !by_agent && tool_is(&T_KEYSTORE, home, exe, sid, tm, cs_valid, platform, script);
     case KAI_SW_BROWSER:
         return signed_app_match(BROWSERS, sizeof BROWSERS / sizeof BROWSERS[0], home, exe, sid, tm, cs_valid);
-    case KAI_SW_KEYCHAIN: return keychain_owner(exe, sid, tm, cs_valid, platform);
     case KAI_SW_SHELL_HISTORY: return history_owner(home, path, exe, sid, tm, cs_valid, platform);
     case KAI_SW_EDITOR_EXT:
         if (strstr(lp, "/.vscode/extensions")) return signed_app_match(VSCODE, 1, home, exe, sid, tm, cs_valid);
@@ -1369,7 +1374,7 @@ void kai_sw_fingerprint(int category, const char *path, char *out, size_t n) {
 static int read_category(int c) {
     return c == KAI_SW_SSH_KEY || c == KAI_SW_CLOUD || c == KAI_SW_KUBE || c == KAI_SW_DOTENV ||
            c == KAI_SW_AI_LOGIN || c == KAI_SW_GPG || c == KAI_SW_GIT_HOST || c == KAI_SW_PKG_REGISTRY ||
-           c == KAI_SW_DEPLOY || c == KAI_SW_KEYSTORE || c == KAI_SW_BROWSER || c == KAI_SW_KEYCHAIN ||
+           c == KAI_SW_DEPLOY || c == KAI_SW_KEYSTORE || c == KAI_SW_BROWSER ||
            c == KAI_SW_SHELL_HISTORY;
 }
 

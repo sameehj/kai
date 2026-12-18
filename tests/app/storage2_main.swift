@@ -111,7 +111,15 @@ check(FirstAnswer.text(AskSubject.of(st("ai-login"))).contains("Each AI agent ma
 check(StorageGroups.toolUseLine(group: "dotenv") == nil && StorageGroups.toolUseLine(group: "browser") == nil, "no owners for dotenv/browser")
 let tokAns = FirstAnswer.text(AskSubject.of(tok))
 check(tokAns.contains("it was printing a login token") && tokAns.contains("refused to run the command"), "token print answer")
-for a in [ghAns, envAns, unAns, tokAns] {
+// 2.0: the record says the command and why; Ask explains "Killed: 9" (exit 137)
+let tok2 = st("token-print", op: "exec", detail: "Kai stopped gh auth token: it prints your login token.")
+check(StopWords.line(tok2) == "Kai stopped gh auth token: it prints your login token.", "token print line 2.0: \(StopWords.line(tok2))")
+let tok2Ans = FirstAnswer.text(AskSubject.of(tok2))
+check(tok2Ans.contains("Kai stopped gh auth token: it prints your login token."), "token print answer names the command: \(tok2Ans)")
+check(tok2Ans.contains("Killed: 9") && tok2Ans.contains("137") && tok2Ans.contains("never ran"), "token print answer explains Killed: 9")
+let tok3 = st("token-print", op: "exec", detail: "Kai stopped gh auth token: it prints your login token. (Kai paused)")
+check(StopWords.line(tok3) == "Kai stopped gh auth token: it prints your login token.", "paused suffix dropped")
+for a in [ghAns, envAns, unAns, tokAns, tok2Ans] {
     check(!a.contains("3f2a9c0d1e2b") && !a.contains("/Users/"), "answer holds no fingerprint or path")
 }
 
@@ -150,7 +158,7 @@ check(grp(g4, "deploy")?.state == .off && grp(g4, "gpg")?.locked == true, "JSON 
 check(StorageGroups.parseList("") == nil, "empty output: nil (unknown)")
 check(StorageGroups.parseList("kai: unknown command 'storage'\nusage: kai <command>") == nil, "missing command: nil (unknown)")
 let unk = StorageGroups.unknownList
-check(unk.count == 20 && unk.allSatisfy { $0.state == .unknown }, "failure: all 20 groups shown, every state unknown")
+check(unk.count == 19 && unk.allSatisfy { $0.state == .unknown }, "failure: all 19 groups (keychain retired) shown, every state unknown")
 check(unk.filter(\.locked).map(\.key).sorted() == ["ai-login", "gpg", "kai", "keystore", "ssh"], "the five locked groups")
 check(StorageGroups.toggleArgs("git-host", on: false) == ["storage", "group", "git-host", "off"], "toggle runs kai storage group <key> off")
 check(StorageGroups.listArgs == ["storage", "group", "list"], "refresh runs kai storage group list")

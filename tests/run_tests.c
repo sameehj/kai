@@ -933,36 +933,11 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "ABCDE12345", 1, 0,
              NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
     CHECK(DENIED(d), "browser: a Chrome lookalike with another team is not Chrome");
-    /* Keychain files */
+    /* Keychain files: no file rule (Keychain items have their own ACLs; any
+     * Security-framework client opens these files itself). */
+    CHECK(CAT(SWHOME "/Library/Keychains/login.keychain-db", 0) == 0, "keychain: files not a protected category");
     d = RAWR(AG, SWHOME "/Library/Keychains/login.keychain-db", RD);
-    CHECK(DENIED(d) && d.category == KAI_SW_KEYCHAIN, "keychain: raw reader denied");
-    d = SUBJ(IND, "/usr/libexec/securityd", "com.apple.securityd", "", 1, 1, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(ALLOWED(d), "keychain: securityd");
-    d = SUBJ(IND, "/usr/libexec/securityd", "com.apple.securityd", "", 0, 0, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(DENIED(d), "keychain: unsigned securityd lookalike denied");
-    d = SUBJ(AG, "/usr/bin/security", "com.apple.security", "", 1, 1, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(ALLOWED(d), "keychain: /usr/bin/security under an agent (its calls are decided at exec)");
-    d = SUBJ(AG, "/tmp/security", "com.apple.security", "", 1, 0, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(DENIED(d), "keychain: a security copy outside /usr/bin denied");
-    d = SUBJ(AG, "/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git-credential-osxkeychain",
-             "com.apple.git-credential-osxkeychain", "59GAB85EFG", 1, 0, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(ALLOWED(d), "keychain: Apple's git credential helper");
-    d = SUBJ(AG, "/Users/x/bin/git-credential-osxkeychain", "com.apple.git-credential-osxkeychain", "59GAB85EFG", 1, 0, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(DENIED(d), "keychain: the git helper outside Xcode/CLT denied");
-    d = SUBJ(AG, "/usr/bin/codesign", "com.apple.security.codesign", "", 1, 1, NULL,
-             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(ALLOWED(d), "keychain: codesign signs with your identity (uses, doesn't print)");
-    d = SUBJ(AG, "/Applications/Xcode.app/Contents/Developer/usr/bin/notarytool", "com.apple.gke.notary.tool",
-             "59GAB85EFG", 1, 0, NULL, SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(ALLOWED(d), "keychain: notarytool");
-    d = SUBJ(AG, "/bin/cat", "com.apple.cat", "", 1, 1, NULL, SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
-    CHECK(DENIED(d), "keychain: cat (platform) still denied");
+    CHECK(ALLOWED(d), "keychain: agent's Security-framework open allowed (python keyring, docker helper...)");
     CHECK(CAT(SWHOME "/Library/KeychainsX/a", 0) == 0, "keychain: only ~/Library/Keychains");
     /* Shell history */
     d = RAWR(AG, SWHOME "/.zsh_history", RD);
@@ -1100,7 +1075,7 @@ static void test_sw_groups_3b(void) {
     CHECK(ALLOWED(d), "git hook: person's write allowed");
     CHECK(CAT("/work/app/.git/config", 1) == 0, "git: .git/config not protected");
     /* case-insensitivity (G4) */
-    CHECK(CAT(SWHOME "/.AWS/Credentials", 0) == KAI_SW_CLOUD && CAT(SWHOME "/LIBRARY/Keychains/X.db", 0) == KAI_SW_KEYCHAIN &&
+    CHECK(CAT(SWHOME "/.AWS/Credentials", 0) == KAI_SW_CLOUD && CAT(SWHOME "/LIBRARY/Keychains/X.db", 0) == 0 &&
           CAT(SWHOME "/.Claude/Settings.JSON", 1) == KAI_SW_AGENT_SETTINGS && CAT("/w/.GIT/HOOKS/x", 1) == KAI_SW_GIT_HOOK &&
           CAT(SWHOME "/.Config/GH/Hosts.YML", 0) == KAI_SW_GIT_HOST && CAT("/w/Release.P12", 0) == KAI_SW_KEYSTORE &&
           CAT("/w/.MCP.json", 1) == KAI_SW_MCP, "G4: letter case variants");
@@ -1115,7 +1090,7 @@ static void test_sw_groups_3b(void) {
     CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.vscode/extensions", 0, &c), "rename ~/.vscode/extensions");
     CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.CARGO", 0, &c), "rename ~/.CARGO");
     CHECK(kai_sw_rename_source_protected(SWHOME, "/private/var/at", 0, &c), "rename /private/var/at");
-    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/Library/Keychains", 0, &c), "rename ~/Library/Keychains");
+    CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/Library/Keychains", 0, &c), "rename ~/Library/Keychains: not protected (no keychain file rule)");
     CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/projects", 0, &c), "rename ~/projects");
     CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/.configx", 0, &c), "rename ~/.configx");
     d = RAWR(AG, SWHOME "/.config", KAI_SW_OP_RENAME);
@@ -1128,7 +1103,7 @@ static void test_sw_groups_3b(void) {
 static void test_sw_groups_off(void) {
     printf("storage wall 2.0: groups (switch off, locked)\n");
     for (int g = 0; g < KAI_SWG_COUNT; g++) {
-        CHECK(kai_sw_group_key(g)[0] && kai_sw_group_label(g)[0], "every group has a key and a label");
+        CHECK(g == KAI_SWG_KEYCHAIN ? !kai_sw_group_key(g)[0] : (kai_sw_group_key(g)[0] && kai_sw_group_label(g)[0]), "every group has a key and a label (keychain retired)");
         CHECK(kai_sw_group_from_key(kai_sw_group_key(g)) == g, "key round-trips");
     }
     CHECK(kai_sw_group_locked(KAI_SWG_AI_LOGIN) && kai_sw_group_locked(KAI_SWG_SSH) && kai_sw_group_locked(KAI_SWG_GPG) &&
@@ -1350,6 +1325,20 @@ static void test_sw_token_print(void) {
     CHECK(tp_, "gh auth status -t");
     TPV("/opt/homebrew/bin/gh", "gh", "auth", "status");
     CHECK(!tp_, "gh auth status");
+    {
+        const char *av[] = {"gh", "auth", "token"};
+        char cmd[96], why[96];
+        CHECK(kai_sw_token_print_words("/opt/homebrew/bin/gh", av, 3, cmd, sizeof cmd, why, sizeof why) == 1 &&
+              !strcmp(cmd, "gh auth token") && !strcmp(why, "it prints your login token"),
+              "stop words: Kai stopped gh auth token: it prints your login token");
+        const char *av2[] = {"security", "find-generic-password", "-s", "x", "-w"};
+        CHECK(kai_sw_token_print_words("/usr/bin/security", av2, 5, cmd, sizeof cmd, why, sizeof why) == 1 &&
+              !strcmp(cmd, "security find-generic-password") && !strcmp(why, "it prints a Keychain password") &&
+              !strstr(cmd, "x"), "stop words: security, no arguments");
+        const char *av3[] = {"aws", "configure", "get", "aws_secret_access_key"};
+        CHECK(kai_sw_token_print_words("/usr/local/bin/aws", av3, 4, cmd, sizeof cmd, why, sizeof why) == 1 &&
+              !strcmp(cmd, "aws configure get"), "stop words: glob words dropped");
+    }
     TPV("/usr/local/bin/op", "op", "read", "op://vault/item/field");
     CHECK(tp_ && !strcmp(l, "1Password secret"), "op read");
     TPV("/usr/local/bin/op", "op", "item", "get", "x", "--reveal");
