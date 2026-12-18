@@ -1242,7 +1242,9 @@ final class StorageClient {
             let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
                 var subj = kai_sw_subject(attribution: subjAttr, process: pn, agent: an, owner_agent: subjOwner,
                                           platform_ssh: pssh, identity_allowed: allowed,
-                                          system_service: subjSystem ? 1 : 0)
+                                          system_service: subjSystem ? 1 : 0,
+                                          exe: nil, signing_id: nil, team: nil, script: nil,
+                                          cs_valid: csValid, platform: platform, groups_off: 0)
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
