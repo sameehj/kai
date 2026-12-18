@@ -158,6 +158,7 @@ struct kai_policy {
     int negress_block;
     /* storage wall */
     kai_storage_mode storage_mode;
+    unsigned storage_groups_off;   /* 2.0: storage_off <group-key> lines (kai_sw_groups_off_mask) */
     /* agent identities: "exe", "arg" or "team" patterns */
     struct {
         char name[32];

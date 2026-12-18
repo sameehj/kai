@@ -26,6 +26,9 @@ struct AskSubject: Equatable {
     /// "Confirmed", "Reported" or "Incomplete", with its reason.
     var evidence: String = ""
     var ruleID: String = ""
+    /// 2.0: for a storage stop on a credential group, which tools may still
+    /// use it ("`gh` may use your GitHub login; ..."); "" when none.
+    var toolUse: String = ""
 }
 
 enum FirstAnswer {
@@ -45,6 +48,7 @@ enum FirstAnswer {
         var lines = ["What happened: " + happened + "."]
         lines.append("Why: " + (s.why.isEmpty ? whyDefault(s) : s.why))
         lines.append("What Kai did: " + (s.did.isEmpty ? didDefault(s) : s.did))
+        if !s.toolUse.isEmpty { lines.append("Who may use it: " + s.toolUse) }
         lines.append("What you can do: " + todo(s))
         lines.append("Evidence: " + (s.evidence.isEmpty ? "Incomplete (Kai has no record that says more)" : s.evidence))
         return lines.filter { !$0.contains("REDACTED") && !$0.contains("KAI_CANARY") }.joined(separator: "\n")
@@ -110,16 +114,29 @@ extension AskSubject {
         if isStop {
             let w = CardText.why(e.detail)
             let category = reason.map { "it " + ($0 == .blockedSite ? "went to a site on your block list"
+                                                  : $0 == .tokenPrint ? "was " + $0.phrase(content: false)
                                                   : StopReason.isContent(e) ? $0.phrase(content: true) : "touched your " + $0.rawValue) }
             s.why = [category, w.isEmpty ? nil : "Kai's rule: " + w].compactMap { $0 }.joined(separator: ". ") + "."
-            s.did = e.isNetwork ? "refused the connection." : "stopped it before it ran. The agent was told why."
+            if e.isStorage && reason == .tokenPrint, let t = StopWords.tokenPrintSentence(e.detail) {
+                s.why = t
+            }
+            s.did = e.isNetwork ? "refused the connection."
+                : e.isStorage && reason == .tokenPrint
+                    ? "refused to run the command. macOS ends a refused command at once, so the terminal shows \"Killed: 9\" (exit code 137). The command never ran and nothing was printed."
+                : e.isStorage ? "refused it before the file was opened."
+                : "stopped it before it ran. The agent was told why."
         }
         s.privateKey = isStop && reason == .privateKey
         if isStop && !s.privateKey {
             if e.canExemptCommand { s.allow = e.exemptLabel }
             else if e.allowablePath != nil { s.allow = "Allow this file for this agent" }
         }
-        s.evidence = e.isStorage && (e.session ?? "").isEmpty
+        if isStop && e.isStorage, let w = e.storageCategory, let g = StorageGroups.group(forWord: w) {
+            s.toolUse = StorageGroups.toolUseLine(group: g) ?? ""
+        }
+        s.evidence = e.isUnattributed
+            ? "Incomplete (unattributed: Kai couldn't tell which program this was, so it stopped it)"
+            : e.isStorage && (e.session ?? "").isEmpty
             ? "Incomplete (Kai couldn't tie it to an agent session)"
             : e.isNetwork ? "Confirmed (Kai's network extension saw it)" : "Confirmed (Kai's own decision)"
         return s

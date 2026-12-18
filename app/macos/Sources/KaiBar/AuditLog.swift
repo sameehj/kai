@@ -52,12 +52,37 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
     var isNotable: Bool { decision != "allow" }
     var isNetwork: Bool { source == "network" || source == "gateway" }
     var isStorage: Bool { source == "storage" }
+    /// 2.0: a storage record about a process Kai couldn't attribute
+    /// (Indeterminate): never called an agent.
+    var isUnattributed: Bool {
+        isStorage && (event.lowercased().hasPrefix("unattributed") || rule == "unattributed_process")
+    }
+    /// 2.0: a storage record's category word, from its fingerprint
+    /// ("git-host:3f2a…" in match or target) or a bare-word rule. nil when none.
+    var storageCategory: String? {
+        guard isStorage else { return nil }
+        func word(_ s: String?) -> String? {
+            guard let s, let i = s.firstIndex(of: ":"), !s.contains("/") else { return nil }
+            let w = s[..<i].lowercased()
+            return !w.isEmpty && w.count <= 40 && w.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) ? w : nil
+        }
+        if let w = word(match) ?? word(target) { return w }
+        let r = rule.lowercased()
+        let codes: Set<String> = ["protected_resource", "unattributed_process", ""]
+        return !codes.contains(r) && !r.contains("/") && !r.contains(" ") && r.allSatisfy({ $0.isLetter || $0 == "-" }) ? r : nil
+    }
     var isPrompt: Bool { event == "UserPromptSubmit" || event == "beforeSubmitPrompt" }
 
     /// Network, gateway and storage records name the agent in `event`; hook
     /// records put it in `source`.
     var agentName: String {
         let who = (isNetwork || isStorage) ? event : source
+        if isStorage {
+            // 2.0: the extension names the subject: an agent, "<process> (verified
+            // non-agent)" or "unattributed process (<process>)".
+            if isUnattributed { return "An unattributed process" }
+            if who.contains(" ") || who.contains("(") { return who.prefix(1).uppercased() + who.dropFirst() }
+        }
         switch who {
         case "claude": return "Claude Code"
         case "cursor": return "Cursor"
@@ -167,7 +192,8 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             return "\(who) tried to reach \(t). \(outcome)"
         }
         if isStorage {
-            let name = (t as NSString).lastPathComponent
+            // A fingerprint ("ssh-key:3f2a…") is never shown as a file name.
+            let name = storageCategory != nil ? "" : (t as NSString).lastPathComponent
             return "\(who) tried to open \(name.isEmpty ? "a protected file" : name). \(outcome)"
         }
         if decision == "redact" || decision == "replace" {

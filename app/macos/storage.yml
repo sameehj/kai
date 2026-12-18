@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
 # xcodegen overlay that adds the Endpoint Security storage extension on top of
-# the base project. Kept separate so the normal project (project.yml) — and
-# therefore CI and the distribution build — never include it, and never need
-# the ES entitlement, until Apple approves distribution.
+# the base project. 2.0: the release build uses this overlay (the storage
+# extension has a Developer ID profile with the ES entitlement). CI builds the
+# base project (project.yml), which needs no ES entitlement.
 #
 #   make app-storage KAI_TEAM=<team>      build the app WITH the storage ext
 #
@@ -39,6 +39,10 @@ targets:
         CFBundleVersion: $(KAI_STORAGE_VERSION)
         NSHumanReadableCopyright: GPL-3.0 · The Kai Authors
         NSSystemExtensionUsageDescription: Kai stops AI agents from opening files your policy protects.
+        # 2.0: hold third-party launches at boot until Kai has subscribed. The
+        # client connects and subscribes before anything else (no slow
+        # frameworks before the first subscription), see StorageClient.start().
+        NSEndpointSecurityEarlyBoot: true
     entitlements:
       path: Storage/Storage.entitlements
       properties:
@@ -51,7 +55,7 @@ targets:
         PRODUCT_MODULE_NAME: KaiStorage
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/KaiCore
         SKIP_INSTALL: YES
-        KAI_STORAGE_VERSION: "44"
+        KAI_STORAGE_VERSION: "47"
         # Compile the blocking (AUTH) path. It still only engages when the
         # policy is `storage block`; `log`/`off` stay notify-only. Distribution
         # is excluded regardless (this target isn't in project.yml), so Apple

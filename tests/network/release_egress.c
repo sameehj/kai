@@ -5,6 +5,7 @@
  * a release build ignores KAI_HOME, so this test never writes rules. */
 #include "kai.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails = 0, checks = 0;
@@ -15,6 +16,10 @@ int main(void) {
     printf("== release build: Internet modes ==\n");
     char err[256], why[256];
     CHECK(kai_internet_protect_available() == 0, "strict Protect is compiled out of release builds");
+    /* 2.0 Storage Wall slice: the test-only login-path override never exists in a release build. */
+    setenv("KAI_SW_TEST_HOME", "/tmp/kai-sw-test", 1);
+    CHECK(kai_sw_test_home() == NULL, "Storage Wall test path override is compiled out of release builds");
+    unsetenv("KAI_SW_TEST_HOME");
     kai_policy *b = kai_policy_from_string("egress block\n", err, sizeof err);
     CHECK(b && kai_policy_egress_requested(b) == KAI_EGRESS_BLOCK, "egress block parses");
     CHECK(b && kai_policy_egress_mode(b) == KAI_EGRESS_LOG, "egress block is clamped to Watch (log)");

@@ -60,6 +60,7 @@ enum StopWords {
     }
 
     static func line(_ e: AuditEvent) -> String {
+        if e.isStorage { return storageLine(e) }
         let k = kind(e)
         let obj: String?
         switch k {
@@ -69,6 +70,36 @@ enum StopWords {
         }
         let base = line(agent: e.agentName, kind: k, object: obj)
         return StopReason.of(e).map { base + " · " + $0.phrase(content: StopReason.isContent(e)) } ?? base
+    }
+
+    /// A storage stop: the file is named by its group ("a Git host login"),
+    /// never by its path or fingerprint; a process Kai couldn't attribute is
+    /// "an unattributed process", never an agent.
+    static func storageLine(_ e: AuditEvent) -> String {
+        let who = e.isUnattributed ? "an unattributed process" : e.agentName
+        let reason = StopReason.of(e)
+        // 2.0 token-print records already read "Kai stopped gh auth token: it prints your login token."
+        if reason == .tokenPrint, let t = tokenPrintSentence(e.detail) { return t }
+        let op = (e.tool ?? "").lowercased()
+        let k: Kind = reason == .tokenPrint || op == "exec" ? .command
+            : ["write", "rename", "unlink", "create", "truncate", "link", "edit"].contains(op) ? .change : .read
+        let obj = reason.flatMap { $0 == .tokenPrint ? nil : article($0.rawValue) }
+        let base = line(agent: who, kind: k, object: obj ?? (k == .command ? nil : "a protected file"))
+        return reason == .tokenPrint ? base + " · printing a login token" : base
+    }
+
+    /// "Kai stopped gh auth token: it prints your login token." from a record's text, else nil.
+    static func tokenPrintSentence(_ detail: String) -> String? {
+        guard let r = detail.range(of: "Kai stopped "), detail[r.upperBound...].contains(": it prints ") else { return nil }
+        var t = String(detail[r.lowerBound...])
+        if let p = t.range(of: " (Kai paused)") { t.removeSubrange(p) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func article(_ s: String) -> String {
+        if s.hasPrefix(".") { return "a " + s }
+        if s.hasSuffix("history") || s.hasSuffix("configuration") || s.hasSuffix("settings") { return "your " + s }
+        return (s.first.map { "aeiouAEIOU".contains($0) } ?? false ? "an " : "a ") + s
     }
 
     static func possessive(_ name: String) -> String { name.hasSuffix("s") ? name + "'" : name + "'s" }
@@ -84,15 +115,31 @@ enum StopReason: String, CaseIterable, Equatable {
     case aiLogin = "AI login"
     case agentSettings = "agent settings"
     case kaiSettings = "Kai settings"
-    case loginItem = "login item"
+    /// Persistence: a login item, launch agent or startup job.
+    case loginItem = "login item or startup job"
     case shellStartup = "shell startup file"
     case blockedSite = "blocked site"
+    // 2.0 Storage Wall groups
+    case browserSession = "browser session"
+    case tokenPrint = "login token"
+    case toolConfig = "tool config that runs code"
+    case shellHistory = "shell history"
+    case gpgKey = "GPG key"
+    case keyStore = "key store"
+    case kubeLogin = "Kubernetes or container login"
+    case gitHostLogin = "Git host login"
+    case packageToken = "package registry token"
+    case deployLogin = "deploy or infrastructure login"
+    case keychain = "Keychain file"
+    case mcpConfig = "MCP configuration"
+    case editorExtension = "editor extension"
 
     /// "looked like a private key" (found in content: a prompt, a command, an
     /// MCP call, a file's text), else what the file is ("your .env file").
     func phrase(content: Bool) -> String {
         switch self {
         case .blockedSite: return "blocked site"
+        case .tokenPrint: return "printing a login token"
         case .privateKey: return content ? "looked like a private key" : "private key"
         case .cloudCredential: return content ? "looked like a cloud credential" : "cloud credential"
         case .envFile: return content ? "looked like a .env file" : ".env file"
@@ -113,8 +160,42 @@ enum StopReason: String, CaseIterable, Equatable {
         return contentRules.contains(e.rule) || contentRules.contains(kind)
     }
 
+    /// A storage record's category word ("ssh-key", "git-host", "token-print",
+    /// ...), as a reason. Tolerant of words added later: nil when unknown.
+    static func of(storageWord w: String) -> StopReason? {
+        if w == "token-print" || w == "token-printing" { return .tokenPrint }
+        switch StorageGroups.group(forWord: w) {
+        case "ssh": return .privateKey
+        case "gpg": return .gpgKey
+        case "cloud": return .cloudCredential
+        case "kube": return .kubeLogin
+        case "git-host": return .gitHostLogin
+        case "pkg-registry": return .packageToken
+        case "deploy": return .deployLogin
+        case "ai-login": return .aiLogin
+        case "dotenv": return .envFile
+        case "keystore": return .keyStore
+        case "browser": return .browserSession
+        case "keychain": return .keychain
+        case "shell-history": return .shellHistory
+        case "agent-control": return .agentSettings
+        case "mcp": return .mcpConfig
+        case "kai": return .kaiSettings
+        case "persistence": return .loginItem
+        case "shell-startup": return .shellStartup
+        case "tool-config": return .toolConfig
+        case "editor-ext": return .editorExtension
+        default: return nil
+        }
+    }
+
     static func of(_ e: AuditEvent) -> StopReason? {
         if e.blockedSite != nil { return .blockedSite }
+        if e.isStorage {
+            if let w = e.storageCategory, let r = of(storageWord: w) { return r }
+            if e.detail.lowercased().contains("printing a login token") || e.detail.contains(": it prints ") { return .tokenPrint }
+            if e.storageCategory != nil { return nil }   // a word this app doesn't know yet: say no more
+        }
         if e.isNetwork { return e.isBlock && e.rule != "not_on_allowlist" && !e.isUnknownHost ? .blockedSite : nil }
         let file = (e.excerpt.map { ($0 as NSString).lastPathComponent } ?? "").lowercased()
         let rule = e.rule.lowercased()

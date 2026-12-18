@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -1286,6 +1287,7 @@ const char *kai_settings_page_for(int argc, char **argv) {
     const char *sub = argc > 0 ? argv[0] : "";
     const char *what = argc > 1 ? argv[1] : "";
     if (!strcmp(sub, "create") || !strcmp(sub, "revoke")) return "agentControl";   /* kai grant */
+    if (!strcmp(sub, "group")) return "files";   /* kai storage group */
     if (!strcmp(sub, "set"))
         return !strcmp(what, "storage") ? "files" : !strcmp(what, "egress") ? "internet" : "advanced";
     if (!strcmp(sub, "add") || !strcmp(sub, "remove"))
@@ -1335,6 +1337,141 @@ static int policy_accept(void) {
     kai_audit("kai", "policy-accept", "note", "policy_accept", kai_policy_file());
     printf("Accepted the current policy (%s). Kai warns again if it changes outside Kai.\n", kai_policy_file());
     return 0;
+}
+
+/* ---------- kai storage group (2.0 protected groups) ---------- */
+
+/* Does line i hold `storage_off` with `key` among its words? With keep != NULL,
+ * also build the line without that key (NULL when nothing would be left). */
+static int storage_off_line_has(const lines_t *L, int i, const char *key, char **keep) {
+    char dir[32];
+    const char *arg;
+    size_t al;
+    if (keep) *keep = NULL;
+    if (!line_parts(L->v[i], dir, sizeof dir, &arg, &al) || strcmp(dir, "storage_off") != 0) return 0;
+    char *copy = strdup(arg);
+    if (!copy) return 0;
+    sb_t b;
+    sb_init(&b);
+    sb_adds(&b, "storage_off");
+    int hit = 0, left = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(copy, " \t\r", &save); t; t = strtok_r(NULL, " \t\r", &save)) {
+        if (t[0] == '#') break;
+        if (!strcasecmp(t, key)) { hit = 1; continue; }
+        sb_adds(&b, " ");
+        sb_adds(&b, t);
+        left++;
+    }
+    free(copy);
+    char *line = sb_take(&b);
+    if (keep && hit && left) *keep = line;
+    else free(line);
+    return hit;
+}
+
+static int storage_group_list(int json) {
+    char err[256];
+    kai_policy *p = kai_policy_load(NULL, err, sizeof err);
+    unsigned off = kai_policy_storage_groups_off(p);
+    kai_policy_free(p);
+    cJSON *arr = json ? cJSON_CreateArray() : NULL;
+    for (int g = 0; g < KAI_SWG_COUNT; g++) {
+        if (!*kai_sw_group_key(g)) continue;   /* retired group */
+        int on = !(off & (1u << g));
+        if (json) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "key", kai_sw_group_key(g));
+            cJSON_AddStringToObject(o, "label", kai_sw_group_label(g));
+            cJSON_AddBoolToObject(o, "on", on);
+            cJSON_AddBoolToObject(o, "locked", kai_sw_group_locked(g));
+            cJSON_AddItemToArray(arr, o);
+        } else {
+            printf("%-14s %-3s %-7s %s\n", kai_sw_group_key(g), on ? "on" : "off",
+                   kai_sw_group_locked(g) ? "locked" : "", kai_sw_group_label(g));
+        }
+    }
+    if (json) print_json(arr);
+    return 0;
+}
+
+static int storage_group_set(const char *key, const char *val) {
+    int g = kai_sw_group_from_key(key);
+    if (g < 0) {
+        fprintf(stderr, "kai storage group: unknown group '%s' (see: kai storage group list)\n", key);
+        return 1;
+    }
+    int off = !strcmp(val, "off");
+    if (!off && strcmp(val, "on") != 0) {
+        fprintf(stderr, "usage: kai storage group <key> on|off\n");
+        return 1;
+    }
+    const char *gk = kai_sw_group_key(g);
+    if (off && kai_sw_group_locked(g)) {
+        fprintf(stderr, "kai storage group: %s can't be switched off (%s are always protected)\n", gk,
+                kai_sw_group_label(g));
+        return 1;
+    }
+    lines_t L;
+    if (lines_load(&L) != 0) { fprintf(stderr, "kai policy: cannot read policy\n"); return 1; }
+    int changed = 0;
+    if (off) {
+        int present = 0;
+        for (int i = 0; i < L.n && !present; i++) present = storage_off_line_has(&L, i, gk, NULL);
+        if (!present) {
+            sb_t b;
+            sb_init(&b);
+            sb_addf(&b, "storage_off %s", gk);
+            add_line(&L, "storage_off", sb_take(&b));
+            changed = 1;
+        }
+    } else {
+        for (int i = 0; i < L.n; i++) {
+            char *keep;
+            if (!storage_off_line_has(&L, i, gk, &keep)) continue;
+            changed = 1;
+            if (keep) { free(L.v[i]); L.v[i] = keep; }
+            else lines_remove(&L, i--);
+        }
+    }
+    if (!changed) {
+        lines_free(&L);
+        printf("storage group %s = %s\n", gk, val);
+        return 0;
+    }
+    char summary[128];
+    snprintf(summary, sizeof summary, "storage group %s %s->%s", gk, off ? "on" : "off", val);
+    int rc = policy_commit_or_queue(&L, off, summary);   /* switching a group off loosens */
+    lines_free(&L);
+    if (rc == 0 && !off) printf("storage group %s = %s\n", gk, val);
+    return rc;
+}
+
+/* Testable core of `kai storage`, like kai_policy_dispatch: the app calls it
+ * in-process; caller_is_agent refuses a change. */
+int kai_storage_dispatch(int argc, char **argv, int caller_is_agent) {
+    if (argc >= 2 && !strcmp(argv[0], "group") && !strcmp(argv[1], "list"))
+        return storage_group_list(argc > 2 && !strcmp(argv[2], "--json"));
+    if (argc == 3 && !strcmp(argv[0], "group")) {
+        if (caller_is_agent) {
+            fprintf(stderr, "kai storage group: refused -- an agent-attributed process cannot "
+                            "change Kai's policy.\n");
+            return 3;
+        }
+        return storage_group_set(argv[1], argv[2]);
+    }
+    fprintf(stderr, "usage: kai storage group list [--json]\n"
+                    "       kai storage group <key> on|off\n");
+    return 1;
+}
+
+int kai_cmd_storage(int argc, char **argv) {
+    int is_write = argc == 3 && !strcmp(argv[0], "group") && strcmp(argv[1], "list") != 0;
+#ifndef KAI_TEST_DIRECT_POLICY
+    if (is_write) return kai_cli_change_in_kai(argc, argv);
+#endif
+    int is_agent = is_write && policy_caller_is_agent();
+    return kai_storage_dispatch(argc, argv, is_agent);
 }
 
 int kai_cmd_policy(int argc, char **argv) {

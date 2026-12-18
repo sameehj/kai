@@ -599,7 +599,11 @@ def _fresh_doctor(no_app):
             subprocess.run([kp, "install", a], capture_output=True, text=True, env=env, timeout=60)
         r = subprocess.run([kp, "doctor"], capture_output=True, text=True, env=env, timeout=120)
         out = r.stdout
-        want = ["No problems found.", "· Files: not included in this release", "· Internet: off (opt-in in Settings)"]
+        want = ["No problems found.", "· Internet: off (opt-in in Settings)"]
+        # 2.0: a Kai.app that carries the storage extension includes Files.
+        if no_app or not os.path.isdir("/Applications/Kai.app/Contents/Library/SystemExtensions/"
+                                       "io.github.sameehj.kai.storage.systemextension"):
+            want.insert(1, "· Files: not included in this release")
         miss = [w for w in want if w not in out]
         extra = [w for w in ("no verified heartbeat", "category switches", "Problems found") if w in out]
         if r.returncode == 0 and not miss and not extra:

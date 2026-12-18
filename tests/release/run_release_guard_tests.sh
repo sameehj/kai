@@ -19,7 +19,7 @@ git -C "$ROOT" check-ignore -q src/kai_commit.h && pass "...and ignored" || fail
 
 git clone -q "$ROOT" "$T/c" 2>/dev/null || { fail "clone"; exit 1; }
 echo "// local edit" >> "$T/c/README.md"
-out=$(cd "$T/c" && KAI_TEAM=X KAI_DEVID_APP=x KAI_DEVID_INSTALLER=x KAI_APP_PROFILE=x KAI_EXT_PROFILE=x \
+out=$(cd "$T/c" && KAI_TEAM=X KAI_DEVID_APP=x KAI_DEVID_INSTALLER=x KAI_APP_PROFILE=x KAI_EXT_PROFILE=x KAI_STORAGE_PROFILE=x \
       KAI_NOTARY_PROFILE=x sh scripts/release/build-preview-pkg.sh 0.0.0 2>&1); rc=$?
 [ $rc -ne 0 ] && echo "$out" | grep -q "clean tree" && pass "a dirty tree is refused before building (exit $rc)" \
     || fail "dirty tree not refused: exit $rc, $out"

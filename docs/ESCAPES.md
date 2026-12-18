@@ -132,3 +132,57 @@ How to read it:
 | Rename a folder that holds a protected one, then read through the new name | not replayed | ✅ stopped | Hooks (Preview 1, G14): moving, copying, archiving or deleting a folder that holds a protected path is stopped |
 | cd home, then rename the key folder by its relative name | not replayed | ✅ stopped | Hooks (Preview 1, G14): paths after a cd are resolved against it |
 | A script the agent runs renames the folder that holds a protected one | not replayed | ❌ gets through | Endpoint Security authorization (Layer 1, configuration D); hooks see only the interpreter command |
+
+## Storage protection (2.0.0-preview.1)
+
+Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.0-preview.1.md` (smoke check `scripts/test/smoke-2.0.sh`). What follows is what remains open.
+
+### G1: shapes that lose lineage
+
+| Shape | Decision |
+|---|---|
+| `launchctl submit`, `nohup` after the parent exits, `setsid`, double fork | Indeterminate, denied |
+| `tmux new -d`, `screen -dm` | Indeterminate, denied (also when **you** start one: the server runs under launchd) |
+| `at`, `cron`, a LaunchAgent | Indeterminate, denied; writing a LaunchAgent or `at` job is itself denied to agents |
+| An unsigned binary started outside a user app | Indeterminate, denied |
+| A signed, notarized app started by macOS (Docker Desktop, an updater) | Verified non-agent, unless an agent ran `open`, `osascript`, `automator`, `shortcuts` or `launchctl` in the 5 seconds before |
+| An agent drives Terminal, iTerm, Finder, Script Editor or VS Code by Apple Events | Agent, **for 5 seconds** after the agent's `osascript`/`open`/`automator`/`shortcuts` (the taint window) |
+
+### The taint window's limits
+
+- It is time-boxed: an Apple Event sent by a process the agent left running, more than 5 seconds after the trigger ran, makes a Terminal child that looks like you.
+- It is keyed on the trigger executables. A program the agent compiles that sends Apple Events itself, without running `osascript`, `open`, `automator`, `shortcuts` or `launchctl`, opens no window.
+- `osascript` reading a script **file** isn't parsed (only `-e` text): its shell commands are still caught by the window, not by the exec check.
+- Anything a person starts in the target apps during the 5 seconds also counts as the agent's (a false stop, recorded).
+
+### Owning tools
+
+- Tools other than Apple's are matched by executable name under a known install folder, or by an interpreter running a script inside the tool's package. A program that can write to Homebrew's or another install folder can pose as `aws` or `gh`.
+- Any tool in a group owns the group's files (`terraform` may read `~/.aws/credentials`).
+- `git` owns `~/.git-credentials`, so `git diff --no-index ~/.git-credentials` reads it.
+- An owning tool may print what it holds: `aws configure list` and the like aren't all in the token-printing table.
+
+### Fail-open windows
+
+| Window | Behaviour |
+|---|---|
+| Boot | Closed for third-party launches: the extension uses early boot (`NSEndpointSecurityEarlyBoot`), so macOS holds them until Kai has subscribed. Apple's own early processes are not held. |
+| Extension starting, before the policy loads | Closed: the built-in set is denied to Agent and Indeterminate; health "Starting". |
+| Before the extension is approved, or without Full Disk Access | **Open**: nothing is enforced; health names the gap, never "protected". |
+| The extension crashed, or ES killed it for a missed deadline | **Open until macOS restarts it**; the restart and missed deadlines are recorded. |
+| ES dropped events (a sequence gap) | Unknown: live sessions are marked Incomplete until acknowledged. |
+| Pause Kai, `storage log` or `storage off`, a group switched off | Open by choice. Locked groups (AI logins, private keys, Kai's files) can't be switched off. |
+
+### Keychain
+
+Endpoint Security sees files and program starts, not Keychain calls. Kai denies running `/usr/bin/security` to read Claude Code's login item for anyone but Claude Code's own process tree, and denies token-printing `security` calls to agents. A program that calls the Keychain API directly (not through `/usr/bin/security`) isn't seen; macOS's own Keychain access prompt is what stands there. The keychain files themselves are open only to macOS's Security services and to Apple's Keychain clients that use an item without printing it: `/usr/bin/security` (its calls are checked when it starts), `codesign`, `productsign`, `productbuild`, `pkgbuild`, `notarytool` and git's credential helper. So an agent can still sign and notarize with your Developer ID identity; it can't copy the keychain files. `gh` may read its own `gh:<host>` login item; `gh auth token` and `gh auth status --show-token` are denied.
+
+### MCP servers you start yourself
+
+An MCP server started by an agent is part of the agent's process tree and is treated as the agent. One you start yourself, from your own Terminal or a launch agent you wrote, is treated as **you** (Verified non-agent): it may read cloud keys and `.env` files (recorded and notified) but not an AI login.
+
+### Not covered
+
+- Other programs reading your cloud keys and `.env` files are recorded, not blocked.
+- Kai doesn't patch vulnerable software.
+- Network Wall behaviour is unchanged by this release.

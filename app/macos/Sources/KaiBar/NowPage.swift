@@ -40,6 +40,7 @@ struct NowPageView: View {
                 }
                 if let note = model.connectedNote { ConnectedNote(text: note).padding(.bottom, 10) }
                 if !model.recordingActivity { recordingOffBar.padding(.bottom, 12) }
+                if StorageWall.included && StorageProtection.isOff(model) == true { StorageTurnOnBar().padding(.bottom, 12) }
                 ForEach(sections) { sec in
                     SectionLine(text: sec.line, agent: sec.agent)
                     ForEach(sec.cards) { c in SessionCardView(card: c, recording: model.recordingActivity, now: tick) }
