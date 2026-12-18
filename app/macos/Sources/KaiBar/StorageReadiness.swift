@@ -28,19 +28,39 @@ enum StorageReadiness {
         }
     }
 
+    /// What a row says: verified by a measurement, measured and not true, or
+    /// not measured. Unknown never reads as verified.
+    enum Check: String, Equatable { case verified, notVerified = "not verified", unknown }
+
     struct Row: Equatable {
         let title: String
-        let ok: Bool
-        let detail: String     // what's missing, plainly; "" when ok
+        let check: Check
+        let detail: String     // what's missing, plainly; "" when verified
+        /// The System Settings page that fixes this row; nil when there's none
+        /// (Repair in Kai, or nothing to open).
+        var link: String? = nil
+        var ok: Bool { check == .verified }
+    }
+
+    /// Deep links into System Settings for the rows.
+    enum Link {
+        static let extensions = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+        static let fullDiskAccess = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        static let networkFilter = "x-apple.systempreferences:com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension"
     }
 
     static let protectedHeader = "Your keys, logins and agent settings are protected"
+    /// Rows 1-4 and 6 gate the header; row 5 (agent integrations) is shown but doesn't.
+    static let requiredRows = [0, 1, 2, 3, 5]
 
-    /// The six rows, in order, and the header. The header claims protection
-    /// only when rows 1-4 and 6 are verified; otherwise it names the first gap.
-    static func evaluate(_ m: Measured) -> (header: String, rows: [Row]) {
-        func row(_ title: String, _ v: Bool?, _ missing: String) -> Row {
-            Row(title: title, ok: v == true, detail: v == true ? "" : (v == nil ? "Not measured yet." : missing))
+    static func check(_ v: Bool?) -> Check { v == true ? .verified : v == false ? .notVerified : .unknown }
+
+    /// The six rows, in order, from measured state only.
+    static func rows(_ m: Measured) -> [Row] {
+        func row(_ title: String, _ v: Bool?, _ missing: String, _ link: String?) -> Row {
+            let c = check(v)
+            return Row(title: title, check: c, detail: c == .verified ? "" : (c == .unknown ? "Not measured yet." : missing),
+                       link: c == .verified ? nil : link)
         }
         let fdaAndFilter: Bool? = {
             if m.fullDiskAccess == false || m.networkFilter == false { return false }
@@ -49,32 +69,79 @@ enum StorageReadiness {
         }()
         let fdaMissing = m.fullDiskAccess == false ? "Grant Kai Full Disk Access in System Settings." : ""
         let netMissing = m.networkFilter == false ? "Turn on Kai's network filter." : ""
-        let rows = [
+        // Full Disk Access first: storage protection can't start without it.
+        let fdaLink = m.fullDiskAccess == true && m.networkFilter != true ? Link.networkFilter : Link.fullDiskAccess
+        return [
             row("System extension approved", m.extensionApproved,
-                "Approve Kai's extension in System Settings → Privacy & Security."),
+                "Approve Kai's extension in System Settings → Login Items & Extensions.", Link.extensions),
             row("Full Disk Access and network filter granted", fdaAndFilter,
-                [fdaMissing, netMissing].filter { !$0.isEmpty }.joined(separator: " ")),
-            row("Protection engine running", m.engineRunning, "Kai's storage extension isn't running."),
-            row("Policy loaded", m.policyLoaded, "The extension is starting and hasn't loaded a policy."),
-            row("Agent integrations checked", m.integrationsChecked, "An agent's hooks didn't answer their test."),
+                [fdaMissing, netMissing].filter { !$0.isEmpty }.joined(separator: " "), fdaLink),
+            row("Protection engine running", m.engineRunning, "Kai's storage extension isn't running.", Link.extensions),
+            row("Policy loaded", m.policyLoaded, "The extension is starting and hasn't loaded a policy.", nil),
+            row("Agent integrations checked", m.integrationsChecked, "An agent's hooks didn't answer their test.", nil),
             row("Storage protection active", m.storageActive,
-                m.health.isEmpty ? "Files protection isn't enforcing." : "Files protection: \(m.health)."),
+                m.health.isEmpty ? "Storage protection isn't enforcing." : "Storage protection: \(m.health).", nil),
         ]
-        let required = [0, 1, 2, 3, 5]
-        if let gap = required.first(where: { !rows[$0].ok }) {
-            return ("Not protected yet: \(gapName(rows[gap].title))", rows)
-        }
-        return (protectedHeader, rows)
     }
 
-    private static func gapName(_ title: String) -> String {
-        switch title {
-        case "System extension approved": return "the system extension isn't approved"
-        case "Full Disk Access and network filter granted": return "Full Disk Access or the network filter isn't granted"
-        case "Protection engine running": return "the protection engine isn't running"
-        case "Policy loaded": return "the policy isn't loaded"
-        default: return "storage protection isn't active"
+    /// The header, a pure function of the rows: the protected sentence only
+    /// when rows 1-4 and 6 are all verified. Otherwise it names the first gap
+    /// ("Storage protection isn't active: Full Disk Access isn't granted"),
+    /// or says the state is unknown when that gap wasn't measured.
+    static func header(_ rows: [Row], _ m: Measured? = nil) -> String {
+        guard rows.count == 6 else { return "Storage protection status is unknown" }
+        guard let gap = requiredRows.first(where: { rows[$0].check != .verified }) else { return protectedHeader }
+        if rows[gap].check == .unknown {
+            return "Storage protection status is unknown: Kai hasn't measured " + unmeasuredName(gap)
         }
+        return "Storage protection isn't active: " + gapName(gap, m)
+    }
+
+    /// The six rows, in order, and the header.
+    static func evaluate(_ m: Measured) -> (header: String, rows: [Row]) {
+        let r = rows(m)
+        return (header(r, m), r)
+    }
+
+    private static func gapName(_ i: Int, _ m: Measured?) -> String {
+        switch i {
+        case 0: return "the system extension isn't approved"
+        case 1:
+            if m?.fullDiskAccess == false && m?.networkFilter == false { return "Full Disk Access and the network filter aren't granted" }
+            if m?.networkFilter == false { return "the network filter isn't on" }
+            if m?.fullDiskAccess == false { return "Full Disk Access isn't granted" }
+            return "Full Disk Access or the network filter isn't granted"
+        case 2: return "the protection engine isn't running"
+        case 3: return "the policy isn't loaded"
+        default: return "the extension doesn't report it as enforcing"
+        }
+    }
+
+    private static func unmeasuredName(_ i: Int) -> String {
+        switch i {
+        case 0: return "whether the system extension is approved"
+        case 1: return "Full Disk Access and the network filter"
+        case 2: return "whether the protection engine is running"
+        case 3: return "whether the policy is loaded"
+        default: return "whether storage protection is enforcing"
+        }
+    }
+
+    /// One line per row, for Repair and copied diagnostics.
+    static func lines(_ r: (header: String, rows: [Row])) -> [String] {
+        [r.header + "."] + r.rows.map { row in
+            let mark = row.check == .verified ? "✓ " : row.check == .unknown ? "? " : "✗ "
+            return mark + row.title + (row.check == .unknown ? " (unknown)" : "") + (row.detail.isEmpty ? "" : ": " + row.detail)
+        }
+    }
+
+    /// Row 5 from the agents' last hook test (kai status): false when an
+    /// installed agent's hook failed, true when at least one answered and
+    /// none failed, nil when nothing was tested.
+    static func hooksOK(_ agents: [(installed: Bool, working: Bool?)]) -> Bool? {
+        let tested = agents.filter { $0.installed && $0.working != nil }
+        if tested.contains(where: { $0.working == false }) { return false }
+        return tested.isEmpty ? nil : true
     }
 
     /// The storage extension's heartbeat (/tmp/kai-storage-health.json) and the
