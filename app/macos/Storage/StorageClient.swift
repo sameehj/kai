@@ -64,6 +64,11 @@ final class StorageClient {
     private var identityAllowList = ""            // ~/.kai/storage-allow, refreshed off the hot path
     private var sliceRecordSeen: [String: Date] = [:]   // dedupe allow+record events
     private static let runMarker = "/var/run/kai-storage.run"   // cleared by a reboot
+    // 2.0 §2 taint window: an agent's osascript/open/automator/shortcuts/launchctl
+    // makes the target app's new children Agent for 5 s (kai_taint_*).
+    private var taint: kai_taint_table = { var t = kai_taint_table(); kai_taint_init(&t); return t }()
+    private var taintedPids: [pid_t: String] = [:]   // pid -> agent, inherited at fork, kept across exec
+    private var pidSid: [pid_t: String] = [:]        // pid -> signing id (parents of new processes)
 
     // Mirror of enum kai_prof_stage (kai.h), as Int32 so we don't depend on how
     // the C enum imports. Stage timings feed the lock-free C aggregator.
@@ -98,6 +103,7 @@ final class StorageClient {
         ES_EVENT_TYPE_AUTH_CLONE, ES_EVENT_TYPE_AUTH_EXCHANGEDATA,
         ES_EVENT_TYPE_AUTH_COPYFILE,   // copying a secret out
         ES_EVENT_TYPE_AUTH_READDIR,    // enumerating a protected directory
+        ES_EVENT_TYPE_AUTH_EXEC,       // 2.0: token-printing commands, taint triggers (authorizeExec)
     ]
     private let lifecycleEvents: [es_event_type_t] = [
         ES_EVENT_TYPE_NOTIFY_EXEC, ES_EVENT_TYPE_NOTIFY_FORK, ES_EVENT_TYPE_NOTIFY_EXIT,
@@ -727,6 +733,7 @@ final class StorageClient {
     private func classify(_ proc: UnsafeMutablePointer<es_process_t>) -> String? {
         let p = pid(proc)
         lock.lock()
+        if let t = taintedPids[p] { lock.unlock(); return t }   // 2.0: taint window
         if let cached = agentCache[p] { lock.unlock(); return cached }
         let pol = policy
         lock.unlock()
@@ -808,6 +815,7 @@ final class StorageClient {
             let target = msg.pointee.event.exec.target
             let p = pid(target)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
+            noteTaintExec(target)
             if !isKaiOwnProcess(target) {
                 let v = classify(target)                      // agent name, "" non-agent, nil unknown
                 // Mute only a VERIFIED non-agent: an Indeterminate process
@@ -831,6 +839,7 @@ final class StorageClient {
         case ES_EVENT_TYPE_NOTIFY_FORK:
             let parent = pid(msg.pointee.process)
             let child = pid(msg.pointee.event.fork.child)
+            noteTaintFork(msg, parent: parent, child: child)
             lock.lock()
             if let v = agentCache[parent] { agentCache[child] = v }
             #if KAI_STORAGE_ENFORCE
@@ -849,10 +858,14 @@ final class StorageClient {
             // Do NOT mute the child here: a fresh pid is unknown until it execs.
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
-            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()
+            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil; lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
             #endif
+        case ES_EVENT_TYPE_AUTH_EXEC:
+            let allow = authorizeExec(msg)
+            if let c = client { es_respond_auth_result(c, msg, allow ? ES_AUTH_RESULT_ALLOW : ES_AUTH_RESULT_DENY, false) }
+            checkDeadline(msg)
         case ES_EVENT_TYPE_NOTIFY_OPEN:
             _ = authorize(msg, paths: [path(msg.pointee.event.open.file)], op: "open", enforce: false, write: false)
         case ES_EVENT_TYPE_AUTH_OPEN:
@@ -1156,6 +1169,20 @@ final class StorageClient {
             setC(&nodes[0].team, esString(proc.pointee.team_id))
             setC(&nodes[0].exe, path(proc.pointee.executable))
         }
+        if n > 0 {
+            // 2.0 §2: the top of the chain (launchd's child) for kai_sw_launch_verified.
+            // Notarized ~ Developer ID (team) + valid signature (+ hardened runtime
+            // when ES gave us the flags): Gatekeeper enforced notarization when the
+            // app was first opened. Checked from facts already in hand; no Security
+            // framework call on the auth path.
+            let top = n - 1
+            var notarized = nodes[top].cs_valid != 0 && cString(nodes[top].team) != ""
+            if top == 0 { notarized = notarized && (proc.pointee.codesigning_flags & 0x10000) != 0 }
+            nodes[top].notarized = notarized ? 1 : 0
+            lock.lock()
+            for i in 0..<n where taintedPids[pid_t(nodes[i].pid)] != nil { nodes[i].tainted = 1 }
+            lock.unlock()
+        }
         var r = kai_attr_result()
         let a = kai_attribute(&nodes, Int32(n), complete, &r)
         let out = (a, r.system_service != 0)
@@ -1165,6 +1192,155 @@ final class StorageClient {
         lock.unlock()
         return out
     }
+
+    // MARK: 2.0 exec checks and the taint window
+
+    private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// Run body with argv as a C string array.
+    private func withCArgs<R>(_ args: [String], _ body: (UnsafeMutablePointer<UnsafePointer<CChar>?>, Int32) -> R) -> R {
+        let dup = args.map { strdup($0) }
+        defer { dup.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = dup.map { UnsafePointer($0) }
+        return ptrs.withUnsafeMutableBufferPointer { body($0.baseAddress!, Int32(args.count)) }
+    }
+
+    /// A new process forked: inherit a taint, or match the window (its parent is
+    /// a target app, or launchd for apps LaunchServices starts).
+    private func noteTaintFork(_ msg: UnsafePointer<es_message_t>, parent: pid_t, child: pid_t) {
+        lock.lock()
+        if let t = taintedPids[parent] { taintedPids[child] = t; lock.unlock(); return }
+        let active = taint.n > 0
+        lock.unlock()
+        guard active else { return }
+        let psid = esString(msg.pointee.process.pointee.signing_id)
+        matchTaint(child: child, parentSid: psid, parentIsLaunchd: parent == 1, sid: "")
+    }
+
+    /// A process exec'd: remember its signing id; a launchd child (or a child of a
+    /// target app whose fork we missed) is matched against the window.
+    private func noteTaintExec(_ target: UnsafeMutablePointer<es_process_t>) {
+        let p = pid(target)
+        let sid = esString(target.pointee.signing_id)
+        let ppid = target.pointee.ppid
+        lock.lock()
+        if pidSid.count > 16384 { pidSid.removeAll() }
+        pidSid[p] = sid
+        let already = taintedPids[p] != nil
+        let active = taint.n > 0
+        let psid = pidSid[ppid] ?? ""
+        lock.unlock()
+        guard active, !already else { return }
+        matchTaint(child: p, parentSid: psid, parentIsLaunchd: ppid == 1, sid: sid)
+    }
+
+    private func matchTaint(child: pid_t, parentSid: String, parentIsLaunchd: Bool, sid: String) {
+        var agent = [CChar](repeating: 0, count: 64), why = [CChar](repeating: 0, count: 160)
+        lock.lock()
+        let hit = kai_taint_match(&taint, parentSid, parentIsLaunchd ? 1 : 0, sid, nowMs(), &agent, agent.count, &why, why.count)
+        let name = String(cString: agent)
+        if hit == 1 { taintedPids[child] = (name.isEmpty ? "agent" : name) + " (taint)"; agentCache[child] = nil; attrCache[child] = nil }
+        lock.unlock()
+        if hit == 1 {
+            _ = kai_audit("storage", "taint", "note", "taint_applied",
+                          "a process started by \(parentIsLaunchd ? "launchd" : (parentSid.isEmpty ? "an app" : parentSid)) is treated as \(name)'s: \(String(cString: why))")
+            giveAuditToUser()
+        }
+    }
+
+    /// AUTH_EXEC: token-printing commands (§3), the Keychain login rule (§3C),
+    /// and opening the taint window (§2). Only a few executables need a look;
+    /// everything else is allowed at once.
+    private static let execOfInterest: Set<String> = ["gh", "aws", "gcloud", "az", "op", "security",
+        "osascript", "open", "automator", "shortcuts", "launchctl"]
+    private func authorizeExec(_ msg: UnsafePointer<es_message_t>) -> Bool {
+        let proc = msg.pointee.process
+        if isKaiOwnProcess(proc) { return true }
+        var exec = msg.pointee.event.exec
+        let exe = path(exec.target.pointee.executable)
+        let base = (exe as NSString).lastPathComponent.lowercased()
+        guard Self.execOfInterest.contains(base) else { return true }
+        lock.lock()
+        let eff = kai_sw_effective_mode(policyLoaded ? 1 : 0, Int32(mode.rawValue))
+        lock.unlock()
+        if eff == Int32(KAI_STORAGE_OFF.rawValue) { return true }
+        let n = Int(es_exec_arg_count(&exec))
+        var argv: [String] = []
+        for i in 0..<min(n, 64) { argv.append(esString(es_exec_arg(&exec, UInt32(i)))) }
+        let agentName = classify(proc)
+        let attr = attribution(proc, agentName: agentName).attr
+        let agent = (agentName ?? "").replacingOccurrences(of: " (delegated)", with: "")
+            .replacingOccurrences(of: " (taint)", with: "")
+        let procName = (path(proc.pointee.executable) as NSString).lastPathComponent
+        let isAgent = attr == Int32(KAI_ATTR_AGENT.rawValue)
+        let verified = attr == Int32(KAI_ATTR_VERIFIED.rawValue)
+        var identity = [CChar](repeating: 0, count: 160)
+        let flags = proc.pointee.codesigning_flags
+        kai_sw_identity_key(esString(proc.pointee.signing_id), esString(proc.pointee.team_id),
+                            ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0, path(proc.pointee.executable),
+                            &identity, identity.count)
+        let who = isAgent ? (agent.isEmpty ? "agent" : agent)
+            : verified ? "\(procName) (verified non-agent)" : "unattributed process (\(procName))"
+        return withCArgs(argv) { cargv, argc -> Bool in
+            if isAgent {
+                lock.lock()
+                let k = kai_taint_on_agent_exec(&taint, exe, cargv, argc, agent, nowMs())
+                lock.unlock()
+                if k > 0 {
+                    _ = kai_audit("storage", "taint", "note", "taint_opened",
+                                  "\(agent) ran \(base): new processes of the apps it can drive count as \(agent)'s for 5 s")
+                }
+                if base == "osascript" && kai_osascript_runs_shell(cargv, argc) == 1 {
+                    _ = kai_audit("storage", "taint", "note", "agent_osascript_shell",
+                                  "\(agent) ran osascript with a shell command (agent work)")
+                }
+                giveAuditToUser()
+            }
+            var label = [CChar](repeating: 0, count: 64)
+            var deny = false, text = ""
+            let service = Self.keychainService(argv)
+            let loginItemOwner = service.map(Self.aiLoginItemOwner) ?? nil   // "claude" for Claude Code's login item
+            let ownerIsCaller = loginItemOwner != nil && agent.lowercased().contains(loginItemOwner!)
+            if base == "security", loginItemOwner != nil, Self.readsSecret(argv) || argv.contains(where: { $0.hasPrefix("find-") }) {
+                // §3C: Claude Code reads its login with /usr/bin/security on this
+                // Mac; only Claude Code's own lineage may ask for that item.
+                if !ownerIsCaller {
+                    deny = true; text = "Kai stopped \(procName) reading your Claude Code login."
+                }
+            } else if kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified {
+                deny = true
+                text = "Kai stopped \(isAgent ? who : "an unattributed process") printing a login token (\(String(cString: label)))."
+            }
+            guard deny else { return true }
+            lock.lock(); let paused = pausedStorage; lock.unlock()
+            // The record holds "token-print:<SHA-256 prefix of the command name and verb>",
+            // never the command line.
+            var fp = [CChar](repeating: 0, count: 64)
+            kai_sw_fingerprint(0, base + " " + (argv.dropFirst().first ?? ""), &fp, fp.count)
+            let fpStr = "token-print:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+            let id = String(cString: identity)
+            if eff != Int32(KAI_STORAGE_BLOCK.rawValue) || paused {
+                sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr,
+                            text: text + (paused ? " (Kai paused)" : ""), notify: false, decision: "would-block")
+                return true
+            }
+            sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr, text: text, notify: true, decision: "block")
+            return false
+        }
+    }
+
+    /// The -s <service> (or -l <label>) of a `security find-*-password` call.
+    private static func keychainService(_ argv: [String]) -> String? {
+        guard argv.contains(where: { $0.hasPrefix("find-") && $0.hasSuffix("-password") }) else { return nil }
+        for (i, a) in argv.enumerated() where (a == "-s" || a == "-l") && i + 1 < argv.count { return argv[i + 1] }
+        return nil
+    }
+    /// An AI agent's own Keychain login item -> the agent ("claude"), else nil.
+    private static func aiLoginItemOwner(_ service: String) -> String? {
+        let s = service.lowercased()
+        return s.contains("claude code") && s.contains("credentials") ? "claude" : nil
+    }
+    private static func readsSecret(_ argv: [String]) -> Bool { argv.contains("-w") || argv.contains("-g") }
 
     /// Copy a Swift string into a fixed C char array (NUL-terminated, truncated).
     private func setC<T>(_ field: inout T, _ s: String) {
