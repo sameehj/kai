@@ -37,6 +37,7 @@ int kai_cmd_policy(int argc, char **argv);
 int kai_cmd_log_show(int argc, char **argv);
 int kai_cmd_report(int argc, char **argv);
 int kai_cmd_storaged(int argc, char **argv);
+int kai_cmd_storage(int argc, char **argv);
 int kai_cmd_grant(int argc, char **argv);
 int kai_cmd_grants(int argc, char **argv);
 int kai_cmd_sessions(int argc, char **argv);
@@ -227,6 +228,7 @@ static void usage(void) {
         "  kai gateway [--port N]            run the local AI gateway\n"
         "  kai agent-of <pid>                is this process an agent, or under one?\n"
         "  kai storaged                      preview storage-wall decisions (sudo eslogger open | kai storaged)\n"
+        "  kai storage group list|<key> on|off  Files protection groups (changes are made in Kai)\n"
         "  kai log [tail|show|verify]        audit log: raw, in words, or check it\n"
         "  kai report <id>                   report a false positive (ids: kai log show)\n"
         "  kai version\n", KAI_VERSION);
@@ -255,6 +257,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "log") == 0) return cmd_log(rest, restv);
     if (strcmp(cmd, "report") == 0) return kai_cmd_report(rest, restv);
     if (strcmp(cmd, "storaged") == 0) return kai_cmd_storaged(rest, restv);
+    if (strcmp(cmd, "storage") == 0) return kai_cmd_storage(rest, restv);
     if (strcmp(cmd, "grant") == 0) return kai_cmd_grant(rest, restv);
     if (strcmp(cmd, "grants") == 0) return kai_cmd_grants(rest, restv);
     if (strcmp(cmd, "sessions") == 0) return kai_cmd_sessions(rest, restv);

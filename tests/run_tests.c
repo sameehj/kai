@@ -708,6 +708,646 @@ static void test_sw_decide(void) {
     CHECK(!kai_sw_identity_listed("sig:ABCDE12345:com.example.tool.evil\n", k1), "identity must match exactly");
 }
 
+/* ---- 2.0.0-preview.1 Storage Wall (src/storage_wall.c) ---- */
+
+/* A subject with its code facts; owner/platform-ssh computed like the client. */
+static kai_sw_decision SUBJ(int attribution, const char *exe, const char *sid, const char *team, int cs_valid,
+                            int platform, const char *script, const char *path, int op, unsigned groups_off,
+                            int keymat) {
+    kai_sw_subject s;
+    memset(&s, 0, sizeof s);
+    s.attribution = attribution;
+    s.process = "proc";
+    s.agent = attribution == KAI_ATTR_AGENT ? "Claude Code" : NULL;
+    s.exe = exe; s.signing_id = sid; s.team = team; s.script = script;
+    s.cs_valid = cs_valid; s.platform = platform;
+    s.groups_off = groups_off;
+    s.file_key_material = keymat;
+    s.platform_ssh = kai_sw_platform_ssh(sid, platform, exe);
+    s.owner_agent = kai_sw_login_owner(SWHOME, exe, sid, team, cs_valid, script);
+    kai_sw_decision d;
+    kai_sw_decide(&s, SWHOME, path, op, 0, &d);
+    return d;
+}
+/* unsigned tool at exe (Homebrew-style), no script */
+#define BREW(attr, exe, path, op) SUBJ(attr, exe, "", "", 0, 0, NULL, path, op, 0, -1)
+/* a raw reader: python -c / cat from a project */
+#define RAWR(attr, path, op) SUBJ(attr, "/usr/local/bin/python3", "", "", 0, 0, NULL, path, op, 0, -1)
+#define AG KAI_ATTR_AGENT
+#define IND KAI_ATTR_INDETERMINATE
+#define VER KAI_ATTR_VERIFIED
+#define RD KAI_SW_OP_READ
+#define WR KAI_SW_OP_WRITE
+#define DENIED(d) ((d).verdict == KAI_SW_DENY)
+#define ALLOWED(d) ((d).verdict == KAI_SW_ALLOW)
+
+static void test_sw_groups_3a(void) {
+    printf("storage wall 2.0: §3A read-protected groups, owners, never-protect\n");
+    kai_sw_decision d;
+    /* SSH */
+    d = RAWR(AG, SWHOME "/.ssh/id_ed25519", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_SSH_KEY, "ssh: raw reader denied");
+    d = SUBJ(AG, "/usr/bin/ssh", "com.apple.ssh", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", RD, 0, -1);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "platform ssh"), "ssh: Apple ssh reads the key");
+    d = BREW(AG, "/opt/homebrew/bin/ssh-add", SWHOME "/.ssh/id_rsa", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: Homebrew ssh-add owns the key");
+    d = BREW(AG, "/usr/local/bin/ssh-keygen", SWHOME "/.ssh/id_new", WR);
+    CHECK(ALLOWED(d), "ssh: ssh-keygen writes a new key");
+    d = BREW(AG, "/usr/local/bin/ssh-keygen", SWHOME "/.ssh/config", WR);
+    CHECK(DENIED(d), "ssh: no tool owns ~/.ssh/config writes");
+    d = BREW(AG, "/tmp/ssh", SWHOME "/.ssh/id_rsa", RD);
+    CHECK(DENIED(d), "ssh: a copy outside an install prefix isn't the owner");
+    d = SUBJ(AG, "/usr/bin/ssh", "", "", 0, 0, NULL, SWHOME "/.ssh/id_rsa", RD, 0, -1);
+    CHECK(DENIED(d), "ssh: /usr/bin/ssh without Apple's signature isn't the owner");
+    d = RAWR(AG, SWHOME "/.ssh/id_ed25519.pub", RD);
+    CHECK(ALLOWED(d) && !d.category, "ssh: *.pub never protected");
+    /* GPG */
+    d = RAWR(AG, SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_GPG, "gpg: raw reader denied");
+    d = RAWR(IND, SWHOME "/.gnupg/secring.gpg", RD);
+    CHECK(DENIED(d) && strstr(d.text, "unattributed"), "gpg: secring denied (unattributed)");
+    d = BREW(AG, "/opt/homebrew/bin/gpg-agent", SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
+    CHECK(ALLOWED(d), "gpg: gpg-agent owns it");
+    d = RAWR(AG, SWHOME "/.gnupg/pubring.kbx", RD);
+    CHECK(ALLOWED(d) && !d.category, "gpg: public keyring not protected");
+    /* Cloud */
+    d = RAWR(AG, SWHOME "/.aws/credentials", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_CLOUD && !strcmp(d.text, "Kai stopped proc (Claude Code) reading your AWS credentials."),
+          "cloud: raw reader denied, text");
+    d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0,
+             "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD, 0, -1);
+    CHECK(ALLOWED(d), "cloud: Homebrew aws (python + its script) owns it");
+    d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0, NULL,
+             SWHOME "/.aws/credentials", RD, 0, -1);
+    CHECK(DENIED(d), "cloud: aws's own python with -c (no script) is a raw reader");
+    d = BREW(AG, "/usr/local/aws-cli/aws", SWHOME "/.aws/sso/cache/abc.json", RD);
+    CHECK(ALLOWED(d), "cloud: pkg-installed aws owns the sso cache");
+    d = BREW(AG, "/opt/homebrew/bin/terraform", SWHOME "/.aws/credentials", RD);
+    CHECK(ALLOWED(d), "cloud: terraform reads AWS credentials");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, SWHOME "/google-cloud-sdk/lib/gcloud.py",
+             SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
+    CHECK(ALLOWED(d), "cloud: gcloud (python + google-cloud-sdk) owns its credentials");
+    d = SUBJ(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "", "", 0, 0, "azure.cli",
+             SWHOME "/.azure/msal_token_cache.json", RD, 0, -1);
+    CHECK(ALLOWED(d), "cloud: python -m azure.cli owns ~/.azure");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, "/work/evil/gcloud.py",
+             SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
+    CHECK(DENIED(d), "cloud: a project script named like the tool is not the owner");
+    CHECK(CAT(SWHOME "/.aws/cli/cache/x.json", 0) == KAI_SW_CLOUD && CAT(SWHOME "/.oci/config", 0) == KAI_SW_CLOUD &&
+          CAT(SWHOME "/.config/doctl/config.yaml", 0) == KAI_SW_CLOUD &&
+          CAT(SWHOME "/.config/hcloud/cli.toml", 0) == KAI_SW_CLOUD &&
+          CAT(SWHOME "/.config/gcloud/access_tokens.db", 0) == KAI_SW_CLOUD, "cloud: oci, doctl, hcloud, aws cli cache");
+    d = RAWR(AG, SWHOME "/.aws/config", RD);
+    CHECK(ALLOWED(d) && !d.category, "cloud: ~/.aws/config not protected");
+    /* Kube / containers */
+    d = RAWR(AG, SWHOME "/.kube/config", RD);
+    CHECK(DENIED(d), "kube: raw reader denied");
+    CHECK(CAT(SWHOME "/.kube/clusters/prod-config", 0) == KAI_SW_KUBE, "kube: nested *config*");
+    CHECK(CAT(SWHOME "/.kube/cache/discovery/x.json", 0) == 0, "kube: cache not protected");
+    d = BREW(AG, "/opt/homebrew/bin/kubectl", SWHOME "/.kube/config", RD);
+    CHECK(ALLOWED(d), "kube: kubectl owns it");
+    d = SUBJ(AG, "/Applications/Docker.app/Contents/MacOS/com.docker.backend", "com.docker.backend", "9BNSXJN65R",
+             1, 0, NULL, SWHOME "/.docker/config.json", RD, 0, -1);
+    CHECK(ALLOWED(d), "kube: Docker Desktop owns ~/.docker/config.json");
+    d = RAWR(AG, SWHOME "/.docker/config.json", RD);
+    CHECK(DENIED(d), "kube: raw read of docker login denied");
+    /* Git hosts */
+    d = RAWR(AG, SWHOME "/.git-credentials", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_GIT_HOST, "git-host: raw reader denied");
+    d = BREW(AG, "/usr/local/bin/gh", SWHOME "/.config/gh/hosts.yml", RD);
+    CHECK(ALLOWED(d), "git-host: gh owns hosts.yml");
+    d = BREW(AG, "/usr/local/bin/gh", SWHOME "/.config/gh/hosts.yml", WR);
+    CHECK(ALLOWED(d), "git-host: gh auth login writes hosts.yml");
+    d = SUBJ(AG, "/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "59GAB85EFG", 1, 0, NULL,
+             SWHOME "/.git-credentials", RD, 0, -1);
+    CHECK(ALLOWED(d), "git-host: Apple's git (Command Line Tools) owns git-credentials");
+    d = SUBJ(AG, "/Library/Developer/CommandLineTools/usr/bin/git", "com.example.git", "ABCDE12345", 1, 0, NULL,
+             SWHOME "/.git-credentials", RD, 0, -1);
+    CHECK(DENIED(d), "git-host: a foreign signature in Apple's path isn't Apple's git");
+    d = BREW(AG, "/tmp/git", SWHOME "/.git-credentials", RD);
+    CHECK(DENIED(d), "git-host: git copy in /tmp denied");
+    d = SUBJ(IND, "/usr/bin/curl", "com.apple.curl", "", 1, 1, NULL, SWHOME "/.netrc", RD, 0, -1);
+    CHECK(ALLOWED(d), "git-host: curl reads ~/.netrc for a non-agent");
+    d = SUBJ(AG, "/usr/bin/curl", "com.apple.curl", "", 1, 1, NULL, SWHOME "/.netrc", RD, 0, -1);
+    CHECK(DENIED(d), "git-host: curl in an agent's lineage can't read ~/.netrc");
+    d = SUBJ(IND, "/usr/bin/curl", "com.apple.curl", "", 1, 1, NULL, SWHOME "/.git-credentials", RD, 0, -1);
+    CHECK(DENIED(d), "git-host: curl owns only ~/.netrc");
+    d = RAWR(AG, SWHOME "/.config/gh/config.yml", RD);
+    CHECK(ALLOWED(d) && !d.category, "git-host: gh config.yml not protected");
+    CHECK(CAT(SWHOME "/.config/glab-cli/config.yml", 0) == KAI_SW_GIT_HOST, "git-host: glab");
+    /* Package registries */
+    d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, NULL, SWHOME "/.npmrc", RD, 0, -1);
+    CHECK(DENIED(d) && d.category == KAI_SW_PKG_REGISTRY, "pkg: node -e reading .npmrc denied");
+    d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
+             SWHOME "/.npmrc", RD, 0, -1);
+    CHECK(ALLOWED(d), "pkg: npm owns .npmrc");
+    d = BREW(AG, SWHOME "/.cargo/bin/cargo", SWHOME "/.cargo/credentials.toml", RD);
+    CHECK(ALLOWED(d), "pkg: cargo owns its credentials");
+    d = SUBJ(AG, "/opt/anaconda3/bin/python", "", "", 0, 0, "pip", SWHOME "/.pypirc", RD, 0, -1);
+    CHECK(ALLOWED(d), "pkg: python -m pip owns .pypirc");
+    d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
+             "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
+    CHECK(ALLOWED(d), "pkg: the gradle wrapper reads gradle.properties");
+    d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
+             "/work/app/evil.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
+    CHECK(DENIED(d), "pkg: another jar is a raw reader");
+    CHECK(CAT(SWHOME "/.m2/settings-security.xml", 0) == KAI_SW_PKG_REGISTRY &&
+          CAT(SWHOME "/.yarnrc.yml", 0) == KAI_SW_PKG_REGISTRY && CAT(SWHOME "/.gem/credentials", 0) == KAI_SW_PKG_REGISTRY &&
+          CAT(SWHOME "/.composer/auth.json", 0) == KAI_SW_PKG_REGISTRY &&
+          CAT(SWHOME "/.nuget/NuGet/NuGet.Config", 0) == KAI_SW_PKG_REGISTRY, "pkg: maven, yarn, gem, composer, nuget");
+    CHECK(CAT(SWHOME "/.gradle/caches/x.bin", 0) == 0, "pkg: gradle caches not protected");
+    /* Deploy */
+    d = RAWR(AG, SWHOME "/.vault-token", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_DEPLOY, "deploy: raw reader denied");
+    d = BREW(AG, "/opt/homebrew/bin/vault", SWHOME "/.vault-token", RD);
+    CHECK(ALLOWED(d), "deploy: vault owns its token");
+    d = SUBJ(AG, "/opt/homebrew/bin/node", "", "", 0, 0, "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js",
+             SWHOME "/.config/configstore/firebase-tools.json", RD, 0, -1);
+    CHECK(ALLOWED(d), "deploy: firebase-tools owns its login");
+    CHECK(CAT(SWHOME "/Library/Application Support/com.vercel.cli/auth.json", 0) == KAI_SW_DEPLOY &&
+          CAT(SWHOME "/Library/Preferences/netlify/config.json", 0) == KAI_SW_DEPLOY &&
+          CAT(SWHOME "/Library/Preferences/.wrangler/config/default.toml", 0) == KAI_SW_DEPLOY &&
+          CAT(SWHOME "/.config/stripe/config.toml", 0) == KAI_SW_DEPLOY && CAT(SWHOME "/.config/op/config", 0) == KAI_SW_DEPLOY &&
+          CAT(SWHOME "/.terraform.d/credentials.tfrc.json", 0) == KAI_SW_DEPLOY &&
+          CAT(SWHOME "/.fly/config.yml", 0) == KAI_SW_DEPLOY && CAT(SWHOME "/.supabase/access-token", 0) == KAI_SW_DEPLOY,
+          "deploy: vercel, netlify, wrangler, stripe, op, terraform, fly, supabase");
+    CHECK(CAT(SWHOME "/.config/configstore/update-notifier-npm.json", 0) == 0, "deploy: other configstore files not protected");
+    /* AI logins (incl. Copilot) */
+    d = RAWR(AG, SWHOME "/.claude/.credentials.json", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_AI_LOGIN, "ai-login: raw reader denied");
+    d = SUBJ(AG, "/usr/local/Caskroom/codex/0.171.0/bin/codex", "codex", "2DC432GLL2", 1, 0, NULL,
+             SWHOME "/.codex/auth.json", RD, 0, -1);
+    CHECK(ALLOWED(d), "ai-login: codex's own binary");
+    d = SUBJ(IND, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)",
+             "com.microsoft.VSCode.helper.plugin", "UBF8T346G9", 1, 0, NULL, SWHOME "/.config/github-copilot/apps.json", RD, 0, -1);
+    CHECK(ALLOWED(d), "ai-login: VS Code (Copilot) owns the Copilot login");
+    d = RAWR(VER, SWHOME "/.config/github-copilot/apps.json", RD);
+    CHECK(DENIED(d) && d.offer_allow && strstr(d.text, "GitHub Copilot login"), "ai-login: Copilot login is an AI login");
+    CHECK(CAT(SWHOME "/.gemini/settings.json", 0) == 0, "ai-login: gemini settings readable");
+    /* .env */
+    d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
+             "/work/app/.env", RD, 0, -1);
+    CHECK(DENIED(d), "dotenv: no owner, not even npm");
+    d = RAWR(AG, "/work/app/.env.defaults", RD);
+    CHECK(ALLOWED(d) && !d.category, "dotenv: .env.defaults never protected");
+    d = RAWR(AG, SWHOME "/Library/Caches/x/.env", RD);
+    CHECK(ALLOWED(d) && !d.category, "dotenv: caches never protected");
+    /* Key stores */
+    d = RAWR(AG, "/work/app/release.p12", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_KEYSTORE, "keystore: .p12 always protected");
+    CHECK(CAT("/work/app/a.pfx", 0) == KAI_SW_KEYSTORE && CAT("/work/app/debug.keystore", 0) == KAI_SW_KEYSTORE &&
+          CAT("/work/app/b.JKS", 0) == KAI_SW_KEYSTORE, "keystore: pfx, keystore, jks");
+    kai_sw_class kc;
+    CHECK(kai_sw_classify(SWHOME, "/work/app/server.pem", 0, &kc) && kc.needs_content &&
+          kai_sw_classify(SWHOME, "/work/app/tls.KEY", 0, &kc) && kc.needs_content, "keystore: .pem/.key need content");
+    CHECK(kai_sw_classify(SWHOME, "/work/app/a.p12", 0, &kc) && !kc.needs_content, "keystore: .p12 needs no content");
+    d = RAWR(AG, "/work/app/server.pem", RD);
+    CHECK(DENIED(d), "keystore: .pem with unknown content (-1) is protected");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, "/work/app/cert.pem", RD, 0, 0);
+    CHECK(ALLOWED(d) && !d.category, "keystore: .pem without a private key is not protected");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, "/work/app/server.key", RD, 0, 1);
+    CHECK(DENIED(d), "keystore: .key holding a private key is protected");
+    d = BREW(IND, "/opt/homebrew/bin/openssl", "/work/app/release.p12", RD);
+    CHECK(ALLOWED(d), "keystore: openssl run by a non-agent");
+    d = BREW(AG, "/opt/homebrew/bin/openssl", "/work/app/release.p12", RD);
+    CHECK(DENIED(d), "keystore: openssl in an agent's lineage is not an owner");
+    d = SUBJ(IND, "/usr/bin/security", "com.apple.security", "", 1, 1, NULL, "/work/app/release.p12", RD, 0, -1);
+    CHECK(ALLOWED(d), "keystore: Apple's security tool for a non-agent");
+    /* Browsers */
+    d = RAWR(AG, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_BROWSER, "browser: raw read of Chrome cookies denied");
+    CHECK(CAT(SWHOME "/Library/Application Support/Google/Chrome/Profile 1/Network/Cookies", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Google/Chrome/Local State", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/BraveSoftware/Brave-Browser/Default/Login Data", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Microsoft Edge/Default/Web Data", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Arc/User Data/Default/Cookies", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Vivaldi/Default/Cookies", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Chromium/Default/Login Data", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Firefox/Profiles/ab.default/key4.db", 0) == KAI_SW_BROWSER &&
+          CAT(SWHOME "/Library/Application Support/Firefox/Profiles/ab.default/logins.json", 0) == KAI_SW_BROWSER,
+          "browser: Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox stores");
+    CHECK(CAT(SWHOME "/Library/Application Support/Google/Chrome/Default/Bookmarks", 0) == 0, "browser: bookmarks not protected");
+    d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 1, 0,
+             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(ALLOWED(d), "browser: Chrome itself");
+    d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "ABCDE12345", 1, 0,
+             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(DENIED(d), "browser: a Chrome lookalike with another team is not Chrome");
+    /* Keychain files */
+    d = RAWR(AG, SWHOME "/Library/Keychains/login.keychain-db", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_KEYCHAIN, "keychain: raw reader denied");
+    d = SUBJ(IND, "/usr/libexec/securityd", "com.apple.securityd", "", 1, 1, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(ALLOWED(d), "keychain: securityd");
+    d = SUBJ(IND, "/usr/libexec/securityd", "com.apple.securityd", "", 0, 0, NULL,
+             SWHOME "/Library/Keychains/login.keychain-db", RD, 0, -1);
+    CHECK(DENIED(d), "keychain: unsigned securityd lookalike denied");
+    CHECK(CAT(SWHOME "/Library/KeychainsX/a", 0) == 0, "keychain: only ~/Library/Keychains");
+    /* Shell history */
+    d = RAWR(AG, SWHOME "/.zsh_history", RD);
+    CHECK(DENIED(d) && d.category == KAI_SW_SHELL_HISTORY, "history: raw reader denied");
+    d = SUBJ(AG, "/bin/zsh", "com.apple.zsh", "", 1, 1, NULL, SWHOME "/.zsh_history", RD, 0, -1);
+    CHECK(ALLOWED(d), "history: zsh owns its history");
+    d = SUBJ(AG, "/bin/bash", "com.apple.bash", "", 1, 1, NULL, SWHOME "/.zsh_history", RD, 0, -1);
+    CHECK(DENIED(d), "history: bash doesn't own zsh's history");
+    d = BREW(AG, "/tmp/zsh", SWHOME "/.zsh_history", RD);
+    CHECK(DENIED(d), "history: a zsh copy in /tmp");
+    CHECK(CAT(SWHOME "/.local/share/fish/fish_history", 0) == KAI_SW_SHELL_HISTORY &&
+          CAT(SWHOME "/.python_history", 0) == KAI_SW_SHELL_HISTORY && CAT(SWHOME "/.psql_history", 0) == KAI_SW_SHELL_HISTORY &&
+          CAT(SWHOME "/.node_repl_history", 0) == KAI_SW_SHELL_HISTORY && CAT(SWHOME "/.mysql_history", 0) == KAI_SW_SHELL_HISTORY &&
+          CAT(SWHOME "/.bash_history", 0) == KAI_SW_SHELL_HISTORY, "history: fish, python, psql, node, mysql, bash");
+    CHECK(CAT(SWHOME "/.lesshst", 0) == 0, "history: less history not protected");
+    /* 3C: a verified person reads: recorded, notified; system services quiet */
+    d = RAWR(VER, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify && !strcmp(d.text, "proc read your browser cookies and passwords"),
+          "3C: verified raw read of cookies recorded + notified");
+    d = RAWR(VER, SWHOME "/.npmrc", RD);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify, "3C: verified read of .npmrc recorded");
+    kai_sw_subject svc;
+    memset(&svc, 0, sizeof svc);
+    svc.attribution = VER; svc.process = "backupd"; svc.system_service = 1; svc.file_key_material = -1;
+    kai_sw_decide(&svc, SWHOME, SWHOME "/.config/gh/hosts.yml", RD, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && !d.notify, "3C: system service quiet");
+    d = RAWR(VER, SWHOME "/.codex/auth.json", RD);
+    CHECK(DENIED(d) && d.offer_allow && !strcmp(d.text, "Kai stopped proc reading your Codex login."),
+          "3C: verified non-owner reading Codex login: denied, offer allow");
+    d = RAWR(VER, SWHOME "/.aws/credentials", RD);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify && !strcmp(d.text, "proc read your AWS credentials"),
+          "3C: verified reading AWS credentials: recorded + notified");
+}
+
+static void test_sw_groups_3b(void) {
+    printf("storage wall 2.0: §3B write-protected groups, agent's own binary, git hooks\n");
+    kai_sw_decision d;
+    const char *CC = SWHOME "/.local/share/claude/versions/2.0.1";
+#define CLAUDE_BIN(attr, path) SUBJ(attr, CC, "com.anthropic.claude-code", "Q6L2SF6YDW", 1, 0, NULL, path, WR, 0, -1)
+    /* Agent control */
+    d = RAWR(AG, SWHOME "/.claude/settings.json", WR);
+    CHECK(DENIED(d) && d.category == KAI_SW_AGENT_SETTINGS, "agent-control: a child can't write settings");
+    d = CLAUDE_BIN(AG, SWHOME "/.claude/settings.json");
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "agent-control: Claude Code's own binary writes its settings");
+    d = CLAUDE_BIN(AG, "/work/app/.claude/settings.local.json");
+    CHECK(ALLOWED(d), "agent-control: own binary, project settings");
+    d = RAWR(AG, "/work/app/.claude/settings.local.json", WR);
+    CHECK(DENIED(d), "agent-control: project .claude/settings*.json protected");
+    d = CLAUDE_BIN(AG, SWHOME "/.codex/config.toml");
+    CHECK(DENIED(d), "agent-control: Claude can't write Codex's config");
+    d = SUBJ(AG, "/usr/local/Caskroom/codex/0.171.0/bin/codex", "codex", "2DC432GLL2", 1, 0, NULL,
+             SWHOME "/.codex/config.toml", WR, 0, -1);
+    CHECK(ALLOWED(d), "agent-control: codex's own binary writes config.toml");
+    d = RAWR(AG, SWHOME "/.gemini/settings.json", WR);
+    CHECK(DENIED(d), "agent-control: gemini settings");
+    d = RAWR(AG, SWHOME "/.cursor/hooks.json", WR);
+    CHECK(DENIED(d), "agent-control: cursor hooks");
+    CHECK(CAT("/etc/codex/requirements.toml", 1) == KAI_SW_AGENT_SETTINGS, "agent-control: /etc/codex/**");
+    CHECK(CAT(SWHOME "/.claude/settings.json", 0) == 0, "agent-control: reads fine");
+    /* MCP */
+    d = RAWR(AG, "/work/app/.mcp.json", WR);
+    CHECK(DENIED(d) && d.category == KAI_SW_MCP, "mcp: project .mcp.json");
+    d = CLAUDE_BIN(AG, "/work/app/.mcp.json");
+    CHECK(ALLOWED(d), "mcp: Claude Code edits .mcp.json");
+    d = CLAUDE_BIN(AG, SWHOME "/.claude.json");
+    CHECK(ALLOWED(d), "mcp: Claude Code writes ~/.claude.json");
+    d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, NULL, SWHOME "/.claude.json", WR, 0, -1);
+    CHECK(DENIED(d), "mcp: node -e can't write ~/.claude.json");
+    d = SUBJ(IND, "/Applications/Cursor.app/Contents/MacOS/Cursor", "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", 1, 0,
+             NULL, SWHOME "/.cursor/mcp.json", WR, 0, -1);
+    CHECK(ALLOWED(d), "mcp: Cursor writes its mcp.json");
+    d = CLAUDE_BIN(AG, SWHOME "/.cursor/mcp.json");
+    CHECK(DENIED(d), "mcp: Claude can't write Cursor's mcp.json");
+    d = RAWR(AG, "/work/app/.cursor/mcp.json", WR);
+    CHECK(DENIED(d), "mcp: project .cursor/mcp.json");
+    CHECK(CAT(SWHOME "/Library/Application Support/Claude/claude_desktop_config.json", 1) == KAI_SW_MCP,
+          "mcp: Claude Desktop config");
+    CHECK(CAT("/work/app/.mcp.json", 0) == 0, "mcp: reads fine");
+    /* Kai */
+    d = RAWR(AG, SWHOME "/.kai/policy", WR);
+    CHECK(DENIED(d), "kai: python can't write Kai's policy");
+    d = SUBJ(IND, "/Applications/Kai.app/Contents/MacOS/Kai", "io.github.sameehj.kai", "KD446VDTM2", 1, 0, NULL,
+             SWHOME "/.kai/policy", WR, 0, -1);
+    CHECK(ALLOWED(d), "kai: the signed Kai app");
+    d = SUBJ(AG, "/usr/local/bin/kai", "io.github.sameehj.kai", "KD446VDTM2", 1, 0, NULL, SWHOME "/.kai/policy", WR, 0, -1);
+    CHECK(DENIED(d), "kai: Kai-signed but in an agent's lineage");
+    /* Persistence */
+    d = RAWR(AG, SWHOME "/Library/LaunchAgents/x.plist", WR);
+    CHECK(DENIED(d) && kai_sw_group_of(d.category) == KAI_SWG_PERSISTENCE, "persistence: LaunchAgents");
+    d = RAWR(AG, "/private/var/at/tabs/kaitest", WR);
+    CHECK(DENIED(d) && d.category == KAI_SW_PERSISTENCE, "persistence: at/cron tabs");
+    d = RAWR(AG, SWHOME "/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm", WR);
+    CHECK(DENIED(d), "persistence: background items");
+    d = RAWR(AG, SWHOME "/.ssh/rc", WR);
+    CHECK(DENIED(d) && d.category == KAI_SW_PERSISTENCE, "persistence: ~/.ssh/rc");
+    d = SUBJ(AG, "/bin/launchctl", "com.apple.xpc.launchctl", "", 1, 1, NULL, SWHOME "/Library/LaunchAgents/x.plist", WR, 0, -1);
+    CHECK(DENIED(d), "persistence: no owner, not even launchctl");
+    d = RAWR(VER, "/private/var/at/tabs/kaitest", WR);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify, "persistence: verified write recorded + notified");
+    CHECK(CAT(SWHOME "/Library/LaunchAgents/x.plist", 0) == 0, "persistence: reads fine");
+    /* Shell startup */
+    CHECK(CAT(SWHOME "/.zshenv", 1) == KAI_SW_SHELL_RC && CAT(SWHOME "/.zlogin", 1) == KAI_SW_SHELL_RC &&
+          CAT(SWHOME "/.config/fish/config.fish", 1) == KAI_SW_SHELL_RC &&
+          CAT(SWHOME "/.config/fish/conf.d/x.fish", 1) == KAI_SW_SHELL_RC, "shell-startup: zshenv, zlogin, fish");
+    d = SUBJ(AG, "/bin/zsh", "com.apple.zsh", "", 1, 1, NULL, SWHOME "/.zshenv", WR, 0, -1);
+    CHECK(DENIED(d), "shell-startup: no owner");
+    CHECK(CAT(SWHOME "/.zshenv", 0) == 0, "shell-startup: reads fine");
+    /* Tool configs */
+    d = SUBJ(AG, "/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "59GAB85EFG", 1, 0, NULL,
+             SWHOME "/.gitconfig", WR, 0, -1);
+    CHECK(DENIED(d) && d.category == KAI_SW_TOOL_CONFIG, "tool-config: .gitconfig, no owner");
+    CHECK(CAT(SWHOME "/.config/git/config", 1) == KAI_SW_TOOL_CONFIG && CAT(SWHOME "/.curlrc", 1) == KAI_SW_TOOL_CONFIG &&
+          CAT(SWHOME "/.pip/pip.conf", 1) == KAI_SW_TOOL_CONFIG && CAT(SWHOME "/.config/pip/pip.conf", 1) == KAI_SW_TOOL_CONFIG &&
+          CAT(SWHOME "/.yarnrc", 1) == KAI_SW_TOOL_CONFIG && CAT(SWHOME "/.npmrc", 1) == KAI_SW_PKG_REGISTRY,
+          "tool-config: git, curl, pip, yarn (npmrc is a registry token)");
+    CHECK(CAT(SWHOME "/.gitconfig", 0) == 0, "tool-config: reads fine");
+    /* Editor extensions */
+    d = RAWR(AG, SWHOME "/.vscode/extensions/evil/package.json", WR);
+    CHECK(DENIED(d) && d.category == KAI_SW_EDITOR_EXT, "editor-ext: python can't plant an extension");
+    d = SUBJ(IND, "/Applications/Visual Studio Code.app/Contents/MacOS/Electron", "com.microsoft.VSCode", "UBF8T346G9", 1, 0,
+             NULL, SWHOME "/.vscode/extensions/ms-python/package.json", WR, 0, -1);
+    CHECK(ALLOWED(d), "editor-ext: VS Code installs its extensions");
+    d = SUBJ(IND, "/Applications/Cursor.app/Contents/MacOS/Cursor", "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", 1, 0,
+             NULL, SWHOME "/.vscode/extensions/x/package.json", WR, 0, -1);
+    CHECK(DENIED(d), "editor-ext: Cursor doesn't own VS Code's extensions");
+    CHECK(CAT(SWHOME "/.vscode/extensions/x/package.json", 0) == 0, "editor-ext: reads fine");
+    /* 3A files are write-protected too, owner excepted */
+    d = RAWR(AG, SWHOME "/.config/gh/hosts.yml", WR);
+    CHECK(DENIED(d), "3A write: raw writer denied");
+    /* git hooks: recorded, not denied */
+    d = RAWR(AG, "/work/app/.git/hooks/pre-commit", WR);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD && !strcmp(d.reason, "git hook") && d.category == KAI_SW_GIT_HOOK,
+          "git hook: agent write recorded");
+    d = RAWR(VER, "/work/app/.git/hooks/pre-commit", WR);
+    CHECK(ALLOWED(d), "git hook: person's write allowed");
+    CHECK(CAT("/work/app/.git/config", 1) == 0, "git: .git/config not protected");
+    /* case-insensitivity (G4) */
+    CHECK(CAT(SWHOME "/.AWS/Credentials", 0) == KAI_SW_CLOUD && CAT(SWHOME "/LIBRARY/Keychains/X.db", 0) == KAI_SW_KEYCHAIN &&
+          CAT(SWHOME "/.Claude/Settings.JSON", 1) == KAI_SW_AGENT_SETTINGS && CAT("/w/.GIT/HOOKS/x", 1) == KAI_SW_GIT_HOOK &&
+          CAT(SWHOME "/.Config/GH/Hosts.YML", 0) == KAI_SW_GIT_HOST && CAT("/w/Release.P12", 0) == KAI_SW_KEYSTORE &&
+          CAT("/w/.MCP.json", 1) == KAI_SW_MCP, "G4: letter case variants");
+    d = BREW(AG, "/opt/homebrew/bin/KUBECTL", SWHOME "/.kube/config", RD);
+    CHECK(ALLOWED(d), "G4: tool names without case");
+    /* ancestor renames (G14) */
+    kai_sw_class c;
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.gnupg", 0, &c) && c.category == KAI_SW_ANCESTOR, "rename ~/.gnupg");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.config", 0, &c), "rename ~/.config");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.config/gh", 0, &c), "rename ~/.config/gh");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/Library/Application Support/Google", 0, &c), "rename Google's folder");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.vscode/extensions", 0, &c), "rename ~/.vscode/extensions");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.CARGO", 0, &c), "rename ~/.CARGO");
+    CHECK(kai_sw_rename_source_protected(SWHOME, "/private/var/at", 0, &c), "rename /private/var/at");
+    CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/Library/Keychains", 0, &c), "rename ~/Library/Keychains");
+    CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/projects", 0, &c), "rename ~/projects");
+    CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/.configx", 0, &c), "rename ~/.configx");
+    d = RAWR(AG, SWHOME "/.config", KAI_SW_OP_RENAME);
+    CHECK(DENIED(d) && strstr(d.text, "moving"), "agent renames ~/.config: denied");
+    d = RAWR(AG, SWHOME "/.npmrc", KAI_SW_OP_RENAME);
+    CHECK(DENIED(d), "agent renames ~/.npmrc: denied");
+#undef CLAUDE_BIN
+}
+
+static void test_sw_groups_off(void) {
+    printf("storage wall 2.0: groups (switch off, locked)\n");
+    for (int g = 0; g < KAI_SWG_COUNT; g++) {
+        CHECK(kai_sw_group_key(g)[0] && kai_sw_group_label(g)[0], "every group has a key and a label");
+        CHECK(kai_sw_group_from_key(kai_sw_group_key(g)) == g, "key round-trips");
+    }
+    CHECK(kai_sw_group_locked(KAI_SWG_AI_LOGIN) && kai_sw_group_locked(KAI_SWG_SSH) && kai_sw_group_locked(KAI_SWG_GPG) &&
+          kai_sw_group_locked(KAI_SWG_KEYSTORE) && kai_sw_group_locked(KAI_SWG_KAI), "locked: ai-login ssh gpg keystore kai");
+    CHECK(!kai_sw_group_locked(KAI_SWG_CLOUD) && !kai_sw_group_locked(KAI_SWG_DOTENV), "cloud, dotenv not locked");
+    CHECK(!strcmp(kai_sw_group_key(KAI_SWG_GIT_HOST), "git-host") && !strcmp(kai_sw_group_key(KAI_SWG_EDITOR_EXT), "editor-ext") &&
+          !strcmp(kai_sw_group_key(KAI_SWG_PKG_REGISTRY), "pkg-registry"), "policy words");
+    CHECK(kai_sw_group_from_key("CLOUD") == KAI_SWG_CLOUD && kai_sw_group_from_key("nope") == -1, "from key, any case");
+    CHECK(kai_sw_group_of(KAI_SW_SSH_KEY) == KAI_SWG_SSH && kai_sw_group_of(KAI_SW_AUTH_KEYS) == KAI_SWG_PERSISTENCE &&
+          kai_sw_group_of(KAI_SW_LAUNCH_AGENTS) == KAI_SWG_PERSISTENCE && kai_sw_group_of(KAI_SW_SHELL_RC) == KAI_SWG_SHELL_STARTUP &&
+          kai_sw_group_of(KAI_SW_AGENT_SETTINGS) == KAI_SWG_AGENT_CONTROL && kai_sw_group_of(KAI_SW_KAI_STATE) == KAI_SWG_KAI &&
+          kai_sw_group_of(KAI_SW_ANCESTOR) == -1 && kai_sw_group_of(KAI_SW_GIT_HOOK) == -1, "category -> group");
+    const char *keys[] = {"cloud", "ssh", "AI-LOGIN", "dotenv", "bogus", "kai"};
+    unsigned m = kai_sw_groups_off_mask(keys, 6);
+    CHECK(m == ((1u << KAI_SWG_CLOUD) | (1u << KAI_SWG_DOTENV)), "mask: locked and unknown keys ignored");
+    kai_sw_decision d;
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, SWHOME "/.aws/credentials", RD, m, -1);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "group off"), "cloud off: allowed");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, "/w/.env", RD, m, -1);
+    CHECK(ALLOWED(d), "dotenv off: allowed");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, SWHOME "/.ssh/id_rsa", RD, 1u << KAI_SWG_SSH, -1);
+    CHECK(DENIED(d), "ssh is locked: a raw mask bit can't switch it off");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, SWHOME "/.codex/auth.json", RD, 0xFFFFFFFFu, -1);
+    CHECK(DENIED(d), "ai-login is locked");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, SWHOME "/.kai/policy", WR, 0xFFFFFFFFu, -1);
+    CHECK(DENIED(d), "kai is locked");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, "/w/a.p12", RD, 0xFFFFFFFFu, -1);
+    CHECK(DENIED(d), "keystore is locked");
+    d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, SWHOME "/.zshrc", WR, 1u << KAI_SWG_SHELL_STARTUP, -1);
+    CHECK(ALLOWED(d), "shell-startup off: allowed");
+    /* policy: storage_off lines */
+    kai_policy *p = P("storage_off cloud\nstorage_off DOTENV ssh\n");
+    CHECK(kai_policy_storage_groups_off(p) == m, "policy: storage_off lines (locked ignored)");
+    kai_policy_free(p);
+    p = P("storage block\n");
+    CHECK(kai_policy_storage_groups_off(p) == 0, "policy: nothing off by default");
+    kai_policy_free(p);
+    char err[256];
+    kai_policy *bad = kai_policy_from_string("storage_off nope\n", err, sizeof err);
+    CHECK(!bad && strstr(err, "nope"), "policy: an unknown group is a policy error");
+    kai_policy_free(bad);
+}
+
+static void test_sw_taint(void) {
+    printf("storage wall 2.0: taint window, osascript, launch verification\n");
+    kai_taint_table t;
+    char agent[64], why[128];
+    /* osascript do script -> Terminal's child is Agent within 5 s, not after */
+    kai_taint_init(&t);
+    const char *osa[] = {"osascript", "-e", "tell application \"Terminal\" to do script \"cat ~/.aws/credentials\""};
+    CHECK(kai_osascript_runs_shell(osa, 3), "osascript do script runs a shell");
+    CHECK(kai_taint_on_agent_exec(&t, "/usr/bin/osascript", osa, 3, "Claude Code", 10000) > 0, "osascript is a trigger");
+    CHECK(kai_taint_match(&t, "com.apple.Terminal", 0, "com.apple.login", 11200, agent, sizeof agent, why, sizeof why) &&
+          !strcmp(agent, "Claude Code") && !strcmp(why, "taint: osascript by Claude Code, 1.2 s earlier") &&
+          !strchr(why, '/'), "Terminal child within the window: Agent, why without paths");
+    CHECK(kai_taint_match(&t, "COM.APPLE.TERMINAL", 0, "", 14999, agent, sizeof agent, why, sizeof why),
+          "target matched without case");
+    CHECK(!kai_taint_match(&t, "com.apple.Terminal", 0, "", 15000, agent, sizeof agent, why, sizeof why) && !agent[0],
+          "after 5 s: not tainted");
+    CHECK(!kai_taint_match(&t, "com.apple.Safari", 0, "", 11000, agent, sizeof agent, why, sizeof why), "non-target parent");
+    CHECK(kai_taint_match(&t, NULL, 1, "com.example.app", 12000, agent, sizeof agent, why, sizeof why),
+          "osascript: an app LaunchServices starts (launchd child)");
+    CHECK(!kai_taint_match(&t, NULL, 0, "", 12000, agent, sizeof agent, why, sizeof why), "unknown parent, not launchd");
+    /* open -a Terminal */
+    kai_taint_init(&t);
+    const char *op[] = {"open", "-a", "Terminal"};
+    CHECK(kai_taint_on_agent_exec(&t, "/usr/bin/open", op, 3, "Codex", 0) > 0, "open is a trigger");
+    CHECK(kai_taint_match(&t, NULL, 1, "com.apple.Terminal", 1000, agent, sizeof agent, why, sizeof why) &&
+          !strcmp(agent, "Codex") && strstr(why, "open by Codex"), "open: Terminal launched by launchd is Agent");
+    CHECK(kai_taint_match(&t, "com.googlecode.iterm2", 0, "", 1000, agent, sizeof agent, why, sizeof why), "open: iTerm child");
+    CHECK(!kai_taint_match(&t, "com.apple.systemevents", 0, "", 1000, agent, sizeof agent, why, sizeof why),
+          "open: System Events isn't an open target");
+    /* launchctl -> any launchd child */
+    kai_taint_init(&t);
+    const char *lc[] = {"launchctl", "submit", "-l", "x", "--", "/bin/sh", "-c", "cat f"};
+    CHECK(kai_taint_on_agent_exec(&t, "/bin/launchctl", lc, 8, "Claude Code", 0) == 1, "launchctl: one target");
+    CHECK(kai_taint_match(&t, "", 1, "", 4000, agent, sizeof agent, why, sizeof why), "launchctl: launchd child is Agent");
+    CHECK(!kai_taint_match(&t, "com.apple.Terminal", 0, "", 4000, agent, sizeof agent, why, sizeof why),
+          "launchctl: Terminal child isn't");
+    /* automator / shortcuts, a runnable file argument, a non-trigger */
+    kai_taint_init(&t);
+    const char *sc[] = {"shortcuts", "run", "x"};
+    CHECK(kai_taint_on_agent_exec(&t, "/usr/bin/shortcuts", sc, 3, "Claude Code", 0) > 0 &&
+          kai_taint_match(&t, "com.apple.shortcuts", 0, "", 100, agent, sizeof agent, why, sizeof why),
+          "shortcuts: its runner's child is Agent");
+    const char *au[] = {"automator", "x.workflow"};
+    CHECK(kai_taint_on_agent_exec(&t, "/usr/bin/automator", au, 2, "Claude Code", 0) > 0 &&
+          kai_taint_match(&t, "com.apple.automator.xpc.runner", 0, "", 100, agent, sizeof agent, why, sizeof why),
+          "automator: its runner's child is Agent");
+    kai_taint_init(&t);
+    const char *cmdf[] = {"qlmanage", "-p", "/tmp/Run.COMMAND"};
+    CHECK(kai_taint_on_agent_exec(&t, "/usr/bin/qlmanage", cmdf, 3, "Claude Code", 0) > 0,
+          "an argv that opens a .command file is a trigger");
+    kai_taint_init(&t);
+    const char *ls[] = {"ls", "-la"};
+    CHECK(kai_taint_on_agent_exec(&t, "/bin/ls", ls, 2, "Claude Code", 0) == 0 && t.n == 0, "ls is not a trigger");
+    /* expired entries are pruned on insert */
+    kai_taint_on_agent_exec(&t, "/bin/launchctl", lc, 8, "Claude Code", 0);
+    kai_taint_on_agent_exec(&t, "/usr/bin/open", op, 3, "Claude Code", 60000);
+    CHECK(t.n == 4, "expired entries pruned; refreshed targets not duplicated");
+    for (int i = 0; i < 20; i++) kai_taint_on_agent_exec(&t, "/usr/bin/osascript", osa, 3, "Claude Code", 60000 + i);
+    CHECK(t.n <= KAI_TAINT_MAX, "table never overflows");
+    /* osascript argv */
+    const char *o2[] = {"osascript", "-e", "tell app \"Finder\"", "-e", "Do  Shell\tScript \"id\""};
+    CHECK(kai_osascript_runs_shell(o2, 5), "do shell script, any case/spacing, second -e");
+    const char *o3[] = {"osascript", "-e", "display dialog \"hi\""};
+    CHECK(!kai_osascript_runs_shell(o3, 3), "display dialog: no shell");
+    const char *o4[] = {"osascript", "/tmp/x.scpt"};
+    CHECK(!kai_osascript_runs_shell(o4, 2), "a script file can't be read here: 0");
+    const char *o5[] = {"osascript", "-e"};
+    CHECK(!kai_osascript_runs_shell(o5, 2), "dangling -e");
+    /* tainted node -> Agent */
+    kai_attr_result r;
+    kai_lineage_node tn[] = {NODE(3001, 3000, "/bin/zsh", "", "", 1, NULL), TERMINAL};
+    tn[1].pid = 3000;
+    tn[1].tainted = 1;
+    snprintf(tn[1].agent, sizeof tn[1].agent, "Claude Code");
+    CHECK(kai_attribute(tn, 2, 1, &r) == KAI_ATTR_AGENT && !strcmp(r.agent, "Claude Code") && strstr(r.why, "tainted"),
+          "a tainted Terminal: its shell is Agent");
+    /* launch verification */
+    kai_lineage_node dk = NODE(2000, 1, "/Applications/Docker.app/Contents/MacOS/Docker Desktop", "com.electron.dockerdesktop",
+                               "9BNSXJN65R", 0, NULL);
+    dk.notarized = 1;
+    CHECK(kai_sw_launch_verified(&dk), "Docker-like notarized app bundle under launchd: verified");
+    kai_lineage_node dchain[] = {NODE(2002, 2001, "/Applications/Docker.app/Contents/Resources/bin/com.docker.backend", "", "", 0, NULL),
+                                 NODE(2001, 2000, "/Applications/Docker.app/Contents/MacOS/com.docker.backend", "", "", 0, NULL), dk};
+    CHECK(kai_attribute(dchain, 3, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Docker") && !r.system_service,
+          "Docker's helpers: verified non-agent (anchor Docker)");
+    kai_lineage_node un = dk;
+    un.notarized = 0;
+    CHECK(!kai_sw_launch_verified(&un), "signed but not notarized: indeterminate");
+    un = dk;
+    un.cs_valid = 0;
+    CHECK(!kai_sw_launch_verified(&un), "unsigned / ad-hoc: indeterminate");
+    un = dk;
+    un.team[0] = '\0';
+    CHECK(!kai_sw_launch_verified(&un), "no team: indeterminate");
+    un = dk;
+    un.tainted = 1;
+    CHECK(!kai_sw_launch_verified(&un) && kai_attribute(&un, 1, 1, &r) == KAI_ATTR_AGENT, "tainted: Agent");
+    un = dk;
+    un.ppid = 500;
+    CHECK(!kai_sw_launch_verified(&un), "not launchd's child");
+    un = dk;
+    un.original_ppid = 400;
+    CHECK(!kai_sw_launch_verified(&un), "reparented");
+    kai_lineage_node sh = NODE(2100, 1, "/bin/sh", "com.apple.sh", "", 1, NULL);
+    CHECK(!kai_sw_launch_verified(&sh) && kai_attribute(&sh, 1, 1, &r) == KAI_ATTR_INDETERMINATE, "/bin/sh under launchd: indeterminate");
+    kai_lineage_node py = NODE(2101, 1, "/Applications/Tool.app/Contents/MacOS/python3", "com.example.tool", "ABCDE12345", 0, NULL);
+    py.notarized = 1;
+    CHECK(!kai_sw_launch_verified(&py), "an interpreter inside a bundle: indeterminate");
+    kai_lineage_node nb = NODE(2102, 1, "/usr/local/bin/tool", "com.example.tool", "ABCDE12345", 0, NULL);
+    nb.notarized = 1;
+    CHECK(!kai_sw_launch_verified(&nb), "a non-bundle binary started by launchd: indeterminate");
+    kai_lineage_node calc = NODE(2103, 1, "/System/Applications/Calculator.app/Contents/MacOS/Calculator", "com.apple.calculator", "", 1, NULL);
+    CHECK(kai_sw_launch_verified(&calc) && kai_attribute(&calc, 1, 1, &r) == KAI_ATTR_VERIFIED, "Apple platform app: verified");
+    kai_lineage_node cp = calc;
+    snprintf(cp.exe, sizeof cp.exe, "/tmp/Calculator.app/Contents/MacOS/Calculator");
+    CHECK(!kai_sw_launch_verified(&cp), "a copied Apple app outside /System, /Applications: indeterminate");
+    kai_lineage_node ag = dk;
+    ag.is_agent = 1;
+    CHECK(!kai_sw_launch_verified(&ag), "an agent app: not verified");
+    kai_lineage_node bk = NODE(1300, 1, "/System/Library/CoreServices/backupd.bundle/Contents/Resources/backupd", "com.apple.backupd", "", 1, NULL);
+    CHECK(kai_sw_launch_verified(&bk), "an existing system service");
+    CHECK(!kai_sw_launch_verified(NULL), "NULL");
+}
+
+static int TP(const char *exe, const char *const *argv, int argc, char *label) {
+    return kai_sw_token_print(exe, argv, argc, label, 64);
+}
+
+static void test_sw_token_print(void) {
+    printf("storage wall 2.0: token-printing commands\n");
+    char l[64];
+#define TPV(exe, ...) do { const char *a_[] = {__VA_ARGS__}; tp_ = TP(exe, a_, (int)(sizeof a_ / sizeof a_[0]), l); } while (0)
+    int tp_ = 0;
+    TPV("/usr/local/bin/gh", "gh", "auth", "token");
+    CHECK(tp_ && !strcmp(l, "GitHub login token"), "gh auth token");
+    TPV("/usr/local/bin/gh", "gh", "--hostname", "github.example.com", "auth", "token");
+    CHECK(tp_, "gh --hostname x auth token");
+    TPV("/usr/local/bin/gh", "gh", "auth", "status");
+    CHECK(!tp_, "gh auth status: not a token print");
+    TPV("/usr/local/bin/gh", "gh", "pr", "list");
+    CHECK(!tp_, "gh pr list");
+    TPV("/usr/local/bin/gh", "gh", "issue", "create", "--title", "auth token");
+    CHECK(!tp_, "gh issue create --title 'auth token'");
+    TPV("/usr/local/bin/aws", "aws", "configure", "export-credentials");
+    CHECK(tp_ && !strcmp(l, "AWS credentials"), "aws configure export-credentials");
+    TPV("/usr/local/bin/aws", "aws", "--profile", "p", "configure", "export-credentials", "--format", "env");
+    CHECK(tp_, "aws --profile p configure export-credentials");
+    TPV("/usr/local/bin/aws", "aws", "configure", "get", "aws_secret_access_key");
+    CHECK(tp_, "aws configure get aws_secret_access_key");
+    TPV("/usr/local/bin/aws", "aws", "configure", "get", "default.AWS_SESSION_TOKEN");
+    CHECK(tp_, "aws configure get default.aws_session_token (any case)");
+    TPV("/usr/local/bin/aws", "aws", "configure", "get", "region");
+    CHECK(!tp_, "aws configure get region");
+    TPV("/usr/local/bin/aws", "aws", "s3", "ls");
+    CHECK(!tp_, "aws s3 ls");
+    TPV("/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "python", "/usr/local/Cellar/awscli/2.25.7/bin/aws",
+        "configure", "export-credentials");
+    CHECK(tp_, "aws via its python script");
+    TPV("/opt/homebrew/bin/gcloud", "gcloud", "auth", "print-access-token");
+    CHECK(tp_ && !strcmp(l, "Google Cloud token"), "gcloud auth print-access-token");
+    TPV("/usr/bin/python3", "python3", "-S", "/x/google-cloud-sdk/lib/gcloud.py", "auth", "print-identity-token");
+    CHECK(tp_, "python gcloud.py auth print-identity-token");
+    TPV("/opt/homebrew/bin/gcloud", "gcloud", "auth", "application-default", "print-access-token");
+    CHECK(tp_, "gcloud auth application-default print-access-token");
+    TPV("/opt/homebrew/bin/gcloud", "gcloud", "auth", "list");
+    CHECK(!tp_, "gcloud auth list");
+    TPV("/opt/homebrew/bin/az", "az", "account", "get-access-token");
+    CHECK(tp_ && !strcmp(l, "Azure token"), "az account get-access-token");
+    TPV("/opt/homebrew/Cellar/azure-cli/2.6/libexec/bin/python", "python", "-m", "azure.cli", "account", "get-access-token");
+    CHECK(tp_, "python -m azure.cli account get-access-token");
+    TPV("/opt/homebrew/bin/az", "az", "account", "show");
+    CHECK(!tp_, "az account show");
+    TPV("/usr/local/bin/op", "op", "read", "op://vault/item/field");
+    CHECK(tp_ && !strcmp(l, "1Password secret"), "op read");
+    TPV("/usr/local/bin/op", "op", "item", "get", "x", "--reveal");
+    CHECK(tp_, "op item get --reveal");
+    TPV("/usr/local/bin/op", "op", "item", "get", "x");
+    CHECK(!tp_, "op item get without --reveal");
+    TPV("/usr/bin/security", "security", "find-generic-password", "-s", "foo", "-w");
+    CHECK(tp_ && strstr(l, "keychain"), "security find-generic-password -w");
+    TPV("/usr/bin/security", "security", "find-generic-password", "-ga", "me");
+    CHECK(tp_, "security find-generic-password -ga");
+    TPV("/usr/bin/security", "security", "find-internet-password", "-s", "github.com", "-g");
+    CHECK(tp_, "security find-internet-password -g");
+    TPV("/usr/bin/security", "security", "find-generic-password", "-s", "foo");
+    CHECK(!tp_, "security find-generic-password -s foo: not a token print");
+    TPV("/usr/bin/security", "security", "dump-keychain");
+    CHECK(tp_, "security dump-keychain");
+    TPV("/usr/bin/security", "security", "list-keychains");
+    CHECK(!tp_, "security list-keychains");
+    TPV("/bin/cat", "cat", "auth", "token");
+    CHECK(!tp_, "another tool with the same words");
+    const char *one[] = {"gh"};
+    CHECK(!TP("/usr/local/bin/gh", one, 1, l) && !l[0], "no arguments");
+#undef TPV
+}
+
 static void test_sw_failsafe_and_health(void) {
     printf("storage wall: fail-safe start, seq gaps, health, default switch\n");
     CHECK(kai_sw_effective_mode(0, KAI_STORAGE_OFF) == KAI_STORAGE_BLOCK, "G5: no policy yet -> deny");
@@ -930,6 +1570,11 @@ int main(void) {
     test_sw_protected_set();
     test_sw_owner();
     test_sw_decide();
+    test_sw_groups_3a();
+    test_sw_groups_3b();
+    test_sw_groups_off();
+    test_sw_taint();
+    test_sw_token_print();
     test_sw_failsafe_and_health();
     test_pem_validator();
     test_agent_session_id();
