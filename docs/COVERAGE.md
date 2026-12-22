@@ -103,7 +103,7 @@ Locked groups can't be switched off in Settings → Files; the others can, one b
 | Package registry tokens | `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials*`, gem, gradle, maven, composer, NuGet | npm, yarn, pnpm, pip, twine, gem, cargo, gradle, mvn, composer, dotnet | allowed, recorded, notified |
 | Deploy and infrastructure CLIs | terraform, vault, fly, firebase, supabase, Vercel, Netlify, Wrangler, Stripe, 1Password CLI | each tool itself | allowed, recorded, notified |
 | AI logins (locked) | `~/.codex/auth.json`, Gemini OAuth files, `~/.claude/.credentials.json`, GitHub Copilot | the agent itself (its Developer ID signature, wherever installed) | **denied**, notified, one-click allow by process identity |
-| .env files | `.env`, `.env.*` anywhere except `.env.example`, `.sample`, `.template`, `.defaults` and `/tmp` | none | allowed, recorded, notified |
+| .env files | `.env`, `.env.*` anywhere except `.env.example`, `.sample`, `.template`, `.defaults` and `/tmp` | Claude Code's commands through the signed `kai-mask` (read only; values hidden in output) | allowed, recorded, notified |
 | Key stores (locked) | `*.p12`, `*.pfx`, `*.keystore`, `*.jks`; `*.key`, `*.pem` only when they hold a private key | security, keytool, openssl run by a person | allowed, recorded, notified |
 | Browser sessions and passwords | Chrome, Brave, Edge, Arc, Vivaldi, Chromium cookies, logins, web data, Local State; Firefox cookies, logins, key4.db | the browser itself | allowed, recorded, notified |
 | Shell history | zsh, bash, fish, python, node, psql, mysql history | the shell or REPL itself | allowed, recorded, notified |
