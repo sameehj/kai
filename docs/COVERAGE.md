@@ -151,6 +151,19 @@ Kai never blocks an agent from signing in to itself. One table in libkai (`kai_a
 | A tool call naming an AI login item (hook) | denied |
 
 
+### Agents not covered yet
+
+Kai recognizes an agent by the built-in rules in `src/policy.c` (`BUILTIN_AGENTS`: Claude Code, Codex, Cursor, Gemini CLI, and best-effort rules for aider, opencode, goose, Antigravity, Windsurf, Kiro, Zed) plus `agent` lines in your policy. These have **no rule**, so their processes count as you, not as an agent:
+
+| Program | Why it isn't an agent to Kai | Not covered yet |
+|---|---|---|
+| Pi (`pi`, `@mariozechner/pi-coding-agent`) | no executable or package rule | its file reads, commands and logins are checked as yours |
+| `llama-server --tools` (llama.cpp) | no rule; the `--tools` flag isn't looked at | tools it runs are checked as yours |
+| Ollama (`ollama`, Ollama.app) | no rule (a model server; it runs no tools itself) | an agent driving it is covered only if that agent is recognized |
+
+Until a release adds them, an `agent <name> exe <path-glob>` line in your policy file (Settings → About → Edit Policy File…) makes Kai treat one as an agent.
+
+
 ## Not checked by any agent's hooks
 
 | What | Why | Status |
