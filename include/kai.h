@@ -1257,7 +1257,15 @@ typedef struct {
      * private key (kai_pem_private_key_present), 0 = read and it does not,
      * -1 = unknown (not read). 1 and -1 are protected; 0 is not. */
     int file_key_material;
+    /* 2.0 ".env: use, not see": 1 when a verified kai-mask (Team KD446VDTM2,
+     * signing id KAI_MASK_SIGNING_ID) sits between the agent and this process
+     * (the mark is inherited through fork and exec). Such a process may READ a
+     * .env: its output reaches the agent only through kai-mask. 0 = not. */
+    int via_mask;
 } kai_sw_subject;
+#define KAI_MASK_SIGNING_ID "io.github.sameehj.kai.mask"
+/* 1 when (signing id, team, valid signature) is Kai's kai-mask. */
+int kai_is_mask_identity(const char *signing_id, const char *team, int cs_valid);
 
 typedef struct {
     int verdict;              /* KAI_SW_ALLOW / DENY / ALLOW_RECORD */
@@ -1399,4 +1407,35 @@ int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
 #ifdef __cplusplus
 }
 #endif
+/* ---- 2.0 .env: use, not see (src/envmask.c; kai-mask, the hooks) ----
+ * Values of the project's .env files and of secret-named environment
+ * variables, replaced by <kai-hidden:NAME> in what the agent sees. Values
+ * stay in the masking process's memory; nothing here logs or prints one. */
+typedef struct kai_mask kai_mask;
+kai_mask *kai_mask_new(void);
+void kai_mask_free(kai_mask *m);                       /* wipes the values */
+const char *kai_mask_env_name(void);                   /* ".env" (test builds: KAI_TEST_ENV_NAME) */
+int kai_mask_is_env_file(const char *path);            /* .env, .env.* but not .env.example & co */
+int kai_mask_is_example(const char *base);
+int kai_env_is_secret_name(const char *name);          /* KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL */
+int kai_mask_safe_value(const char *v);                /* booleans, numbers, localhost, env names */
+int kai_mask_add(kai_mask *m, const char *name, const char *value);   /* raw, JSON- and URL-encoded forms */
+int kai_mask_load_env_file(kai_mask *m, const char *path);
+int kai_mask_add_environ(kai_mask *m, char **envp);
+int kai_mask_discover(kai_mask *m, const char *cwd);   /* cwd and git root, 4 deep, < 50 ms */
+int kai_mask_changed(const kai_mask *m);               /* a loaded file changed since */
+size_t kai_mask_count(const kai_mask *m);
+size_t kai_mask_longest(const kai_mask *m);
+int kai_mask_hits(const kai_mask *m);
+/* in -> a new buffer (caller frees) with known values and high-confidence
+ * token formats replaced. */
+char *kai_mask_apply(kai_mask *m, const char *in, size_t n, size_t *outn);
+/* bytes of buf that may go out now (holds back a tail that could start a value) */
+size_t kai_mask_flushable(const kai_mask *m, const char *buf, size_t n);
+/* the masked view of a .env file, ending with Kai's note (caller frees) */
+char *kai_mask_view_env(const char *path);
+/* kai env add: 0 added/changed, 1 refused (would replace a hidden value),
+ * -1 error. The rest of the file is kept byte for byte. */
+int kai_env_add(const char *path, const char *name, const char *value, char *msg, size_t mn);
+
 #endif /* KAI_H */

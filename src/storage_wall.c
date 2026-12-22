@@ -1508,6 +1508,12 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     const char *verb = op == KAI_SW_OP_READ ? "reading" : op == KAI_SW_OP_RENAME ? "moving" : "changing";
     int by_agent = s->attribution == KAI_ATTR_AGENT;
 
+    /* 2.0 ".env: use, not see": an agent's command running under the verified
+     * kai-mask reads .env (the agent sees only masked output). Reads only;
+     * without the mark this is the old block. */
+    if (c.category == KAI_SW_DOTENV && op == KAI_SW_OP_READ && s->via_mask && by_agent)
+        return owner_allow(d, "read through kai-mask");
+
     /* The person switched this group off (locked groups can't be). */
     int g = kai_sw_group_of(c.category);
     if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
@@ -1795,4 +1801,8 @@ void kai_lat_reset(void) {
         atomic_store(&lat[i].id, 0);
         for (int k = 0; k < LAT_BUCKETS; k++) atomic_store(&lat[i].b[k], 0);
     }
+}
+
+int kai_is_mask_identity(const char *signing_id, const char *team, int cs_valid) {
+    return cs_valid && signing_id && team && !strcmp(team, "KD446VDTM2") && !strcmp(signing_id, KAI_MASK_SIGNING_ID);
 }
