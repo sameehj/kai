@@ -16,11 +16,11 @@ permissions:
 jobs:
   macos:
     name: tagged commit builds and tests (macOS, universal)
-    runs-on: macos-15   # macos-14 is retired on 2026-11-02
+    runs-on: macos-15-intel   # arm64 runners weren't acquired on 2026-12-22; not required for a release
     steps:
       - uses: actions/checkout@v4
       - name: universal CLI
-        run: make CC="cc -arch x86_64 -arch arm64" && make test
+        run: make CC="cc -arch x86_64 -arch arm64" && make test-gate
       - name: menu-bar app (universal)
         run: |
           brew install xcodegen
