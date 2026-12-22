@@ -203,6 +203,14 @@ int kai_sessions_working_count(void);
 
 
 /* C4: re-run the shell-command checks for `kai why` (hooks.c). */
+/* 2.0 ".env: use, not see" hooks (src/hooks_envmask.c), Claude Code only. */
+struct cJSON;
+int kai_envmask_active(const char *source);   /* Claude Code runs commands through kai-shell */
+int kai_envmask_skips_rule(const char *source, const char *rule);
+int kai_envmask_pretool(const struct cJSON *root, const char *source, const char *cwd, const char *session);
+void kai_envmask_posttool(const struct cJSON *root);
+void kai_envmask_cleanup(const char *path);
+int kai_cmd_env(int argc, char **argv);       /* kai env add NAME=value */
 int kai_hook_recheck_command(const kai_policy *p, const char *agent, const char *cmd, const char *cwd,
                              char *rule, size_t n);
 /* Phase 5: kai not-right / kai stats (stats.c). */

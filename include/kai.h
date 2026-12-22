@@ -857,6 +857,14 @@ long long kai_selftest_last(const char *agent);
 void kai_agent_version(const char *agent, char *out, size_t n);
 void kai_agent_config_sha(const char *config, char out[65]);   /* the Kai app (with its OS walls) is installed */
 int kai_claude_env_is(const char *key, const char *value);
+int kai_claude_get_env(const char *key, char *out, size_t n);   /* 1 when set */
+int kai_claude_unset_env(const char *key);
+/* 2.0 ".env: use, not see": Claude Code's CLAUDE_CODE_SHELL_PREFIX = Kai's
+ * kai-shell (+ CLAUDE_CODE_DISABLE_FILE_MENTIONS=1). install: 0 set, 2 the
+ * user has another prefix (kept; .env stays blocked), -2 kai-shell missing.
+ * remove (uninstall, before the files): only Kai's own prefix. */
+int kai_envmask_settings_install(void);
+int kai_envmask_settings_remove(void);
 /* Codex: analytics.enabled = false in its config.toml (documented switch).
  * set 0 = only report. 1 off, 0 not off, -1 write failed, -2 left alone. */
 int kai_codex_analytics_off(int set);

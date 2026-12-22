@@ -942,6 +942,15 @@ static int skip_exempt(const char *rule, void *ud) {
     return 1;
 }
 
+/* 2.0 ".env: use, not see": Claude Code's commands run through kai-mask, so a
+ * shell command reading .env isn't stopped here (kai-mask hides the values;
+ * the storage extension still blocks it without kai-mask). */
+static const char *g_envmask_source = NULL;
+static int skip_exempt_or_envmask(const char *rule, void *ud) {
+    if (kai_envmask_skips_rule(g_envmask_source, rule)) return 1;
+    return skip_exempt(rule, ud);
+}
+
 /* ---------- Claude Code and Codex ----------
  * Codex's hooks use the same events, input fields and decision output as
  * Claude Code (PreToolUse / PostToolUse / UserPromptSubmit, permissionDecision,
@@ -1500,6 +1509,11 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             kai_strlcpy(rule, "prompt_secret", sizeof rule);
         }
     } else if (ev && (strcmp(ev, "PreToolUse") == 0)) {
+        if (kai_envmask_pretool(root, source, cwd, session)) {   /* 2.0 .env: use, not see */
+            kai_policy_free(p); cJSON_Delete(root);
+            return 0;
+        }
+        g_envmask_source = source;
         tool = cjstr(root, "tool_name");
         const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
         /* file tools: check paths */
@@ -1709,11 +1723,12 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 kai_strlcpy(rule, "screen_app_control", sizeof rule);
                 kai_strlcpy(match, capapp, sizeof match);
             } else if (kai_command_touches_protected_as(p, source, cmd, cwd, why, sizeof why,
-                                                        skip_exempt, &ex)) {
+                                                        skip_exempt_or_envmask, &ex)) {
                 decision = KAI_ACT_BLOCK;
                 kai_strlcpy(rule, why, sizeof rule);
                 say_protected(reason, sizeof reason, NULL, why, why, source, cwd);
             } else if ((strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match, why, sizeof why)) &&
+                       !(kai_envmask_active(source) && kai_mask_is_env_file(match)) &&
                        !skip_exempt("file_contents", &ex)) {
                 decision = strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK
                                ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1764,6 +1779,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
         free(alltext);
     } else if (ev && strcmp(ev, "PostToolUse") == 0) {
         note_activity(p, 0);   /* the call finished */
+        kai_envmask_posttool(root);   /* 2.0: remove a masked .env copy after its Read */
         const cJSON *out = cJSON_GetObjectItemCaseSensitive(root, "tool_response");
         sb_t b; sb_init(&b); gather_strings(out, &b, 0);
         char *txt = sb_take(&b);

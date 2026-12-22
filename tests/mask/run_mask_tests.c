@@ -36,6 +36,7 @@ static char *masked(kai_mask *m, const char *in) {
 #define FAKEPW "Fake" "Passw0rd" "Xyz123"
 
 int main(void) {
+    unsetenv("KAI_TEST_ENV_NAME");   /* the name checks use the real name; set below for the files */
     char dir[] = "/tmp/kai-maskXXXXXX";
     if (!mkdtemp(dir)) return 1;
     char sub[200], env[300], ex[300], deep[300], nm[300];

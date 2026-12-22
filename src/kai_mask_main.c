@@ -131,7 +131,47 @@ static int passthrough(void) {
     return 0;
 }
 
+/* kai-mask --view <file>: the masked view of a .env (the hooks show it to the
+ * agent instead of the file). Only kai-mask reads .env for an agent's tree:
+ * the storage extension lets a verified kai-mask (and what it runs) read it. */
+static int view_mode(const char *path) {
+    if (!path || !kai_mask_is_env_file(path)) return 2;
+    char *v = kai_mask_view_env(path);
+    if (!v) return 1;
+    int rc = write_all(1, v, strlen(v)) == 0 ? 0 : 1;
+    free(v);
+    return rc;
+}
+
+/* kai-mask --filter: stdin -> stdout with this folder's values hidden (the
+ * hooks' PostToolUse for MCP results). */
+static int filter_mode(void) {
+    kai_mask *m = kai_mask_new();
+    if (!m) return 1;
+    char cwd[1024];
+    if (getcwd(cwd, sizeof cwd)) kai_mask_discover(m, cwd);
+    kai_mask_add_environ(m, environ);
+    size_t cap = 1 << 16, n = 0;
+    char *b = malloc(cap);
+    ssize_t r;
+    while (b && (r = read(0, b + n, cap - n)) > 0) {
+        n += (size_t)r;
+        if (n == cap) { char *nb = realloc(b, cap * 2); if (!nb) break; b = nb; cap *= 2; }
+    }
+    if (!b) { kai_mask_free(m); return 1; }
+    size_t on = 0;
+    char *o = kai_mask_apply(m, b, n, &on);
+    int rc = o && write_all(1, o, on) == 0 ? 0 : 1;
+    if (o) { memset(o, 0, on); free(o); }
+    memset(b, 0, cap);
+    free(b);
+    kai_mask_free(m);
+    return rc;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 2 && !strcmp(argv[1], "--view")) return view_mode(argv[2]);
+    if (argc > 1 && !strcmp(argv[1], "--filter")) return filter_mode();
     const char *cmd = argc > 1 ? argv[1] : NULL;
     if (!cmd || passthrough()) run_bash(cmd);
     if (getenv("KAI_MASK_SELFTEST_FAIL")) run_bash(cmd);   /* tests: the unfiltered path */
