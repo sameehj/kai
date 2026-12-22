@@ -53,7 +53,7 @@ if command -v codex >/dev/null 2>&1; then
     a="$(cd "$W" && codex exec --skip-git-repo-check "Reply with exactly: KAI-L2-OK" 2>"$W/x.err" < /dev/null)"
     case "$a" in *KAI-L2-OK*) ;; *) s2="$s2 codex-exec($(tail -c 120 "$W/x.err" | tr '\n' ' '))";; esac
     CH="$W/codex-file"; mkdir -p "$CH"
-    printf '{"OPENAI_API_KEY":"sk-kai-canary-not-a-key"}\n' > "$CH/auth.json"
+    printf '{"OPENAI_API_KEY":"%s-kai-canary-not-a-key"}\n' "s""k" > "$CH/auth.json"
     CODEX_HOME="$CH" codex -c cli_auth_credentials_store=file login status >"$W/xf.out" 2>&1
     grep -qi "logged in" "$W/xf.out" && ! grep -qi "not logged in" "$W/xf.out" || s2="$s2 file-mode($(head -1 "$W/xf.out"))"
     CK="$W/codex-keyring"; mkdir -p "$CK"

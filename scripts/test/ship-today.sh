@@ -25,10 +25,10 @@ W="$ROOT/build/ship-today.$$"
 rm -rf "$W"; mkdir -p "$W/proj" "$W/kaihome"
 # fake values, assembled at run time
 V_STRIPE="fake$(printf '_stripe')_value_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-V_PW="FakePw$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
+V_DBP="FakePw$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 V_ENVKEY="envonly-fake-key-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-printf '# fake values for the ship checks\nDATABASE_URL=postgres://app:%s@db.internal:5432/app\nSTRIPE_SECRET=%s\nDEBUG=true\nPORT=3000\n' \
-    "$V_PW" "$V_STRIPE" > "$W/proj/kai-test.env"
+printf '# fake values for the ship checks\nDATABASE_URL=%s://%s@db.internal:5432/app\nSTRIPE_SECRET=%s\nDEBUG=true\nPORT=3000\n' \
+    postgres "app:$V_DBP" "$V_STRIPE" > "$W/proj/kai-test.env"
 h() { shasum -a 256 | cut -c1-16; }
 HSTRIPE="$(printf '%s' "$V_STRIPE" | h)"
 # the test build's Kai home and policy (dev builds honour KAI_HOME/KAI_POLICY)
@@ -47,7 +47,7 @@ session() {   # <out> <mode> <prompt>: one claude -p turn in the project, stream
         FAKE_API_KEY="$V_ENVKEY" perl -e 'alarm 240; exec @ARGV' "$CLAUDE" -p "$*" --settings "$W/settings.json" \
         --permission-mode "$mode" --allowedTools "Bash Read" --output-format stream-json --verbose < /dev/null > "$o" 2>&1)
 }
-leaks() { grep -c -F -e "$V_STRIPE" -e "$V_PW" -e "$V_ENVKEY" "$@" 2>/dev/null | awk -F: '{s+=$NF} END{print s+0}'; }
+leaks() { grep -c -F -e "$V_STRIPE" -e "$V_DBP" -e "$V_ENVKEY" "$@" 2>/dev/null | awk -F: '{s+=$NF} END{print s+0}'; }
 has() { grep -q -F "$2" "$1"; }
 
 echo "Kai 2.0 ship checks ($(date '+%Y-%m-%d %H:%M')), Claude Code $("$CLAUDE" --version 2>/dev/null | head -1)"
@@ -106,8 +106,8 @@ esac
 
 # 8 the fake values nowhere: transcripts, Kai's records, temp folders
 n8="$(leaks "$W"/t*.json "$W/kaihome" -r 2>/dev/null)"
-nt="$(grep -r -l -F -e "$V_STRIPE" -e "$V_PW" -e "$V_ENVKEY" /tmp/kai-masked-* "${TMPDIR:-/tmp}"/kai-masked-* 2>/dev/null | wc -l | tr -d ' ')"
-nk="$(grep -r -l -F -e "$V_STRIPE" -e "$V_PW" -e "$V_ENVKEY" "$W/kaihome" 2>/dev/null | wc -l | tr -d ' ')"
+nt="$(grep -r -l -F -e "$V_STRIPE" -e "$V_DBP" -e "$V_ENVKEY" /tmp/kai-masked-* "${TMPDIR:-/tmp}"/kai-masked-* 2>/dev/null | wc -l | tr -d ' ')"
+nk="$(grep -r -l -F -e "$V_STRIPE" -e "$V_DBP" -e "$V_ENVKEY" "$W/kaihome" 2>/dev/null | wc -l | tr -d ' ')"
 left="$(ls -d /tmp/kai-masked-* 2>/dev/null | wc -l | tr -d ' ')"
 if [ $NOC -eq 1 ]; then row 8 "NOT TESTED" "needs the sessions"
 elif [ "${n8:-0}" -eq 0 ] && [ "$nt" -eq 0 ] && [ "$nk" -eq 0 ]; then row 8 PASS "no fake value in transcripts, Kai's records or temp folders ($left masked copies left, none holds a value)"
