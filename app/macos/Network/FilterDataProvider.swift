@@ -274,6 +274,7 @@ final class Engine {
     private var pendingSeen: [String: Date] = [:]
     private var pendingIds: [String: String] = [:]
     private var paused = false                 // refreshed on the reload cadence
+    private var stateOff = false               // L3: the app's signed Off marker, same cadence
 
     // MARK: configuration
 
@@ -315,6 +316,7 @@ final class Engine {
     var mode: kai_egress_mode {
         lock.lock(); defer { lock.unlock() }
         reloadLocked(force: false)
+        if stateOff { return KAI_EGRESS_OFF }   // L3: Kai is Off: allow, record nothing
         return policy.map { kai_policy_egress_mode($0) } ?? KAI_EGRESS_OFF
     }
 
@@ -334,6 +336,7 @@ final class Engine {
             }
         }
         paused = kai_wall_paused("network", Int64(Date().timeIntervalSince1970)) != 0
+        stateOff = kai_state_off() != 0
         let mtime = (try? FileManager.default.attributesOfItem(atPath: policyPath))?[.modificationDate] as? Date
         if !force && mtime == policyMTime && policy != nil { return }
         var err = [CChar](repeating: 0, count: 256)

@@ -193,9 +193,91 @@ final class StorageClient {
     private var pausedStorage = false   // refreshed off the hot path (health timer)
     private var pausedSessions = Set<String>()   // S6: per-session pause, refreshed off the hot path
 
+    // MARK: lifecycle (L3/L4) and safety valve (ship-live §1), refreshed off the hot path
+    private var stateOff = false           // the app's signed Off marker: allow all, record nothing
+    private var appMissing = false         // no app heartbeat for 30 s while a user is logged in
+    private var appMissingSince: Int64 = 0
+    private var valve: kai_valve = { var v = kai_valve(); kai_valve_init(&v); return v }()
+    private var recordOnly = false         // valve degraded or app missing: only critical files denied
+    private var lastCPU: (wall: Double, cpu: Double)? = nil
+    private var lastP50 = 0.0, lastP99 = 0.0, lastCPUPct = 0.0
+
+    /// Lifecycle and valve state, once per health tick. Records a change with
+    /// its numbers (never a path or a process).
+    private func refreshLifecycle(now: Int64, deadlineMissesTotal: UInt64) {
+        let off = kai_state_off() != 0
+        if off != stateOff {
+            stateOff = off
+            dlog("state: \(off ? "Off (allow all, record nothing)" : "On")")
+        }
+        // The app's heartbeat. "Logged in" = the console user this extension adopted.
+        let missing = userUID != 0 && kai_app_missing(now) != 0
+        if missing != appMissing {
+            appMissing = missing
+            if missing {
+                appMissingSince = now
+                _ = kai_audit("storage", "lifecycle", "note", "app_missing",
+                              "Kai's app isn't running. Private keys and AI logins stay protected; everything else is recorded only until Kai opens.")
+            } else {
+                _ = kai_audit("storage", "lifecycle", "note", "app_back",
+                              "Kai's app is back after \(max(0, now - appMissingSince)) s. Full protection again.")
+            }
+            giveAuditToUser()
+        }
+        // Self-measurement: rolling p99 response time, CPU, deadline misses.
+        var ru = rusage()
+        getrusage(RUSAGE_SELF, &ru)
+        let cpu = Double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) +
+                  Double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6
+        let wall = Date().timeIntervalSince1970
+        var cpuPct = 0.0
+        if let l = lastCPU, wall > l.wall { cpuPct = (cpu - l.cpu) / (wall - l.wall) * 100.0 }
+        lastCPU = (wall, cpu)
+        let p99 = kai_lat_p99_ms(now), p50 = kai_lat_p50_ms(now)
+        let day = (now + Int64(TimeZone.current.secondsFromGMT())) / 86400
+        lock.lock()
+        let changed = kai_valve_tick(&valve, now, day, p99, cpuPct, deadlineMissesTotal) == 1
+        let v = valve
+        lastP50 = p50; lastP99 = p99; lastCPUPct = cpuPct
+        recordOnly = valve.mode != Int32(KAI_VALVE_PROTECT) || appMissing
+        lock.unlock()
+        if changed {
+            let reason = withUnsafeBytes(of: v.last_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            let nums = String(format: "p99 %.1f ms, CPU %.0f%%, deadline misses %llu", v.last_p99_ms, v.last_cpu_pct, deadlineMissesTotal)
+            switch v.mode {
+            case Int32(KAI_VALVE_PROTECT):
+                _ = kai_audit("storage", "lifecycle", "note", "valve_protect", "Storage protection is back to Protect.")
+            case Int32(KAI_VALVE_STUCK):
+                _ = kai_audit("storage", "lifecycle", "note", "valve_stuck",
+                              "Storage protection paused itself a third time today (\(reason): \(nums)). It records only until tomorrow; keys and AI logins stay protected. Open Repair.")
+            default:
+                _ = kai_audit("storage", "lifecycle", "note", "valve_degraded",
+                              "Storage protection paused itself to keep your Mac fast (\(reason): \(nums)). Records only for 10 minutes; keys and AI logins stay protected.")
+            }
+            giveAuditToUser()
+        }
+    }
+
+    /// The valve's part of the health JSON and Copy diagnostics: numbers only.
+    private func valveJSON(now: Int64) -> String {
+        lock.lock(); let v = valve, missing = appMissing, off = stateOff
+        let p50 = lastP50, p99 = lastP99, cpu = lastCPUPct; lock.unlock()
+        let reason = withUnsafeBytes(of: v.last_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let mode = v.mode == Int32(KAI_VALVE_STUCK) ? "stuck" : v.mode == Int32(KAI_VALVE_DEGRADED) ? "degraded" : "protect"
+        let state = off ? "Off" : String(cString: kai_state_word(kai_state_current(now)))
+        return "\"state\":\"\(state)\",\"app_missing\":\(missing)," +
+               "\"valve\":{\"mode\":\"\(mode)\",\"degrades_today\":\(v.degrades_today)," +
+               "\"degraded_until\":\(v.degraded_until),\"last_at\":\(v.last_at),\"last_reason\":\"\(reason)\"," +
+               String(format: "\"last_p99_ms\":%.2f,\"last_cpu_pct\":%.1f},", v.last_p99_ms, v.last_cpu_pct) +
+               String(format: "\"auth_p50_ms\":%.3f,\"auth_p99_ms\":%.3f,\"cpu_pct\":%.1f,", p50, p99, cpu) +
+               "\"auth_count_60s\":\(kai_lat_count(now)),"
+    }
+
     private func writeHealth() {
         let now = Int64(Date().timeIntervalSince1970)
         pausedStorage = kai_wall_paused("storage", now) != 0
+        lock.lock(); let dm = deadlineMisses; lock.unlock()
+        refreshLifecycle(now: now, deadlineMissesTotal: dm)
         #if KAI_STORAGE_ENFORCE
         // Refresh the paused-session set from the current sessions (bounded file
         // reads, off the hot path — authorize() only consults the cached set).
@@ -254,6 +336,7 @@ final class StorageClient {
                    "\"policy\":\"\(String(cString: fp))\"," +
                    "\"filter\":\"\(filter)\",\"grant_generation\":\(gen)," +
                    "\"paused\":\(pausedStorage),\"paused_sessions\":[\(pausedList)]," +
+                   valveJSON(now: now) +
                    "\"ts\":\(Int(Date().timeIntervalSince1970))}"
         writeFileNoFollow("/tmp/kai-storage-health.json", Array(json.utf8), append: false)
     }
@@ -812,6 +895,18 @@ final class StorageClient {
         // G5: a gap in ES's global sequence number means the kernel dropped
         // events for this client: what happened then is unknown.
         if msg.pointee.version >= 4 { observeSeq(msg.pointee.global_seq_num) }
+        // L3: Kai is Off (the person quit Kai and turned protection off). Allow
+        // every check and record nothing; process tracking (NOTIFY) continues so
+        // attribution is right the moment Kai is On again.
+        if stateOff {
+            if msg.pointee.action_type == ES_ACTION_TYPE_AUTH, let c = client {
+                if msg.pointee.event_type == ES_EVENT_TYPE_AUTH_OPEN { es_respond_flags_result(c, msg, .max, false) }
+                else { es_respond_auth_result(c, msg, ES_AUTH_RESULT_ALLOW, false) }
+                checkDeadline(msg)
+                return
+            }
+            if msg.pointee.event_type == ES_EVENT_TYPE_NOTIFY_OPEN { return }
+        }
         switch msg.pointee.event_type {
         case ES_EVENT_TYPE_NOTIFY_EXEC:
             let target = msg.pointee.event.exec.target
@@ -1094,9 +1189,10 @@ final class StorageClient {
                 // auto-resume): soft blocks go through, logged. Never-tier
                 // (Kai's home, the hook settings) still blocks, as the hooks
                 // and a session pause do.
-                if pausedStorage && kai_rule_is_builtin(why) == 0 {
+                lock.lock(); let ro = recordOnly; lock.unlock()
+                if (pausedStorage || ro) && kai_rule_is_builtin(why) == 0 {
                     audit(decision: "would-block", agent: agent, op: eventOp, path: p,
-                          why: reason + " (Kai paused)")
+                          why: reason + (pausedStorage ? " (Kai paused)" : " (recording only for now)"))
                     return true
                 }
                 if enforce && mode == KAI_STORAGE_BLOCK {
@@ -1516,9 +1612,14 @@ final class StorageClient {
             }
             // DENY. Kai's own state and agent settings stay denied while paused.
             let neverTier = decision.category == Int32(KAI_SW_KAI_STATE) || decision.category == Int32(KAI_SW_AGENT_SETTINGS)
-            if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) {
+            // Safety valve / app missing: Record only, except the critical files
+            // (private keys, AI logins, Kai's state, agent settings).
+            lock.lock(); let ro = recordOnly; lock.unlock()
+            let softened = ro && kai_valve_critical(decision.category) == 0
+            if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) || softened {
+                let why = pausedStorage ? " (Kai paused)" : softened ? " (recording only for now)" : ""
                 sliceRecord(who: who, identity: identity, op: op, fingerprint: fp,
-                            text: text + (pausedStorage ? " (Kai paused)" : ""), notify: false, decision: "would-block")
+                            text: text + why, notify: false, decision: "would-block")
                 continue
             }
             dlog("SLICE-BLOCK \(op) \(who) pid \(pid(proc)) \(fp)")
@@ -1595,7 +1696,11 @@ final class StorageClient {
     /// The answer went out after ES's deadline: ES may kill the client for
     /// this. Counted, and recorded at most once a minute.
     private func checkDeadline(_ msg: UnsafePointer<es_message_t>) {
-        guard mach_absolute_time() > msg.pointee.deadline else { return }
+        // Safety valve: every AUTH answer's response time (event creation to
+        // now, queue wait included) goes into the rolling 60 s window.
+        let nowT = mach_absolute_time()
+        kai_lat_record(ticksToNs(nowT &- msg.pointee.mach_time), Int64(time(nil)))
+        guard nowT > msg.pointee.deadline else { return }
         lock.lock()
         deadlineMisses += 1
         let record = Date().timeIntervalSince(lastDeadlineAudit) > 60
