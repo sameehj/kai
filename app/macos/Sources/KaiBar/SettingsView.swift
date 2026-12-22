@@ -282,7 +282,8 @@ private struct GeneralPage: View {
         CapsLabel("About")
         Card(padding: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                info("Version", model.status?.version ?? "—")
+                info("Version", Diagnostics.buildLine())
+                info("Command-line tool version", model.status?.version ?? "—")
                 info("Command-line tool", model.cliPath ?? "not found")
                 info("Policy file", model.status?.policy.source ?? "—")
                 Button("Edit Policy File…") { model.openPolicyFile() }.buttonStyle(GhostButtonStyle())
@@ -748,14 +749,14 @@ private struct StoragePage: View {
             Card(padding: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Files protection").font(.system(size: 14, weight: .semibold))
+                        Text("Storage protection (preview)").font(.system(size: 14, weight: .semibold))
                         Text(storage.summary).font(.system(size: 12))
                             .foregroundStyle(storage.isOn ? Theme.lime : Theme.muted)
                     }
                     Spacer()
                     Toggle("Files protection", isOn: Binding(get: { storage.isOn },
                                                          set: { on in
-                                                             if on { storage.turnOn(); return }
+                                                             if on { StorageProtection.turnOn(model: model, storage: storage); return }
                                                              Task { if await OwnerAuth.shared.confirm("turn off Files protection") { storage.turnOff() } }
                                                          }))
                         .toggleStyle(KaiToggleStyle()).labelsHidden()
@@ -794,6 +795,8 @@ private struct StoragePage: View {
                             selected: model.policy?.switches["storage"] ?? "off") { model.setSwitch("storage", $0) }
                     .disabled(model.busy || model.policy == nil)
             }
+            StorageReadinessCard()
+            StorageGroupsCard()
             Text("Needs Apple's Endpoint Security entitlement for distribution — until then it runs only in "
                + "development builds. Preview the decisions without loading it: sudo kai storaged --run")
                 .font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -1281,6 +1284,19 @@ enum Diagnostics {
                                     extensionVersion: extensionVersion(),
                                     policyVersion: policyVersion(st?.home),
                                     readiness: readiness, agents: agents)
+    }
+
+    /// What's installed, in one line people can read back to us:
+    /// "Kai 2.0.0-preview.1 · build 17 · storage 48 · network 33".
+    static func buildLine() -> String {
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "?"
+        let dir = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/SystemExtensions")
+        let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        let ext = items.sorted { $0.lastPathComponent > $1.lastPathComponent }.compactMap { u -> String? in
+            guard let b = Bundle(url: u), let v = b.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return nil }
+            return "\(u.deletingPathExtension().lastPathComponent.split(separator: ".").last ?? "") \(v)"
+        }
+        return (["Kai \(KAI_VERSION)", "build \(build)"] + ext).joined(separator: " · ")
     }
 
     /// The bundled system extensions' versions ("unknown" when none ship).

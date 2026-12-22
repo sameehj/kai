@@ -55,7 +55,7 @@ static const char DEFAULT_POLICY[] =
     "injection warn\n"
     "max_scan_bytes 2000000\n"
     "egress log\n"
-    "storage off\n"
+    "storage " KAI_STORAGE_DEFAULT_WORD "\n"   /* the single switch: KAI_STORAGE_WALL_DEFAULT_ON (kai.h) */
     "audit_context on\n"
     "record_activity on\n"
     "rule_upload curl_upload (^|\\| )(curl|wget) .*(-d|--data|-T|--upload-file|-F).*@\n"
@@ -591,7 +591,7 @@ static kai_policy *policy_new(void) {
     p->injection_on = 1;
     p->max_scan = 2000000;
     p->egress_mode = KAI_EGRESS_LOG;
-    p->storage_mode = KAI_STORAGE_OFF; /* needs Apple's entitlement; off until then */
+    p->storage_mode = KAI_STORAGE_WALL_DEFAULT_ON ? KAI_STORAGE_BLOCK : KAI_STORAGE_OFF; /* the single switch (kai.h) */
     p->gateway_port = 8787;
     p->audit_context = 1;
     p->record_activity = 1; /* 0.4.1: on by default (metadata only, this Mac only) */
@@ -695,6 +695,21 @@ static kai_policy *parse(const char *text, const char *source, char *err,
             if (strcmp(v, "block") == 0) p->storage_mode = KAI_STORAGE_BLOCK;
             else if (strcmp(v, "log") == 0) p->storage_mode = KAI_STORAGE_LOG;
             else p->storage_mode = KAI_STORAGE_OFF;
+        } else if (strcmp(d, "storage_off") == 0) {
+            /* storage_off <group-key>...: a protected group the person switched
+             * off. Locked groups are accepted but never switched off; an
+             * unknown key is an error (a typo must not look like protection). */
+            char *v;
+            while (next_tok(&cur, &v) && v[0] != '#') {
+                int g = kai_sw_group_from_key(v);
+                if (g < 0) {
+                    snprintf(err, errlen, "unknown storage group '%.40s' on line %d", v, lineno);
+                    failed = 1;
+                    break;
+                }
+                const char *k = v;
+                p->storage_groups_off |= kai_sw_groups_off_mask(&k, 1);
+            }
         } else if (strcmp(d, "egress_allow") == 0 || strcmp(d, "egress_block") == 0) {
             /* one parser for both lists; entries are checked by net.c's parse_entry */
             int blk = d[7] == 'b';
@@ -836,6 +851,12 @@ static kai_policy *parse(const char *text, const char *source, char *err,
                 p->rules[p->nrules - 1].validate = kai_plausible_secret_value;
             if (strcmp(BUILTIN_SECRETS[i].name, "password_assign") == 0)
                 p->rules[p->nrules - 1].validate = kai_plausible_password_value;
+            /* 2.0: a generic key=value match is a guess: recorded, never blocked
+             * or rewritten, everywhere. Known formats and private keys keep the
+             * policy's action. */
+            if (!strcmp(BUILTIN_SECRETS[i].name, "generic_secret_assign") ||
+                !strcmp(BUILTIN_SECRETS[i].name, "password_assign"))
+                p->rules[p->nrules - 1].action = KAI_ACT_WARN;
             if (strcmp(BUILTIN_SECRETS[i].name, "private_key_block") == 0)
                 p->rules[p->nrules - 1].validate = kai_pem_rule_validate;
         }
@@ -869,6 +890,7 @@ static int under_dir(const char *path, const char *dir) {
 int kai_path_is_control_store(const char *path) {
     if (!path || !*path) return 0;
     if (strcmp(path, kai_policy_file()) == 0) return 1;
+    if (strcmp(path, kai_state_off_path()) == 0) return 1;   /* L3: Off, app only */
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/grants", kai_home());
     if (under_dir(path, dir)) return 1;
@@ -887,6 +909,7 @@ int kai_path_is_control_store(const char *path) {
 int kai_path_is_policy_store(const char *path) {
     if (!path || !*path) return 0;
     if (strcmp(path, kai_policy_file()) == 0) return 1;
+    if (strcmp(path, kai_state_off_path()) == 0) return 1;   /* L3: Off, app only */
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/grants", kai_home());
     if (under_dir(path, dir)) return 1;
@@ -1076,6 +1099,8 @@ kai_egress_mode kai_policy_egress_mode(const kai_policy *p) {
 const char *kai_policy_egress_block_entry(const kai_policy *p, int i) {
     return p && i >= 0 && i < p->negress_block ? p->egress_block[i] : NULL;
 }
+
+unsigned kai_policy_storage_groups_off(const kai_policy *p) { return p ? p->storage_groups_off : 0; }
 
 kai_storage_mode kai_policy_storage_mode(const kai_policy *p) {
     return p ? p->storage_mode : KAI_STORAGE_OFF;

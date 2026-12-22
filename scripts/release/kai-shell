@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
+#
+# kai-shell: Claude Code's CLAUDE_CODE_SHELL_PREFIX (Kai 2.0, ".env: use, not
+# see"). Claude Code passes the whole command as one string in $1.
+#  - Kai's own hook runs directly.
+#  - Everything else runs through kai-mask, which hides .env values in the
+#    output (the programs still get the real values).
+#  - If kai-mask is missing or can't start, the command runs as is:
+#    a broken Kai must never break the user's shell.
+# Installed root-owned in /usr/local/libexec next to kai-hook.
+shopt -s execfail
+case "$1" in
+    # Only when the command starts with the hook (a command that merely
+    # mentions it is masked like any other; skipping masking would only lose
+    # its .env access anyway: the storage extension requires kai-mask).
+    /usr/local/libexec/kai-hook\ *|"'/usr/local/libexec/kai-hook' "*|\"/usr/local/libexec/kai-hook\"\ *) exec /bin/bash -c "$1" ;;
+esac
+M="${KAI_MASK_BIN:-/usr/local/libexec/kai-mask}"
+if [ -x "$M" ] && [ -f "$M" ]; then
+    # Only a Mach-O binary (bash would otherwise run a damaged file as a script)
+    LC_ALL=C IFS= read -r -n 4 magic < "$M" 2>/dev/null || magic=""
+    case "$magic" in
+        $'\xca\xfe\xba\xbe'|$'\xcf\xfa\xed\xfe'|$'\xce\xfa\xed\xfe') exec "$M" "$1" ;;
+    esac
+fi
+exec /bin/bash -c "$1"

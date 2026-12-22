@@ -401,6 +401,12 @@ static void check_credential_print(char **argv, int argc, void *ud) {
     if (!strcmp(b, "git") && sub[0] && !strcmp(sub[0], "credential") && sub[1] &&
         (!strcmp(sub[1], "fill") || !strcmp(sub[1], "get"))) { *what = "git credential fill"; return; }
     if (!strncmp(b, "git-credential-", 15) && sub[0] && !strcmp(sub[0], "get")) { *what = "git credential helper get"; return; }
+    /* L1: an agent's tool call naming an AI login item for security: denied here,
+     * where Kai knows it came from a tool call (the agent's own sign-in calls
+     * security directly and never passes through a hook). */
+    if (!strcmp(b, "security"))
+        for (int k = i + 1; k < argc; k++)
+            if (kai_ai_keychain_item_owner(argv[k])) { *what = "security on an AI agent's login"; return; }
     if (!strcmp(b, "security") && sub[0] &&
         (!strcmp(sub[0], "find-internet-password") || !strcmp(sub[0], "find-generic-password"))) {
         for (int k = i + 1; k < argc; k++)
@@ -412,6 +418,9 @@ static void check_credential_print(char **argv, int argc, void *ud) {
 static const char *command_prints_credential(const char *cmd) {
     const char *what = NULL;
     if (cmd) kai_shell_walk(cmd, check_credential_print, NULL, &what);
+    /* `security -i` fed from a pipe or here-doc that names an AI login item */
+    if (!what && cmd && strstr(cmd, "security") && kai_ai_keychain_item_named(cmd))
+        what = "security on an AI agent's login";
     return what;
 }
 
@@ -933,6 +942,15 @@ static int skip_exempt(const char *rule, void *ud) {
     return 1;
 }
 
+/* 2.0 ".env: use, not see": Claude Code's commands run through kai-mask, so a
+ * shell command reading .env isn't stopped here (kai-mask hides the values;
+ * the storage extension still blocks it without kai-mask). */
+static const char *g_envmask_source = NULL;
+static int skip_exempt_or_envmask(const char *rule, void *ud) {
+    if (kai_envmask_skips_rule(g_envmask_source, rule)) return 1;
+    return skip_exempt(rule, ud);
+}
+
 /* ---------- Claude Code and Codex ----------
  * Codex's hooks use the same events, input fields and decision output as
  * Claude Code (PreToolUse / PostToolUse / UserPromptSubmit, permissionDecision,
@@ -982,7 +1000,16 @@ static int repeat_count(const char *session, const char *rule, const char *subje
 }
 
 /* On the 3rd identical stop, once: tell the agent to wait for the user. */
+/* L4: a stop while Kai's app isn't running (installed, but no heartbeat for
+ * 30 s) must still point somewhere visible. */
+static void app_missing_note(char *reason, size_t n) {
+    if (!kai_app_present() || !kai_app_missing((long long)time(NULL))) return;
+    size_t L = strlen(reason);
+    snprintf(reason + L, n - L, " Kai stopped this. Open Kai to see why.");
+}
+
 static void maybe_wait_note(char *reason, size_t n, const char *session, const char *rule, const char *subject) {
+    app_missing_note(reason, n);
     if (repeat_count(session, rule, subject) != 3) return;
     size_t L = strlen(reason);
     snprintf(reason + L, n - L, kai_app_present()
@@ -1482,6 +1509,11 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             kai_strlcpy(rule, "prompt_secret", sizeof rule);
         }
     } else if (ev && (strcmp(ev, "PreToolUse") == 0)) {
+        if (kai_envmask_pretool(root, source, cwd, session)) {   /* 2.0 .env: use, not see */
+            kai_policy_free(p); cJSON_Delete(root);
+            return 0;
+        }
+        g_envmask_source = source;
         tool = cjstr(root, "tool_name");
         const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
         /* file tools: check paths */
@@ -1691,11 +1723,12 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 kai_strlcpy(rule, "screen_app_control", sizeof rule);
                 kai_strlcpy(match, capapp, sizeof match);
             } else if (kai_command_touches_protected_as(p, source, cmd, cwd, why, sizeof why,
-                                                        skip_exempt, &ex)) {
+                                                        skip_exempt_or_envmask, &ex)) {
                 decision = KAI_ACT_BLOCK;
                 kai_strlcpy(rule, why, sizeof rule);
                 say_protected(reason, sizeof reason, NULL, why, why, source, cwd);
             } else if ((strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match, why, sizeof why)) &&
+                       !(kai_envmask_active(source) && kai_mask_is_env_file(match)) &&
                        !skip_exempt("file_contents", &ex)) {
                 decision = strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK
                                ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1746,6 +1779,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
         free(alltext);
     } else if (ev && strcmp(ev, "PostToolUse") == 0) {
         note_activity(p, 0);   /* the call finished */
+        kai_envmask_posttool(root);   /* 2.0: remove a masked .env copy after its Read */
         const cJSON *out = cJSON_GetObjectItemCaseSensitive(root, "tool_response");
         sb_t b; sb_init(&b); gather_strings(out, &b, 0);
         char *txt = sb_take(&b);
@@ -2172,6 +2206,14 @@ int kai_cmd_hook(int argc, char **argv) {
     size_t len = 0;
     char *json = kai_read_stream(stdin, 8 * 1024 * 1024, &len);
     if (!json) { fprintf(stderr, "kai hook: input too large or unreadable\n"); return 1; }
+    /* L3: Kai is Off (the person quit Kai and turned protection off): allow,
+     * record nothing. Only the app's signed marker counts (kai_state_off). */
+    if (kai_state_off()) {
+        if (strcmp(agent, "cursor") == 0) printf("{}\n");   /* no opinion */
+        kai_hook_seen(agent);
+        free(json);
+        return 0;
+    }
     int rc;
     if (strcmp(agent, "claude") == 0) rc = hook_claude(json, NULL, "claude");
     else if (strcmp(agent, "codex") == 0) rc = hook_claude(json, NULL, "codex");

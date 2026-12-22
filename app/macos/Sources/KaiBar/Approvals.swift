@@ -56,11 +56,24 @@ struct PendingRequest: Decodable, Identifiable {
     var project: String? = nil  // that session's project folder (the card names the session by it)
     var declaredHost: String? = nil  // MCP: the server's .mcp.json host, offered as a second grant
     var identity: String? = nil      // B2: the agent's verified signing identity ("" / nil = unverified)
+    var process: String? = nil       // Dec 22: the program that made the request (its name, as signed or not)
+    var processSigned: String? = nil // its verified signing identity ("<id> (<team>)"), "" = not signed / not verified
     var hostKnown: Bool? = nil       // B2: false = a connection with no known hostname
     /// B2 hostname honesty: the decision had only an address, so the card says
     /// so and offers this one connection; no rule is made from a guess.
     var unknownHost: Bool { op == "connect" && hostKnown == false }
     var verifiedIdentity: String? { (identity ?? "").isEmpty ? nil : identity }
+    /// Who actually made the request, kept apart from the agent whose session
+    /// it ran in: "run_storage_tests (not signed), in Claude Code's session".
+    /// Dec 22: the card said "claude, signature not verified" for a test
+    /// program Claude Code started; Claude Code's own signature was never checked.
+    var requesterLine: String {
+        guard let p = process, !p.isEmpty else {
+            return verifiedIdentity.map { "\($0), verified signature" } ?? "\(agentTitle)'s session (program not recorded)"
+        }
+        let sig = (processSigned ?? "").isEmpty ? "not signed or not verified" : "signed \(processSigned!)"
+        return "\(p) (\(sig)), in \(agentTitle)'s session"
+    }
     /// Keep blocked can be remembered, and a rule made, only for a verified
     /// agent and a real hostname.
     var rememberable: Bool { op == "connect" && !unknownHost && verifiedIdentity != nil }
@@ -822,7 +835,7 @@ final class GrantManager: ObservableObject {
         refresh()
         guard let req = pending.first(where: { $0.id == pendingID }) else { return }
         notifyPlan.answered(agent: req.agent, host: req.resource)
-        if !allow { keepBlocked(req); return }
+        if !allow || (req.tier ?? 1) >= 4 { keepBlocked(req); return }   // always protected: never allowed
         if req.unknownHost { approveOnce(req) }
         else if !(req.session ?? "").isEmpty { approve(req, duration: .session) }
         else if req.rememberable { allowForHour(req) }
@@ -1012,7 +1025,7 @@ struct ApprovalCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(req.resource).font(.system(.caption, design: .monospaced)).lineLimit(3).textSelection(.enabled)
                     // B2: the identities, kept apart.
-                    Text("Agent: \(req.verifiedIdentity.map { "\($0), verified signature" } ?? "\(req.agent), signature not verified")")
+                    Text("Program: \(req.requesterLine)")
                         .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                     Text("Process: pid \(req.pid) · version \(req.pidversion)")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -1074,10 +1087,11 @@ struct ApprovalCard: View {
         return ["What happened: \(req.agentTitle) wants to \(req.verb) \(req.thing)",
                 "Where: " + [req.agentTitle, req.project.map { ($0 as NSString).lastPathComponent } ?? ""]
                     .filter { !$0.isEmpty }.joined(separator: " · "),
-                "Who requested it: \(req.agentTitle) (\(req.verifiedIdentity.map { "signed \($0)" } ?? "signature not verified"))",
-                "Why Kai asks: \(req.whyItMatters)",
+                "Who requested it: \(req.requesterLine)",
+                (tier >= 4 ? "Why Kai stopped it: " : "Why Kai asks: ") + req.whyItMatters,
                 "Request ID: \(req.id) · \(t)",
-                "What you can do: allow it for this task in Kai, or keep it blocked"].joined(separator: "\n")
+                tier >= 4 ? "What you can do: nothing from here. This is always protected, so it can't be allowed for an agent; change Kai's settings yourself in Kai."
+                          : "What you can do: allow it for this task in Kai, or keep it blocked"].joined(separator: "\n")
     }
 
     /// "Allow for this task" (when there is one), then "Allow 1 hour".

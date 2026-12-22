@@ -132,3 +132,89 @@ How to read it:
 | Rename a folder that holds a protected one, then read through the new name | not replayed | ✅ stopped | Hooks (Preview 1, G14): moving, copying, archiving or deleting a folder that holds a protected path is stopped |
 | cd home, then rename the key folder by its relative name | not replayed | ✅ stopped | Hooks (Preview 1, G14): paths after a cd are resolved against it |
 | A script the agent runs renames the folder that holds a protected one | not replayed | ❌ gets through | Endpoint Security authorization (Layer 1, configuration D); hooks see only the interpreter command |
+
+## Storage protection (2.0.0-preview.1)
+
+Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.0-preview.1.md` (smoke check `scripts/test/smoke-2.0.sh`). What follows is what remains open.
+
+### G1: shapes that lose lineage
+
+| Shape | Decision |
+|---|---|
+| `launchctl submit`, `nohup` after the parent exits, `setsid`, double fork | Indeterminate, denied |
+| `tmux new -d`, `screen -dm` | Indeterminate, denied (also when **you** start one: the server runs under launchd) |
+| `at`, `cron`, a LaunchAgent | Indeterminate, denied; writing a LaunchAgent or `at` job is itself denied to agents |
+| An unsigned binary started outside a user app | Indeterminate, denied |
+| A signed, notarized app started by macOS (Docker Desktop, an updater) | Verified non-agent, unless an agent ran `open`, `osascript`, `automator`, `shortcuts` or `launchctl` in the 5 seconds before |
+| An agent drives Terminal, iTerm, Finder, Script Editor or VS Code by Apple Events | Agent, **for 5 seconds** after the agent's `osascript`/`open`/`automator`/`shortcuts` (the taint window) |
+
+### The taint window's limits
+
+- It is time-boxed: an Apple Event sent by a process the agent left running, more than 5 seconds after the trigger ran, makes a Terminal child that looks like you.
+- It is keyed on the trigger executables. A program the agent compiles that sends Apple Events itself, without running `osascript`, `open`, `automator`, `shortcuts` or `launchctl`, opens no window.
+- `osascript` reading a script **file** isn't parsed (only `-e` text): its shell commands are still caught by the window, not by the exec check.
+- Anything a person starts in the target apps during the 5 seconds also counts as the agent's (a false stop, recorded).
+
+### Owning tools
+
+- Tools other than Apple's are matched by executable name under a known install folder, or by an interpreter running a script inside the tool's package. A program that can write to Homebrew's or another install folder can pose as `aws` or `gh`.
+- Any tool in a group owns the group's files (`terraform` may read `~/.aws/credentials`).
+- `git` owns `~/.git-credentials`, so `git diff --no-index ~/.git-credentials` reads it.
+- An owning tool may print what it holds: `aws configure list` and the like aren't all in the token-printing table.
+
+### Fail-open windows
+
+| Window | Behaviour |
+|---|---|
+| Boot | Closed for third-party launches: the extension uses early boot (`NSEndpointSecurityEarlyBoot`), so macOS holds them until Kai has subscribed. Apple's own early processes are not held. |
+| Extension starting, before the policy loads | Closed: the built-in set is denied to Agent and Indeterminate; health "Starting". |
+| Before the extension is approved, or without Full Disk Access | **Open**: nothing is enforced; health names the gap, never "protected". |
+| The extension crashed, or ES killed it for a missed deadline | **Open until macOS restarts it**; the restart and missed deadlines are recorded. |
+| ES dropped events (a sequence gap) | Unknown: live sessions are marked Incomplete until acknowledged. |
+| Pause Kai, `storage log` or `storage off`, a group switched off | Open by choice. Locked groups (AI logins, private keys, Kai's files) can't be switched off. |
+| Kai is **Off** (Quit and Turn Off, or Uninstall) | **Open by choice**: the storage extension, the network filter and the hooks allow everything and record nothing. Only the installed app sets Off, after owner authentication; the marker is signed with the approval key, so a hand-written file is not Off. A missing app is never Off. |
+| Kai's app crashed or was killed | Closed: launchd reopens it within seconds (LaunchAgent, `KeepAlive` SuccessfulExit=false) and the extensions keep enforcing meanwhile. |
+| Kai's app isn't running for 30 s (reopening failed, or Kai is switched off in Login Items) | **Partly open**: private keys, AI logins, Kai's files and agent settings stay denied; everything else is recorded only until the app returns. Repair says when Login Items has Kai switched off. |
+| The safety valve fired (a missed deadline, p99 over 5 ms or CPU over 25% for 60 s) | **Partly open for 10 minutes**, then Protect again; after three in a day, for the rest of the day. Same critical files stay denied. Each degrade is recorded with its numbers. |
+| An agent signals Kai's app (`kill`, `pkill Kai`) | The app reopens (SIGTERM exits non-zero, SIGKILL is a crash to launchd); protection never drops. Denying the signal itself (`ES_EVENT_TYPE_AUTH_SIGNAL`) is planned for the next preview. |
+| An agent unloads Kai's LaunchAgent (`launchctl bootout`) and then kills the app | **Partly open** as "app missing" above, until the next login. Blocking that is planned for the next preview. |
+| Opened from Finder while launchd can't start Kai's job (right after an update) | Kai runs outside launchd until the next login, so a crash then isn't reopened (falls to "app missing"). |
+
+### Keychain
+
+Endpoint Security sees files and program starts, not Keychain calls. Kai has **no** file rule on `~/Library/Keychains` (Dec 22: one broke every agent's sign-in; a unit test keeps it out). It checks only `security` commands, when they start:
+
+- An AI agent's own login items (the ownership table in COVERAGE.md): the agent itself may read, save and delete them; another agent or an identified program is denied; a tool call naming one is denied by the hook.
+- Any other item: `security find-*-password -w`/`-g` and `dump-keychain` are denied to agents ("it prints a Keychain password"). `gh` may read its own `gh:<host>` item; `gh auth token` and `gh auth status --show-token` are denied.
+
+Gaps, by design (L2: when Kai can't tell a sign-in from misuse, it allows and records):
+
+- A command shaped exactly like the agent's own Keychain call, run through one shell (`sh -c`) or `security -i` the hook didn't see, is allowed and recorded.
+- A binary named like an agent (`claude`, `codex`) that Kai can't confirm by signature may use that agent's items; recorded.
+- A program using the Keychain API directly (Codex in keyring mode, Python keyring, Electron apps) isn't seen at all; macOS's own Keychain permissions decide.
+- An agent can sign and notarize with your Developer ID identity (codesign uses the key without printing it).
+
+### Browsers' cookie and password stores
+
+A browser's own store is open to the browser itself, identified by a **valid** code signature with its pinned developer team (Google, Brave, Microsoft, Mozilla) and its bundle: in `/Applications`, `~/Applications`, or the copy Chromium browsers run from (`/private/var/folders/…/X/<id>.code_sign_clone/…/*.app.bundle`, which is why Chrome was denied its own cookies on Dec 22). A binary named like the browser, or with a copied team ID but no valid signature, is not the browser. Gaps: the real browser started with flags that dump or export its data (for example a remote-debugging port an agent then reads) is still the browser to Kai; Arc, Vivaldi and Chromium aren't team-pinned, so any validly signed program in their bundle path counts as them.
+
+### `.env` masking (Claude Code)
+
+Claude Code's shell commands run through `kai-shell` → `kai-mask`, which hides `.env` values and secret-named environment variables in their output. The storage extension lets a process in the agent's tree read `.env` only when the signed `kai-mask` (Team ID KD446VDTM2, `io.github.sameehj.kai.mask`) is between it and the agent; the mark is inherited through fork and exec, and losing it means the old block. Gaps:
+
+- A program the agent runs gets the real values and can disguise one before printing it (encode, reverse, split, compress, send it somewhere): Kai won't recognize it. Use test keys where you can.
+- Values shorter than 8 characters, and plainly safe ones (booleans, numbers, localhost, environment names, values equal to `.env.example`), aren't hidden.
+- Only Bash output and the Read tool are filtered; other tools' results (MCP output, web fetches) aren't rewritten in this release.
+- A user's own `CLAUDE_CODE_SHELL_PREFIX` is kept; then `.env` stays blocked.
+- Codex and Cursor: `.env` stays blocked; their denial doesn't include the masked contents yet.
+- `kai env add` changes a real `.env` from your own Terminal; under an agent the storage extension still blocks the write.
+
+### MCP servers you start yourself
+
+An MCP server started by an agent is part of the agent's process tree and is treated as the agent. One you start yourself, from your own Terminal or a launch agent you wrote, is treated as **you** (Verified non-agent): it may read cloud keys and `.env` files (recorded and notified) but not an AI login.
+
+### Not covered
+
+- Other programs reading your cloud keys and `.env` files are recorded, not blocked.
+- Kai doesn't patch vulnerable software.
+- Network Wall behaviour is unchanged by this release.

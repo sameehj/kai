@@ -37,6 +37,7 @@ int kai_cmd_policy(int argc, char **argv);
 int kai_cmd_log_show(int argc, char **argv);
 int kai_cmd_report(int argc, char **argv);
 int kai_cmd_storaged(int argc, char **argv);
+int kai_cmd_storage(int argc, char **argv);
 int kai_cmd_grant(int argc, char **argv);
 int kai_cmd_grants(int argc, char **argv);
 int kai_cmd_sessions(int argc, char **argv);
@@ -227,6 +228,7 @@ static void usage(void) {
         "  kai gateway [--port N]            run the local AI gateway\n"
         "  kai agent-of <pid>                is this process an agent, or under one?\n"
         "  kai storaged                      preview storage-wall decisions (sudo eslogger open | kai storaged)\n"
+        "  kai storage group list|<key> on|off  Files protection groups (changes are made in Kai)\n"
         "  kai log [tail|show|verify]        audit log: raw, in words, or check it\n"
         "  kai report <id>                   report a false positive (ids: kai log show)\n"
         "  kai version\n", KAI_VERSION);
@@ -240,6 +242,13 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "hook") == 0) return kai_cmd_hook(rest, restv);
     if (strcmp(cmd, "install") == 0) return kai_cmd_install(rest, restv);
     if (strcmp(cmd, "uninstall") == 0) return kai_cmd_uninstall(rest, restv);
+    /* 2.0 ".env: use, not see" */
+    if (strcmp(cmd, "env") == 0) return kai_cmd_env(rest, restv);
+    if (strcmp(cmd, "envmask-settings") == 0 && rest > 0) {   /* the app does this when it opens; for tests */
+        if (!strcmp(restv[0], "install")) return kai_envmask_settings_install();
+        if (!strcmp(restv[0], "remove")) return kai_envmask_settings_remove();
+        return 2;
+    }
     if (strcmp(cmd, "scan") == 0) return cmd_scan(rest, restv);
     if (strcmp(cmd, "redact") == 0) return cmd_redact();
     if (strcmp(cmd, "init") == 0) return cmd_init();
@@ -255,6 +264,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "log") == 0) return cmd_log(rest, restv);
     if (strcmp(cmd, "report") == 0) return kai_cmd_report(rest, restv);
     if (strcmp(cmd, "storaged") == 0) return kai_cmd_storaged(rest, restv);
+    if (strcmp(cmd, "storage") == 0) return kai_cmd_storage(rest, restv);
     if (strcmp(cmd, "grant") == 0) return kai_cmd_grant(rest, restv);
     if (strcmp(cmd, "grants") == 0) return kai_cmd_grants(rest, restv);
     if (strcmp(cmd, "sessions") == 0) return kai_cmd_sessions(rest, restv);

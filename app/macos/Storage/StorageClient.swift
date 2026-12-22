@@ -21,6 +21,14 @@
 // delivered; every auth event is always answered; an unresolved path is
 // allowed (a bug can't wedge I/O); only Kai's own code-signed processes are
 // exempt; when storage protection is off we unsubscribe entirely.
+//
+// 2.0 Storage Wall slice (decisions in src/storage_wall.c, unit-tested):
+// every non-Kai process is attributed Agent / Verified non-agent /
+// Indeterminate; Agent and Indeterminate are denied the built-in protected
+// set (an unknown process is no longer allowed by default). Until a policy
+// loads the wall is up and denying (G5), health says "Starting", and a failed
+// reload never turns it off. ES sequence gaps, restarts and missed deadlines
+// are recorded. Records carry a fingerprint, never the path.
 import EndpointSecurity
 import Foundation
 import KaiCore
@@ -41,6 +49,30 @@ final class StorageClient {
     private var filter: Filter = .none
     private var fsSubscribed = false              // are the file auth events live?
     private var profiling = false                 // ES-handler timing profiler on?
+
+    // MARK: 2.0 Storage Wall slice state (decisions live in src/storage_wall.c)
+    // G5: no policy yet -> the built-in set is enforced (deny Agent and
+    // Indeterminate) and health says "Starting", never "Protected".
+    private var policyLoaded = false
+    private var storageGroupsOff: UInt32 = 0      // §3 groups the person switched off (policy storage_off)
+    private var esState = "starting"              // "connected" | "not_permitted" | "starting"
+    private var seqState = kai_seq_state()        // global_seq_num gap tracking
+    private var incompleteSessions = Set<String>()
+    private var deadlineMisses: UInt64 = 0
+    private var lastDeadlineAudit = Date.distantPast
+    // pid -> (pidversion, attribution, anchor, system service): lineage verdicts
+    private var attrCache: [pid_t: (pidv: UInt32, attr: Int32, system: Bool)] = [:]
+    private var identityAllowList = ""            // ~/.kai/storage-allow, refreshed off the hot path
+    private var sliceRecordSeen: [String: Date] = [:]   // dedupe allow+record events
+    private static let runMarker = "/var/run/kai-storage.run"   // cleared by a reboot
+    // 2.0 §2 taint window: an agent's osascript/open/automator/shortcuts/launchctl
+    // makes the target app's new children Agent for 5 s (kai_taint_*).
+    private var taint: kai_taint_table = { var t = kai_taint_table(); kai_taint_init(&t); return t }()
+    private var taintedPids: [pid_t: String] = [:]   // pid -> agent, inherited at fork, kept across exec
+    /// 2.0 ".env: use, not see": processes running under a verified kai-mask
+    /// (Team ID + exact signing id), inherited at fork, kept across exec.
+    private var maskedPids = Set<pid_t>()
+    private var pidSid: [pid_t: String] = [:]        // pid -> signing id (parents of new processes)
 
     // Mirror of enum kai_prof_stage (kai.h), as Int32 so we don't depend on how
     // the C enum imports. Stage timings feed the lock-free C aggregator.
@@ -75,6 +107,7 @@ final class StorageClient {
         ES_EVENT_TYPE_AUTH_CLONE, ES_EVENT_TYPE_AUTH_EXCHANGEDATA,
         ES_EVENT_TYPE_AUTH_COPYFILE,   // copying a secret out
         ES_EVENT_TYPE_AUTH_READDIR,    // enumerating a protected directory
+        ES_EVENT_TYPE_AUTH_EXEC,       // 2.0: token-printing commands, taint triggers (authorizeExec)
     ]
     private let lifecycleEvents: [es_event_type_t] = [
         ES_EVENT_TYPE_NOTIFY_EXEC, ES_EVENT_TYPE_NOTIFY_FORK, ES_EVENT_TYPE_NOTIFY_EXIT,
@@ -108,8 +141,14 @@ final class StorageClient {
     // MARK: lifecycle
 
     func start() {
+        // 2.0 early boot (NSEndpointSecurityEarlyBoot): macOS holds third-party
+        // launches until this client subscribes, under ES deadlines. So connect
+        // and subscribe FIRST, before any slow framework (SystemConfiguration,
+        // file I/O, date formatting). G5: with no policy yet the wall is up and
+        // denying the built-in set to Agent and Indeterminate ("Starting").
+        connect()
         adoptConsoleUser()
-        reloadPolicy(force: true)
+        recordStart()
         // A launchd system extension inherits no shell env, so the dev/benchmark
         // selector is read from a file the user controls: ~/.kai/storage_filter
         // containing one word (none | process | path). Default: none.
@@ -126,8 +165,13 @@ final class StorageClient {
         // separate from the filter selector above, never auto-enabled.
         profiling = FileManager.default.fileExists(atPath: home + "/.kai/storage_timing")
         kai_prof_reset(); kai_prof_set_enabled(profiling ? 1 : 0)
-        dlog("start: euid=\(geteuid()) adoptedUID=\(userUID) mode=\(modeName) filter=\(filter) profiling=\(profiling)")
-        connect()
+        // G5 fail-safe: connect (and subscribe) BEFORE the policy loads, so
+        // there is no window where the wall is up but allowing everything.
+        // Until a policy loads, the built-in set is denied to Agent and
+        // Indeterminate processes and health says "Starting".
+        if filter == .path, let c = client { setupPathMuting(c) }
+        reloadPolicy(force: true)
+        dlog("start: euid=\(geteuid()) adoptedUID=\(userUID) mode=\(modeName) filter=\(filter) profiling=\(profiling) policyLoaded=\(policyLoaded)")
         scheduleTimingExport()
         #if KAI_STORAGE_ENFORCE
         openGrantStore()
@@ -152,9 +196,91 @@ final class StorageClient {
     private var pausedStorage = false   // refreshed off the hot path (health timer)
     private var pausedSessions = Set<String>()   // S6: per-session pause, refreshed off the hot path
 
+    // MARK: lifecycle (L3/L4) and safety valve (ship-live §1), refreshed off the hot path
+    private var stateOff = false           // the app's signed Off marker: allow all, record nothing
+    private var appMissing = false         // no app heartbeat for 30 s while a user is logged in
+    private var appMissingSince: Int64 = 0
+    private var valve: kai_valve = { var v = kai_valve(); kai_valve_init(&v); return v }()
+    private var recordOnly = false         // valve degraded or app missing: only critical files denied
+    private var lastCPU: (wall: Double, cpu: Double)? = nil
+    private var lastP50 = 0.0, lastP99 = 0.0, lastCPUPct = 0.0
+
+    /// Lifecycle and valve state, once per health tick. Records a change with
+    /// its numbers (never a path or a process).
+    private func refreshLifecycle(now: Int64, deadlineMissesTotal: UInt64) {
+        let off = kai_state_off() != 0
+        if off != stateOff {
+            stateOff = off
+            dlog("state: \(off ? "Off (allow all, record nothing)" : "On")")
+        }
+        // The app's heartbeat. "Logged in" = the console user this extension adopted.
+        let missing = userUID != 0 && kai_app_missing(now) != 0
+        if missing != appMissing {
+            appMissing = missing
+            if missing {
+                appMissingSince = now
+                _ = kai_audit("storage", "lifecycle", "note", "app_missing",
+                              "Kai's app isn't running. Private keys and AI logins stay protected; everything else is recorded only until Kai opens.")
+            } else {
+                _ = kai_audit("storage", "lifecycle", "note", "app_back",
+                              "Kai's app is back after \(max(0, now - appMissingSince)) s. Full protection again.")
+            }
+            giveAuditToUser()
+        }
+        // Self-measurement: rolling p99 response time, CPU, deadline misses.
+        var ru = rusage()
+        getrusage(RUSAGE_SELF, &ru)
+        let cpu = Double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) +
+                  Double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6
+        let wall = Date().timeIntervalSince1970
+        var cpuPct = 0.0
+        if let l = lastCPU, wall > l.wall { cpuPct = (cpu - l.cpu) / (wall - l.wall) * 100.0 }
+        lastCPU = (wall, cpu)
+        let p99 = kai_lat_p99_ms(now), p50 = kai_lat_p50_ms(now)
+        let day = (now + Int64(TimeZone.current.secondsFromGMT())) / 86400
+        lock.lock()
+        let changed = kai_valve_tick(&valve, now, day, p99, cpuPct, deadlineMissesTotal) == 1
+        let v = valve
+        lastP50 = p50; lastP99 = p99; lastCPUPct = cpuPct
+        recordOnly = valve.mode != Int32(KAI_VALVE_PROTECT) || appMissing
+        lock.unlock()
+        if changed {
+            let reason = withUnsafeBytes(of: v.last_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            let nums = String(format: "p99 %.1f ms, CPU %.0f%%, deadline misses %llu", v.last_p99_ms, v.last_cpu_pct, deadlineMissesTotal)
+            switch v.mode {
+            case Int32(KAI_VALVE_PROTECT):
+                _ = kai_audit("storage", "lifecycle", "note", "valve_protect", "Storage protection is back to Protect.")
+            case Int32(KAI_VALVE_STUCK):
+                _ = kai_audit("storage", "lifecycle", "note", "valve_stuck",
+                              "Storage protection paused itself a third time today (\(reason): \(nums)). It records only until tomorrow; keys and AI logins stay protected. Open Repair.")
+            default:
+                _ = kai_audit("storage", "lifecycle", "note", "valve_degraded",
+                              "Storage protection paused itself to keep your Mac fast (\(reason): \(nums)). Records only for 10 minutes; keys and AI logins stay protected.")
+            }
+            giveAuditToUser()
+        }
+    }
+
+    /// The valve's part of the health JSON and Copy diagnostics: numbers only.
+    private func valveJSON(now: Int64) -> String {
+        lock.lock(); let v = valve, missing = appMissing, off = stateOff
+        let p50 = lastP50, p99 = lastP99, cpu = lastCPUPct; lock.unlock()
+        let reason = withUnsafeBytes(of: v.last_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        let mode = v.mode == Int32(KAI_VALVE_STUCK) ? "stuck" : v.mode == Int32(KAI_VALVE_DEGRADED) ? "degraded" : "protect"
+        let state = off ? "Off" : String(cString: kai_state_word(kai_state_current(now)))
+        return "\"state\":\"\(state)\",\"app_missing\":\(missing)," +
+               "\"valve\":{\"mode\":\"\(mode)\",\"degrades_today\":\(v.degrades_today)," +
+               "\"degraded_until\":\(v.degraded_until),\"last_at\":\(v.last_at),\"last_reason\":\"\(reason)\"," +
+               String(format: "\"last_p99_ms\":%.2f,\"last_cpu_pct\":%.1f},", v.last_p99_ms, v.last_cpu_pct) +
+               String(format: "\"auth_p50_ms\":%.3f,\"auth_p99_ms\":%.3f,\"cpu_pct\":%.1f,", p50, p99, cpu) +
+               "\"auth_count_60s\":\(kai_lat_count(now)),"
+    }
+
     private func writeHealth() {
         let now = Int64(Date().timeIntervalSince1970)
         pausedStorage = kai_wall_paused("storage", now) != 0
+        lock.lock(); let dm = deadlineMisses; lock.unlock()
+        refreshLifecycle(now: now, deadlineMissesTotal: dm)
         #if KAI_STORAGE_ENFORCE
         // Refresh the paused-session set from the current sessions (bounded file
         // reads, off the hot path — authorize() only consults the cached set).
@@ -178,10 +304,42 @@ final class StorageClient {
         // B4: which policy this wall runs, so status can tell current from stale.
         var fp = [CChar](repeating: 0, count: 16)
         kai_policy_fingerprint(&fp, fp.count)
+        // 2.0 slice: retry a policy that hasn't loaded (fail-safe until then),
+        // refresh the identity allows, and clear a sequence gap the person
+        // acknowledged (touch ~/.kai/storage-gap-ack; Repair will do it).
+        if !policyLoaded { reloadPolicy(force: true) }
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let allow = (try? String(contentsOfFile: home + "/.kai/storage-allow", encoding: .utf8)) ?? ""
+        lock.lock(); identityAllowList = allow; lock.unlock()
+        if let at = (try? FileManager.default.attributesOfItem(atPath: home + "/.kai/storage-gap-ack"))?[.modificationDate] as? Date {
+            lock.lock()
+            if seqState.gap_open != 0 && Int64(at.timeIntervalSince1970) >= seqState.gap_since {
+                kai_seq_clear(&seqState); incompleteSessions.removeAll()
+                lock.unlock()
+                _ = kai_audit("storage", "lifecycle", "note", "seq_gap_cleared", "missed file events acknowledged")
+            } else { lock.unlock() }
+        }
+        lock.lock()
+        var hin = kai_sw_health_in(es_connected: esState == "connected" ? 1 : 0,
+                                   not_permitted: esState == "not_permitted" ? 1 : 0,
+                                   policy_loaded: policyLoaded ? 1 : 0, mode: Int32(mode.rawValue),
+                                   gap_open: seqState.gap_open, paused: pausedStorage ? 1 : 0)
+        let gaps = seqState.gaps, missed = seqState.missed_total, gapOpen = seqState.gap_open != 0
+        let incomplete = incompleteSessions.sorted().map { "\"\($0)\"" }.joined(separator: ",")
+        let dmiss = deadlineMisses
+        lock.unlock()
+        var tone: Int32 = 0
+        let healthWord = String(cString: kai_sw_health_text(&hin, &tone))
         let json = "{\"wall\":\"storage\",\"mode\":\"\(modeName)\",\"enforcing\":\(enforcing)," +
+                   "\"health\":\"\(healthWord)\",\"tone\":\(tone),\"policy_loaded\":\(policyLoaded)," +
+                   "\"es\":\"\(esState)\",\"seq_gaps\":\(gaps),\"missed_events\":\(missed)," +
+                   "\"gap_open\":\(gapOpen),\"incomplete_sessions\":[\(incomplete)]," +
+                   "\"deadline_misses\":\(dmiss),\"default_on\":\(kai_sw_default_on() != 0)," +
+                   "\"test_home\":\(kai_sw_test_home() != nil)," +
                    "\"policy\":\"\(String(cString: fp))\"," +
                    "\"filter\":\"\(filter)\",\"grant_generation\":\(gen)," +
                    "\"paused\":\(pausedStorage),\"paused_sessions\":[\(pausedList)]," +
+                   valveJSON(now: now) +
                    "\"ts\":\(Int(Date().timeIntervalSince1970))}"
         writeFileNoFollow("/tmp/kai-storage-health.json", Array(json.utf8), append: false)
     }
@@ -312,10 +470,16 @@ final class StorageClient {
         if !sess.sid.isEmpty { sessionField = "\"session\":\"\(esc(sess.sid))\"," }
         if !sess.project.isEmpty { sessionField += "\"project\":\"\(esc(sess.project))\"," }
         #endif
+        // The program itself, by name and verified signing identity (never a path).
+        let procName = (path(proc.pointee.executable) as NSString).lastPathComponent
+        let signed = strength == 2 && !esString(proc.pointee.team_id).isEmpty
+            ? "\(esString(proc.pointee.signing_id)) (\(esString(proc.pointee.team_id)))"
+            : (strength == 2 && proc.pointee.is_platform_binary ? "\(esString(proc.pointee.signing_id)) (Apple)" : "")
+        let procField = "\"process\":\"\(esc(procName))\",\"processSigned\":\"\(esc(signed))\","
         let json = "{\"id\":\"\(id)\",\"agent\":\"\(esc(agent))\",\"pid\":\(pid(proc))," +
                    "\"pidversion\":\(UInt64(token.val.7)),\"strength\":\(strength)," +
                    "\"resource\":\"\(esc(p))\",\"op\":\"\(esc(opStr))\",\"tier\":\(tier)," +
-                   noteField + sessionField +
+                   noteField + sessionField + procField +
                    "\"ts\":\(Int(Date().timeIntervalSince1970))}"
         let fp = dir + "/" + id + ".json"
         writeFileNoFollow(fp, Array(json.utf8), append: false)
@@ -543,27 +707,41 @@ final class StorageClient {
     private func connect() {
         var c: OpaquePointer?
         let res = es_new_client(&c) { [weak self] _, msg in self?.handle(msg) }
-        dlog("es_new_client result=\(res.rawValue)")
         guard res == ES_NEW_CLIENT_RESULT_SUCCESS, let c else {
             if res == ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED {
+                esState = "not_permitted"
                 dlog("NOT_PERMITTED — grant Kai Full Disk Access. Retrying in 5s.")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.connect() }
             }
             return
         }
         client = c
+        esState = "connected"
+        // Mute this process: the client reads files itself (key-material check
+        // for *.pem / *.key), and its own AUTH events must never queue behind
+        // the message it is answering.
+        var selfToken = audit_token_t()
+        var size = mach_msg_type_number_t(MemoryLayout<audit_token_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &selfToken) { tp in
+            tp.withMemoryRebound(to: integer_t.self, capacity: Int(size)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_AUDIT_TOKEN), $0, &size)
+            }
+        }
+        if kr == KERN_SUCCESS { _ = es_mute_process(c, &selfToken) }
         // Lifecycle is always on, in every mode, so classification and identity
         // transitions are never missed.
         _ = es_subscribe(c, lifecycleEvents, UInt32(lifecycleEvents.count))
-        if filter == .path { setupPathMuting(c) }
         syncSubscription()
+        dlog("es_new_client: connected and subscribed")   // logged after the first subscription (early boot)
     }
 
     /// Subscribe the file auth events when protection is on; unsubscribe them
     /// when it's off, so "off" truly costs nothing. Called on policy reloads.
     private func syncSubscription() {
         guard let c = client else { return }
-        let wantOn = (mode != KAI_STORAGE_OFF)
+        // G5: until a policy loads, the wall is on (fail-safe), whatever the
+        // last mode was; a loaded policy then decides.
+        let wantOn = kai_sw_effective_mode(policyLoaded ? 1 : 0, Int32(mode.rawValue)) != Int32(KAI_STORAGE_OFF.rawValue)
         #if !KAI_STORAGE_ENFORCE
         // A non-enforcing build only observes opens; never subscribe auth events.
         if wantOn && !fsSubscribed { _ = es_subscribe(c, [ES_EVENT_TYPE_NOTIFY_OPEN], 1); fsSubscribed = true }
@@ -586,8 +764,10 @@ final class StorageClient {
     /// have no fixed prefix and are therefore NOT covered in this mode.
     private func setupPathMuting(_ c: OpaquePointer) {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let prefixes = ["/.ssh", "/.aws", "/.kai", "/.config/gcloud", "/.claude", "/.cursor", "/.codex"]
-            .map { home + $0 }
+        let prefixes = ["/.ssh", "/.aws", "/.kai", "/.config/gcloud", "/.claude", "/.cursor", "/.codex",
+                        "/.kube", "/.azure", "/.gemini", "/Library/LaunchAgents", "/.zshrc", "/.zprofile",
+                        "/.bashrc", "/.bash_profile", "/.profile"]
+            .map { home + $0 } + ["/etc/codex", "/private/etc/codex", "/Library/Application Support/Kai"]
         es_invert_muting(c, ES_MUTE_INVERSION_TYPE_TARGET_PATH)
         for p in prefixes { _ = es_mute_path(c, p, ES_MUTE_PATH_TYPE_TARGET_PREFIX) }
         dlog("path filter: inverted target-path muting to \(prefixes.count) prefixes")
@@ -596,11 +776,26 @@ final class StorageClient {
     private func reloadPolicy(force: Bool) {
         lock.lock()
         if !force && Date().timeIntervalSince(policyLoadedAt) < 2 { lock.unlock(); return }
+        // G5: a policy that fails to load never replaces the one in force and
+        // never turns the wall off (it used to: a NULL policy read as "off" and
+        // unsubscribed every file event - fail-open). With no policy at all yet,
+        // the wall stays in its fail-safe "Starting" state.
+        var err = [CChar](repeating: 0, count: 256)
+        guard let np = kai_policy_load(nil, &err, err.count) else {
+            policyLoadedAt = Date()
+            let had = policy != nil
+            lock.unlock()
+            dlog("policy load failed (\(String(cString: err))); " + (had ? "keeping the previous policy" : "fail-safe: Starting, built-in set denied"))
+            if !had { syncSubscription() }
+            return
+        }
         if let p = policy { kai_policy_free(p) }
-        policy = kai_policy_load(nil, nil, 0)
+        policy = np
         let newMode = kai_policy_storage_mode(policy)
-        let changed = newMode != mode
+        storageGroupsOff = kai_policy_storage_groups_off(policy)
+        let changed = newMode != mode || !policyLoaded
         mode = newMode
+        policyLoaded = true
         policyLoadedAt = Date()
         lock.unlock()
         if changed { syncSubscription() }
@@ -620,11 +815,15 @@ final class StorageClient {
         path(dir) + "/" + esString(name)
     }
 
-    private func isKaiOwnProcess(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+    /// Kai's own components by signing identity only (Team ID + exact signing
+    /// id, valid signature; kai_component_of): never a name, path or pid.
+    private func kaiComponent(_ proc: UnsafeMutablePointer<es_process_t>) -> Int32 {
         let flags = proc.pointee.codesigning_flags
-        let csValid: UInt32 = 0x1, csAdhoc: UInt32 = 0x2
-        guard (flags & csValid) != 0, (flags & csAdhoc) == 0 else { return false }
-        return esString(proc.pointee.team_id) == "KD446VDTM2"
+        let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        return kai_component_of(esString(proc.pointee.signing_id), esString(proc.pointee.team_id), valid)
+    }
+    private func isKaiOwnProcess(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+        kaiComponent(proc) != Int32(KAI_COMP_NONE)
     }
 
     /// Returns the agent name, "" for a positively-classified non-agent, or nil
@@ -632,6 +831,7 @@ final class StorageClient {
     private func classify(_ proc: UnsafeMutablePointer<es_process_t>) -> String? {
         let p = pid(proc)
         lock.lock()
+        if let t = taintedPids[p] { lock.unlock(); return t }   // 2.0: taint window
         if let cached = agentCache[p] { lock.unlock(); return cached }
         let pol = policy
         lock.unlock()
@@ -705,14 +905,35 @@ final class StorageClient {
     // MARK: event handling
 
     private func handle(_ msg: UnsafePointer<es_message_t>) {
+        // G5: a gap in ES's global sequence number means the kernel dropped
+        // events for this client: what happened then is unknown.
+        if msg.pointee.version >= 4 { observeSeq(msg.pointee.global_seq_num) }
+        // L3: Kai is Off (the person quit Kai and turned protection off). Allow
+        // every check and record nothing; process tracking (NOTIFY) continues so
+        // attribution is right the moment Kai is On again.
+        if stateOff {
+            if msg.pointee.action_type == ES_ACTION_TYPE_AUTH, let c = client {
+                if msg.pointee.event_type == ES_EVENT_TYPE_AUTH_OPEN { es_respond_flags_result(c, msg, .max, false) }
+                else { es_respond_auth_result(c, msg, ES_AUTH_RESULT_ALLOW, false) }
+                checkDeadline(msg)
+                return
+            }
+            if msg.pointee.event_type == ES_EVENT_TYPE_NOTIFY_OPEN { return }
+        }
         switch msg.pointee.event_type {
         case ES_EVENT_TYPE_NOTIFY_EXEC:
             let target = msg.pointee.event.exec.target
             let p = pid(target)
-            lock.lock(); agentCache[p] = nil; lock.unlock()   // re-exec: drop stale verdict
+            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
+            noteTaintExec(target)
+            noteMaskExec(target)
             if !isKaiOwnProcess(target) {
                 let v = classify(target)                      // agent name, "" non-agent, nil unknown
-                if filter == .process, let v { muteFS(target, v.isEmpty) }
+                // Mute only a VERIFIED non-agent: an Indeterminate process
+                // (launchd-detached, broken lineage) must stay visible.
+                if filter == .process, let v {
+                    muteFS(target, v.isEmpty && attribution(target, agentName: v).attr == Int32(KAI_ATTR_VERIFIED.rawValue))
+                }
                 #if KAI_STORAGE_ENFORCE
                 if let v, !v.isEmpty {
                     mintSession(target, agent: v)                  // agents get/inherit a session
@@ -729,6 +950,7 @@ final class StorageClient {
         case ES_EVENT_TYPE_NOTIFY_FORK:
             let parent = pid(msg.pointee.process)
             let child = pid(msg.pointee.event.fork.child)
+            noteTaintFork(msg, parent: parent, child: child)
             lock.lock()
             if let v = agentCache[parent] { agentCache[child] = v }
             #if KAI_STORAGE_ENFORCE
@@ -747,10 +969,15 @@ final class StorageClient {
             // Do NOT mute the child here: a fresh pid is unknown until it execs.
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
-            lock.lock(); agentCache[p] = nil; lock.unlock()
+            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil
+            maskedPids.remove(p); lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
             #endif
+        case ES_EVENT_TYPE_AUTH_EXEC:
+            let allow = authorizeExec(msg)
+            if let c = client { es_respond_auth_result(c, msg, allow ? ES_AUTH_RESULT_ALLOW : ES_AUTH_RESULT_DENY, false) }
+            checkDeadline(msg)
         case ES_EVENT_TYPE_NOTIFY_OPEN:
             _ = authorize(msg, paths: [path(msg.pointee.event.open.file)], op: "open", enforce: false, write: false)
         case ES_EVENT_TYPE_AUTH_OPEN:
@@ -763,6 +990,7 @@ final class StorageClient {
                                   creating: creating, timed: profiling, t0: t0, tPaths: tPaths)
             let tResp = profiling ? nowTicks() : 0
             if let c = client { es_respond_flags_result(c, msg, allow ? .max : 0, false) }
+            checkDeadline(msg)
             finishTiming(msg, t0: t0, tResp: tResp)
         default:
             let t0 = profiling ? nowTicks() : 0
@@ -777,6 +1005,7 @@ final class StorageClient {
                                   creating: op == "create", timed: profiling, t0: t0, tPaths: tPaths)
             let tResp = profiling ? nowTicks() : 0
             if let c = client { es_respond_auth_result(c, msg, allow ? ES_AUTH_RESULT_ALLOW : ES_AUTH_RESULT_DENY, false) }
+            checkDeadline(msg)
             finishTiming(msg, t0: t0, tResp: tResp)
         }
     }
@@ -879,7 +1108,7 @@ final class StorageClient {
             for p in paths where !p.isEmpty {
                 var cwhy = [CChar](repeating: 0, count: 256)
                 if kai_path_protected(cpol, p, nil, &cwhy, cwhy.count) == 1,
-                   kai_component_may_touch(signer, underAgent ? 1 : 0, cwhy) == 0 {
+                   kai_component_access(kaiComponent(proc), underAgent ? 1 : 0, cwhy, write ? 1 : 0) == 0 {
                     dlog("BLOCK \(op) component \(signer) pid \(pid(proc)) \(p)")
                     auditKaiComponent(signer: signer, exe: exe, pid: pid(proc), op: op, path: p,
                                       why: "kai-component-own-state-only: " + String(cString: cwhy))
@@ -908,6 +1137,13 @@ final class StorageClient {
         }
         let agentName = classify(proc)
         if timed { prof(.classify, tClassify, nowTicks()) }
+        // 2.0 Storage Wall slice: the built-in protected set, for EVERY
+        // non-Kai process, with three-state attribution. Agent and
+        // Indeterminate are denied; a Verified non-agent is allowed (recorded,
+        // notified) except for another agent's login.
+        var sliceCleared = Set<String>()
+        if !sliceAuthorize(msg, proc: proc, paths: paths, op: op, write: write, enforce: enforce,
+                           agentName: agentName, cleared: &sliceCleared) { return false }
         guard let agent = agentName, !agent.isEmpty else { return true }
         #if KAI_STORAGE_ENFORCE
         ensureSession(proc, agent: agent)
@@ -917,7 +1153,7 @@ final class StorageClient {
         var why = [CChar](repeating: 0, count: 256)
         let tPolicy = timed ? nowTicks() : 0
         let eventOp = (op == "open" && write) ? "write-open" : op
-        for p in paths where !p.isEmpty {
+        for p in paths where !p.isEmpty && !sliceCleared.contains(p) {
             // Protect check over the ONE coherent snapshot: the grant store's
             // reloaded policy when it is open (enforce builds), else self.policy.
             var hit = false
@@ -968,9 +1204,10 @@ final class StorageClient {
                 // auto-resume): soft blocks go through, logged. Never-tier
                 // (Kai's home, the hook settings) still blocks, as the hooks
                 // and a session pause do.
-                if pausedStorage && kai_rule_is_builtin(why) == 0 {
+                lock.lock(); let ro = recordOnly; lock.unlock()
+                if (pausedStorage || ro) && kai_rule_is_builtin(why) == 0 {
                     audit(decision: "would-block", agent: agent, op: eventOp, path: p,
-                          why: reason + " (Kai paused)")
+                          why: reason + (pausedStorage ? " (Kai paused)" : " (recording only for now)"))
                     return true
                 }
                 if enforce && mode == KAI_STORAGE_BLOCK {
@@ -1016,6 +1253,525 @@ final class StorageClient {
         return true
     }
 
+    // MARK: 2.0 Storage Wall slice
+
+    /// Agent / Verified non-agent / Indeterminate for this process. An agent
+    /// by the existing classifier (incl. "(delegated)") is Agent; otherwise the
+    /// lineage decides (kai_attribute): only a chain from a user-facing app
+    /// with no agent is Verified. A process Kai can't read is Indeterminate.
+    private func attribution(_ proc: UnsafeMutablePointer<es_process_t>, agentName: String?) -> (attr: Int32, system: Bool) {
+        if let a = agentName, !a.isEmpty { return (Int32(KAI_ATTR_AGENT.rawValue), false) }
+        if agentName == nil { return (Int32(KAI_ATTR_INDETERMINATE.rawValue), false) }
+        let p = pid(proc)
+        let pidv = UInt32(proc.pointee.audit_token.val.7)
+        lock.lock()
+        if let c = attrCache[p], c.pidv == pidv { lock.unlock(); return (c.attr, c.system) }
+        let pol = policy
+        lock.unlock()
+        var nodes = [kai_lineage_node](repeating: kai_lineage_node(), count: 32)
+        var complete: Int32 = 0
+        let n = Int(kai_lineage_collect(pol, p, &nodes, 32, &complete))
+        if n > 0 {
+            // The subject's facts from ES itself (not a racy re-read).
+            nodes[0].ppid = proc.pointee.ppid
+            nodes[0].original_ppid = proc.pointee.original_ppid
+            let flags = proc.pointee.codesigning_flags
+            nodes[0].cs_valid = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+            nodes[0].platform = proc.pointee.is_platform_binary ? 1 : 0
+            setC(&nodes[0].signing_id, esString(proc.pointee.signing_id))
+            setC(&nodes[0].team, esString(proc.pointee.team_id))
+            setC(&nodes[0].exe, path(proc.pointee.executable))
+        }
+        if n > 0 {
+            // 2.0 §2: the top of the chain (launchd's child) for kai_sw_launch_verified.
+            // Notarized ~ Developer ID (team) + valid signature (+ hardened runtime
+            // when ES gave us the flags): Gatekeeper enforced notarization when the
+            // app was first opened. Checked from facts already in hand; no Security
+            // framework call on the auth path.
+            let top = n - 1
+            var notarized = nodes[top].cs_valid != 0 && cString(nodes[top].team) != ""
+            if top == 0 { notarized = notarized && (proc.pointee.codesigning_flags & 0x10000) != 0 }
+            nodes[top].notarized = notarized ? 1 : 0
+            lock.lock()
+            for i in 0..<n where taintedPids[pid_t(nodes[i].pid)] != nil { nodes[i].tainted = 1 }
+            lock.unlock()
+        }
+        var r = kai_attr_result()
+        let a = kai_attribute(&nodes, Int32(n), complete, &r)
+        let out = (a, r.system_service != 0)
+        lock.lock()
+        if attrCache.count > 8192 { attrCache.removeAll() }
+        attrCache[p] = (pidv, a, out.1)
+        lock.unlock()
+        return out
+    }
+
+    // MARK: 2.0 exec checks and the taint window
+
+    private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// Run body with argv as a C string array.
+    private func withCArgs<R>(_ args: [String], _ body: (UnsafeMutablePointer<UnsafePointer<CChar>?>, Int32) -> R) -> R {
+        let dup = args.map { strdup($0) }
+        defer { dup.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = dup.map { UnsafePointer($0) }
+        return ptrs.withUnsafeMutableBufferPointer { body($0.baseAddress!, Int32(args.count)) }
+    }
+
+    /// A new process forked: inherit a taint, or match the window (its parent is
+    /// a target app, or launchd for apps LaunchServices starts).
+    /// kai-mask started (verified by signature only): its pid and everything it
+    /// runs carry the mark. Any other exec keeps the mark it inherited.
+    private func noteMaskExec(_ target: UnsafeMutablePointer<es_process_t>) {
+        let flags = target.pointee.codesigning_flags
+        let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        guard kai_is_mask_identity(esString(target.pointee.signing_id), esString(target.pointee.team_id), valid) == 1
+        else { return }
+        let p = pid(target)
+        lock.lock(); maskedPids.insert(p); lock.unlock()
+    }
+
+    private func noteTaintFork(_ msg: UnsafePointer<es_message_t>, parent: pid_t, child: pid_t) {
+        lock.lock()
+        if maskedPids.contains(parent) { maskedPids.insert(child) }   // 2.0: the kai-mask mark
+        if let t = taintedPids[parent] { taintedPids[child] = t; lock.unlock(); return }
+        let active = taint.n > 0
+        lock.unlock()
+        guard active else { return }
+        let psid = esString(msg.pointee.process.pointee.signing_id)
+        matchTaint(child: child, parentSid: psid, parentIsLaunchd: parent == 1, sid: "")
+    }
+
+    /// A process exec'd: remember its signing id; a launchd child (or a child of a
+    /// target app whose fork we missed) is matched against the window.
+    private func noteTaintExec(_ target: UnsafeMutablePointer<es_process_t>) {
+        let p = pid(target)
+        let sid = esString(target.pointee.signing_id)
+        let ppid = target.pointee.ppid
+        lock.lock()
+        if pidSid.count > 16384 { pidSid.removeAll() }
+        pidSid[p] = sid
+        let already = taintedPids[p] != nil
+        let active = taint.n > 0
+        let psid = pidSid[ppid] ?? ""
+        lock.unlock()
+        guard active, !already else { return }
+        matchTaint(child: p, parentSid: psid, parentIsLaunchd: ppid == 1, sid: sid)
+    }
+
+    private func matchTaint(child: pid_t, parentSid: String, parentIsLaunchd: Bool, sid: String) {
+        var agent = [CChar](repeating: 0, count: 64), why = [CChar](repeating: 0, count: 160)
+        lock.lock()
+        let hit = kai_taint_match(&taint, parentSid, parentIsLaunchd ? 1 : 0, sid, nowMs(), &agent, agent.count, &why, why.count)
+        let name = String(cString: agent)
+        if hit == 1 { taintedPids[child] = (name.isEmpty ? "agent" : name) + " (taint)"; agentCache[child] = nil; attrCache[child] = nil }
+        lock.unlock()
+        if hit == 1 {
+            _ = kai_audit("storage", "taint", "note", "taint_applied",
+                          "a process started by \(parentIsLaunchd ? "launchd" : (parentSid.isEmpty ? "an app" : parentSid)) is treated as \(name)'s: \(String(cString: why))")
+            giveAuditToUser()
+        }
+    }
+
+    /// AUTH_EXEC: token-printing commands (§3), the Keychain login rule (§3C),
+    /// and opening the taint window (§2). Only a few executables need a look;
+    /// everything else is allowed at once.
+    private static let execOfInterest: Set<String> = ["gh", "aws", "gcloud", "az", "op", "security",
+        "osascript", "open", "automator", "shortcuts", "launchctl"]
+    private func authorizeExec(_ msg: UnsafePointer<es_message_t>) -> Bool {
+        let proc = msg.pointee.process
+        if isKaiOwnProcess(proc) { return true }
+        var exec = msg.pointee.event.exec
+        let exe = path(exec.target.pointee.executable)
+        let base = (exe as NSString).lastPathComponent.lowercased()
+        guard Self.execOfInterest.contains(base) else { return true }
+        lock.lock()
+        let eff = kai_sw_effective_mode(policyLoaded ? 1 : 0, Int32(mode.rawValue))
+        lock.unlock()
+        if eff == Int32(KAI_STORAGE_OFF.rawValue) { return true }
+        let n = Int(es_exec_arg_count(&exec))
+        var argv: [String] = []
+        for i in 0..<min(n, 64) { argv.append(esString(es_exec_arg(&exec, UInt32(i)))) }
+        let agentName = classify(proc)
+        let attr = attribution(proc, agentName: agentName).attr
+        let agent = (agentName ?? "").replacingOccurrences(of: " (delegated)", with: "")
+            .replacingOccurrences(of: " (taint)", with: "")
+        let procName = (path(proc.pointee.executable) as NSString).lastPathComponent
+        let isAgent = attr == Int32(KAI_ATTR_AGENT.rawValue)
+        let verified = attr == Int32(KAI_ATTR_VERIFIED.rawValue)
+        var identity = [CChar](repeating: 0, count: 160)
+        let flags = proc.pointee.codesigning_flags
+        kai_sw_identity_key(esString(proc.pointee.signing_id), esString(proc.pointee.team_id),
+                            ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0, path(proc.pointee.executable),
+                            &identity, identity.count)
+        let who = isAgent ? (agent.isEmpty ? "agent" : agent)
+            : verified ? "\(procName) (verified non-agent)" : "unattributed process (\(procName))"
+        return withCArgs(argv) { cargv, argc -> Bool in
+            if isAgent {
+                lock.lock()
+                let k = kai_taint_on_agent_exec(&taint, exe, cargv, argc, agent, nowMs())
+                lock.unlock()
+                if k > 0 {
+                    _ = kai_audit("storage", "taint", "note", "taint_opened",
+                                  "\(agent) ran \(base): new processes of the apps it can drive count as \(agent)'s for 5 s")
+                }
+                if base == "osascript" && kai_osascript_runs_shell(cargv, argc) == 1 {
+                    _ = kai_audit("storage", "taint", "note", "agent_osascript_shell",
+                                  "\(agent) ran osascript with a shell command (agent work)")
+                }
+                giveAuditToUser()
+            }
+            var label = [CChar](repeating: 0, count: 64)
+            var deny = false, text = "", fpKind = "token-print"
+            let service = Self.keychainService(argv)
+            // gh reads its own login (service "gh:<host>") through /usr/bin/security;
+            // the caller is the image doing the exec, so it must be gh itself.
+            let toolOwnsItem = base == "security" && (service?.lowercased().hasPrefix("gh:") ?? false) &&
+                callerIsGitHostTool(proc)
+            // L1/L2: an AI agent's own Keychain login, one table (kai_keychain_exec_decide).
+            var kc = Int32(KAI_KC_NOT_AI)
+            var kcWhy = [CChar](repeating: 0, count: 96)
+            if base == "security" {
+                let cexe = path(proc.pointee.executable)
+                let cflags = proc.pointee.codesigning_flags
+                let cValid: Int32 = ((cflags & 0x1) != 0 && (cflags & 0x2) == 0) ? 1 : 0
+                let home = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+                let callerAgent = kai_sw_login_owner(home, cexe, esString(proc.pointee.signing_id),
+                                                     esString(proc.pointee.team_id), cValid,
+                                                     scriptOf(proc, exe: cexe))
+                let bySig = kai_ai_agent_by_signature(esString(proc.pointee.signing_id), esString(proc.pointee.team_id), cValid)
+                let cbase = (cexe as NSString).lastPathComponent
+                lock.lock(); let allowList = identityAllowList; lock.unlock()
+                var call = kai_kc_call()
+                call.argv = UnsafePointer(cargv); call.argc = argc
+                call.caller_agent = callerAgent != 0 ? callerAgent : bySig
+                call.caller_name_agent = kai_ai_agent_by_name(cexe)
+                call.caller_is_shell = ["sh", "zsh", "bash", "dash", "fish", "ksh", "tcsh", "csh"].contains(cbase) ? 1 : 0
+                call.under_agent = isAgent ? 1 : 0
+                call.attribution = attr
+                call.identity_allowed = kai_sw_identity_listed(allowList, String(cString: identity))
+                kc = kai_keychain_exec_decide(&call, &kcWhy, kcWhy.count)
+                let owner = String(cString: kai_ai_agent_name(kai_ai_keychain_item_owner(service ?? "")))
+                if kc == Int32(KAI_KC_ALLOW_RECORD) {
+                    // L2: unclear caller: allowed, recorded (never the item's value or the command line)
+                    var fp = [CChar](repeating: 0, count: 64)
+                    kai_sw_fingerprint(0, "security " + (service ?? "-i"), &fp, fp.count)
+                    let fps = "keychain-item:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+                    let item = owner.isEmpty ? "a Keychain item" : "\(owner)'s login"
+                    sliceRecord(who: who, identity: String(cString: identity), op: "exec", fingerprint: fps,
+                                text: "\(procName) let security use \(item) (\(String(cString: kcWhy))). Recorded, not stopped.",
+                                notify: false, decision: "log")
+                    return true
+                }
+                if kc == Int32(KAI_KC_ALLOW) { return true }
+                if kc == Int32(KAI_KC_DENY) {
+                    deny = true; fpKind = "keychain-item"
+                    text = "Kai stopped \(cbase) using \(owner.isEmpty ? "an AI login" : owner + "'s login") (\(String(cString: kcWhy)))."
+                }
+            }
+            if !deny, kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem {
+                deny = true
+                // "Kai stopped gh auth token: it prints your login token." (rule words, never arguments).
+                // macOS kills a denied exec (SIGKILL, "Killed: 9", exit 137); Ask explains that.
+                var cmd = [CChar](repeating: 0, count: 96), why = [CChar](repeating: 0, count: 96)
+                _ = kai_sw_token_print_words(exe, cargv, argc, &cmd, cmd.count, &why, why.count)
+                text = "Kai stopped \(String(cString: cmd)): \(String(cString: why))."   // who is in the record
+            }
+            guard deny else { return true }
+            lock.lock(); let paused = pausedStorage; lock.unlock()
+            // The record holds "token-print:<SHA-256 prefix of the command name and verb>",
+            // never the command line.
+            var fp = [CChar](repeating: 0, count: 64)
+            kai_sw_fingerprint(0, base + " " + (argv.dropFirst().first ?? ""), &fp, fp.count)
+            let fpStr = fpKind + ":" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+            let id = String(cString: identity)
+            if eff != Int32(KAI_STORAGE_BLOCK.rawValue) || paused {
+                sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr,
+                            text: text + (paused ? " (Kai paused)" : ""), notify: false, decision: "would-block")
+                return true
+            }
+            sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr, text: text, notify: true, decision: "block")
+            return false
+        }
+    }
+
+    /// The process is gh, an owning tool of GitHub logins (kai_sw_tool_owner).
+    private func callerIsGitHostTool(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+        let exe = path(proc.pointee.executable)
+        let home = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+        let flags = proc.pointee.codesigning_flags
+        let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        return kai_sw_tool_owner(Int32(KAI_SW_GIT_HOST), home, home + "/.config/gh/hosts.yml", exe,
+                                 esString(proc.pointee.signing_id), esString(proc.pointee.team_id),
+                                 csValid, proc.pointee.is_platform_binary ? 1 : 0, nil, 1) == 1
+    }
+
+    /// The -s <service> (or -l <label>) of a `security find-/add-/delete-*-password` call.
+    private static func keychainService(_ argv: [String]) -> String? {
+        guard argv.contains(where: { $0.hasSuffix("-generic-password") || $0.hasSuffix("-internet-password") }) else { return nil }
+        for (i, a) in argv.enumerated() where (a == "-s" || a == "-l") && i + 1 < argv.count { return argv[i + 1] }
+        return nil
+    }
+
+    /// The script an interpreter runs (kai_sw_tool_owner), cached per pid version.
+    private var scriptCache: [pid_t: (pidv: UInt32, script: String)] = [:]
+    private func scriptOf(_ proc: UnsafeMutablePointer<es_process_t>, exe: String) -> String {
+        let p = pid(proc), pidv = UInt32(proc.pointee.audit_token.val.7)
+        lock.lock()
+        if let c = scriptCache[p], c.pidv == pidv { lock.unlock(); return c.script }
+        lock.unlock()
+        var buf = [CChar](repeating: 0, count: 1024)
+        let s = kai_proc_script_path(p, exe, &buf, buf.count) == 1 ? String(cString: buf) : ""
+        lock.lock()
+        if scriptCache.count > 4096 { scriptCache.removeAll() }
+        scriptCache[p] = (pidv, s)
+        lock.unlock()
+        return s
+    }
+
+    /// 1 when a *.pem / *.key file holds a private key, 0 when it doesn't, -1 when
+    /// it can't be read (protected). Reads at most 64 KB; this process is muted,
+    /// so its own read raises no event. Cached by path + size + mtime.
+    private var keyCache: [String: (size: off_t, mtime: Int, key: Int32)] = [:]
+    private func keyMaterialOf(_ path: String) -> Int32 {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return -1 }
+        lock.lock()
+        if let c = keyCache[path], c.size == st.st_size, c.mtime == st.st_mtimespec.tv_sec { lock.unlock(); return c.key }
+        lock.unlock()
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return -1 }
+        defer { close(fd) }
+        var buf = [CChar](repeating: 0, count: 65536)
+        let n = read(fd, &buf, buf.count)
+        guard n >= 0 else { return -1 }
+        let k: Int32 = kai_pem_private_key_present(buf, n) != 0 ? 1 : 0
+        lock.lock()
+        if keyCache.count > 4096 { keyCache.removeAll() }
+        keyCache[path] = (st.st_size, st.st_mtimespec.tv_sec, k)
+        lock.unlock()
+        return k
+    }
+
+    /// Copy a Swift string into a fixed C char array (NUL-terminated, truncated).
+    private func setC<T>(_ field: inout T, _ s: String) {
+        withUnsafeMutableBytes(of: &field) { raw in
+            let n = min(raw.count - 1, s.utf8.count)
+            for (i, b) in s.utf8.prefix(n).enumerated() { raw[i] = b }
+            raw[n] = 0
+        }
+    }
+
+    private func cString<T>(_ field: T) -> String {
+        var f = field
+        return withUnsafeBytes(of: &f) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+    }
+
+    /// The slice's decision for each path (kai_sw_decide). Returns false to
+    /// deny. Paths the slice explicitly cleared (an agent's own login, Apple's
+    /// ssh tools) are added to `cleared` so the older rules don't re-deny them.
+    private func sliceAuthorize(_ msg: UnsafePointer<es_message_t>, proc: UnsafeMutablePointer<es_process_t>,
+                                paths: [String], op: String, write: Bool, enforce: Bool,
+                                agentName: String?, cleared: inout Set<String>) -> Bool {
+        lock.lock()
+        let eff = kai_sw_effective_mode(policyLoaded ? 1 : 0, Int32(mode.rawValue))
+        let allowList = identityAllowList
+        lock.unlock()
+        if eff == Int32(KAI_STORAGE_OFF.rawValue) { return true }
+        // The console user's home, plus (dev builds only, for the live gates)
+        // a test home whose synthetic login files are protected the same way.
+        // getenv, not ProcessInfo.environment: that copies the whole environment
+        // into a dictionary on every call, and this runs for every file event.
+        let realHome = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+        let homes = [realHome] + (kai_sw_test_home().map { [String(cString: $0)] } ?? [])
+        let exe = path(proc.pointee.executable)
+        let procName = (exe as NSString).lastPathComponent
+        let sid = esString(proc.pointee.signing_id), team = esString(proc.pointee.team_id)
+        let flags = proc.pointee.codesigning_flags
+        let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        let platform: Int32 = proc.pointee.is_platform_binary ? 1 : 0
+        let agentLabel = (agentName ?? "").replacingOccurrences(of: " (delegated)", with: "")
+        var attr: Int32 = -1, system = false          // lineage only when a path is protected
+        var identity = ""
+        var owner: Int32 = -1                         // only a login or ~/.codex path needs it
+        var script: String? = nil                     // node/python/java script (tool owners), read once
+        lock.lock(); let groupsOff = storageGroupsOff
+        let viaMask: Int32 = maskedPids.contains(pid(proc)) ? 1 : 0; lock.unlock()
+        for (i, p) in paths.enumerated() where !p.isEmpty {
+            // rename: the source is checked as a rename (G14), the destination as a write
+            let isRename = op == "rename" && i == 0
+            let swOp: Int32 = isRename ? Int32(KAI_SW_OP_RENAME) : (write ? Int32(KAI_SW_OP_WRITE) : Int32(KAI_SW_OP_READ))
+            var cls = kai_sw_class()
+            var hit: Int32 = 0
+            var home = realHome
+            for h in homes where hit == 0 {
+                home = h
+                hit = isRename ? kai_sw_rename_source_protected(h, p, 0, &cls)
+                               : kai_sw_classify(h, p, swOp == Int32(KAI_SW_OP_WRITE) ? 1 : 0, &cls)
+            }
+            var dotenv: Int32 = 0
+            if hit == 0 && isRename {
+                // a folder with a .env directly inside it
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue,
+                   access(p + "/.env", F_OK) == 0 { dotenv = 1; hit = 1 }
+            }
+            if hit == 0 { continue }
+            if attr < 0 {
+                (attr, system) = attribution(proc, agentName: agentName)
+                var key = [CChar](repeating: 0, count: 160)
+                kai_sw_identity_key(sid, team, csValid, exe, &key, key.count)
+                identity = String(cString: key)
+            }
+            if owner < 0 && (cls.category == Int32(KAI_SW_AI_LOGIN) || cls.category == Int32(KAI_SW_AGENT_SETTINGS)) {
+                owner = kai_sw_login_owner_pid(home, pid(proc), exe, sid, team, csValid)
+            }
+            let subjAttr = attr, subjSystem = system, subjOwner = max(owner, 0)
+            let allowed = kai_sw_identity_listed(allowList, identity)
+            let pssh = kai_sw_platform_ssh(sid, platform, exe)
+            if script == nil { script = scriptOf(proc, exe: exe) }
+            // *.pem / *.key: protected only if the file holds a private key (-1 unknown = protected)
+            let keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p) : -1
+            let scr = script ?? ""
+            let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
+              exe.withCString { ex in sid.withCString { sg in team.withCString { tm in scr.withCString { sc in
+                var subj = kai_sw_subject()
+                subj.attribution = subjAttr; subj.process = pn; subj.agent = an; subj.owner_agent = subjOwner
+                subj.platform_ssh = pssh; subj.identity_allowed = allowed; subj.system_service = subjSystem ? 1 : 0
+                subj.exe = ex; subj.signing_id = sg; subj.team = tm; subj.script = scr.isEmpty ? nil : sc
+                subj.cs_valid = csValid; subj.platform = platform; subj.groups_off = groupsOff
+                subj.file_key_material = keyMaterial
+                subj.via_mask = viaMask
+                var d = kai_sw_decision()
+                _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
+                return d
+            }}}}}}
+            let reason = cString(decision.reason)
+            let text = cString(decision.text)
+            let fp = cString(decision.fingerprint)
+            let who: String
+            switch attr {
+            case Int32(KAI_ATTR_AGENT.rawValue): who = agentLabel.isEmpty ? "agent" : agentLabel
+            case Int32(KAI_ATTR_VERIFIED.rawValue): who = "\(procName) (verified non-agent)"
+            default: who = "unattributed process (\(procName))"
+            }
+            if decision.verdict == Int32(KAI_SW_ALLOW) {
+                if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" { cleared.insert(p) }
+                continue
+            }
+            if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {
+                sliceRecord(who: who, identity: identity, op: op, fingerprint: fp, text: text,
+                            notify: decision.notify != 0, decision: "log")
+                continue
+            }
+            // DENY. Kai's own state and agent settings stay denied while paused.
+            let neverTier = decision.category == Int32(KAI_SW_KAI_STATE) || decision.category == Int32(KAI_SW_AGENT_SETTINGS)
+            // Safety valve / app missing: Record only, except the critical files
+            // (private keys, AI logins, Kai's state, agent settings).
+            lock.lock(); let ro = recordOnly; lock.unlock()
+            let softened = ro && kai_valve_critical(decision.category) == 0
+            if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) || softened {
+                let why = pausedStorage ? " (Kai paused)" : softened ? " (recording only for now)" : ""
+                sliceRecord(who: who, identity: identity, op: op, fingerprint: fp,
+                            text: text + why, notify: false, decision: "would-block")
+                continue
+            }
+            dlog("SLICE-BLOCK \(op) \(who) pid \(pid(proc)) \(fp)")
+            sliceRecord(who: who, identity: identity, op: op, fingerprint: fp, text: text,
+                        notify: decision.notify != 0, decision: "block")
+            return false
+        }
+        return true
+    }
+
+    /// One structured record per slice decision: the fingerprint (category +
+    /// SHA-256 prefix), never the path or the file's contents. Allowed-and-
+    /// recorded events are deduped per identity + fingerprint for 10 minutes.
+    private func sliceRecord(who: String, identity: String, op: String, fingerprint: String, text: String,
+                             notify: Bool, decision: String) {
+        let k = decision + "|" + identity + "|" + fingerprint
+        lock.lock()
+        if decision != "block", let t = sliceRecordSeen[k], Date().timeIntervalSince(t) < 600 { lock.unlock(); return }
+        if sliceRecordSeen.count > 4096 { sliceRecordSeen.removeAll() }
+        sliceRecordSeen[k] = Date()
+        lock.unlock()
+        let reasonCode = who.hasPrefix("unattributed") ? KAI_REASON_UNATTRIBUTED : KAI_REASON_PROTECTED
+        kai_denial_audit_ex("storage", who, decision, fingerprint, op, reasonCode, fingerprint,
+                            notify ? text : text + " (recorded)", nil, identity)
+        giveAuditToUser()
+    }
+
+    /// Root writes the audit log; hand it back to the console user (as audit() does).
+    private func giveAuditToUser() {
+        guard userUID >= 501 else { return }
+        let log = String(cString: kai_audit_path())
+        chown(log, userUID, userGID)
+        chown((log as NSString).deletingLastPathComponent, userUID, userGID)
+    }
+
+    /// G5: record the extension's start, and a restart after it stopped
+    /// without a clean exit (crash, ES killing it for a missed deadline). The
+    /// marker lives in /var/run, so a reboot isn't a crash.
+    private func recordStart() {
+        let now = Int(Date().timeIntervalSince1970)
+        let prior = (try? String(contentsOfFile: Self.runMarker, encoding: .utf8)) ?? ""
+        let starts = prior.split(separator: "\n").compactMap { Int($0) }
+        let recent = starts.filter { now - $0 < 60 }.count
+        let event = String(cString: kai_sw_start_event(prior.isEmpty ? 0 : 1, Int32(recent)))
+        let text = (starts.suffix(4) + [now]).map(String.init).joined(separator: "\n")
+        writeFileNoFollow(Self.runMarker, Array(text.utf8), append: false)
+        _ = kai_audit("storage", "lifecycle", "note", prior.isEmpty ? "storage_started" : "storage_restarted", event)
+        giveAuditToUser()
+        dlog("lifecycle: \(event)")
+    }
+
+    /// A clean stop (SIGTERM on deactivation): the next start isn't a crash.
+    func stopCleanly() { unlink(Self.runMarker) }
+
+    private func observeSeq(_ seq: UInt64) {
+        lock.lock()
+        let missed = kai_seq_observe(&seqState, seq, Int64(Date().timeIntervalSince1970))
+        var marked = 0
+        if missed > 0 {
+            #if KAI_STORAGE_ENFORCE
+            // every live session may have done something Kai never saw
+            for s in Set(sessions.values.map { $0.sid }) where !s.isEmpty { incompleteSessions.insert(s); marked += 1 }
+            #endif
+        }
+        lock.unlock()
+        guard missed > 0 else { return }
+        DispatchQueue.global(qos: .utility).async {
+            _ = kai_audit("storage", "lifecycle", "note", "seq_gap",
+                          "Kai missed \(missed) file events; \(marked) session(s) marked incomplete")
+            self.giveAuditToUser()
+        }
+    }
+
+    /// The answer went out after ES's deadline: ES may kill the client for
+    /// this. Counted, and recorded at most once a minute.
+    private func checkDeadline(_ msg: UnsafePointer<es_message_t>) {
+        // Safety valve: every AUTH answer's response time (event creation to
+        // now, queue wait included) goes into the rolling 60 s window.
+        let nowT = mach_absolute_time()
+        kai_lat_record(ticksToNs(nowT &- msg.pointee.mach_time), Int64(time(nil)))
+        guard nowT > msg.pointee.deadline else { return }
+        lock.lock()
+        deadlineMisses += 1
+        let record = Date().timeIntervalSince(lastDeadlineAudit) > 60
+        if record { lastDeadlineAudit = Date() }
+        let total = deadlineMisses
+        lock.unlock()
+        if record {
+            DispatchQueue.global(qos: .utility).async {
+                _ = kai_audit("storage", "lifecycle", "note", "es_deadline_missed",
+                              "Kai answered a file check after the system's deadline (\(total) so far)")
+                self.giveAuditToUser()
+            }
+        }
+    }
+
     /// A Kai component the wall blocked, NAMED (not "Kai non-app"), at most
     /// once per component + file every 10 minutes so a retry loop can't flood
     /// Activity.
@@ -1028,17 +1784,27 @@ final class StorageClient {
         if componentBlocksSeen.count > 1024 { componentBlocksSeen.removeAll() }
         componentBlocksSeen[key] = Date()
         lock.unlock()
-        let name: String
-        switch signer {
-        case "io.github.sameehj.kai":
-            name = exe == "/Applications/Kai.app/Contents/MacOS/Kai" ? "Kai app" : "Kai app copy at \((exe as NSString).deletingLastPathComponent)"
-        case "io.github.sameehj.kai.network": name = "Kai network extension"
-        case "io.github.sameehj.kai.storage": name = "Kai storage extension"
-        case "kai": name = "kai command-line tool"
-        default: name = "Kai component \(signer.isEmpty ? exe : signer)"
-        }
-        audit(decision: "block", agent: "\(name)\(under.isEmpty ? "" : " run by \(under)") (pid \(pid))",
-              op: op, path: p, why: why)
+        // One record shape (Dec 22, B): who by signing identity, what kind of
+        // file (never its contents or path), the evidence label, Kai's version.
+        let comp = kai_component_of(signer, "KD446VDTM2", 1)
+        var name = String(cString: kai_component_name(comp))
+        if comp == Int32(KAI_COMP_APP) && exe != "/Applications/Kai.app/Contents/MacOS/Kai" { name = "Kai app copy" }
+        if name.isEmpty { name = "Kai component" }
+        let rule = why.replacingOccurrences(of: "kai-component-own-state-only: ", with: "")
+        let kind = kai_rule_is_trust_store(rule) == 1 ? "a system trust settings file"
+            : rule.hasPrefix("policy") || why.hasPrefix("policy-store") ? "Kai's policy store"
+            : why.hasPrefix("approval-key") ? "Kai's approval key" : "a file your rules protect"
+        let verb = op == "open" || op == "readdir" ? "reading" : "changing"
+        var fp = [CChar](repeating: 0, count: 64)
+        kai_sw_fingerprint(0, p, &fp, fp.count)
+        let fps = "kai-component:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = "\(info["CFBundleShortVersionString"] as? String ?? "?") (storage build \(info["CFBundleVersion"] as? String ?? "?"))"
+        let text = "Kai stopped \(name)\(under.isEmpty ? "" : " run by \(under)") \(verb) \(kind). " +
+                   "Evidence: Confirmed (signed KD446VDTM2 \(signer)). Kai \(version)."
+        kai_denial_audit_ex("storage", "\(name) (pid \(pid))", "block", fps, op, KAI_REASON_PROTECTED, fps,
+                            text, nil, "sig:KD446VDTM2:\(signer)")
+        giveAuditToUser()
     }
 
     // MARK: console user + audit

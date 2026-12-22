@@ -315,6 +315,110 @@ int kai_agent_root_pid(const kai_policy *p, int pid, const char *agent) {
     return root;
 }
 
+/* 2.0 Storage Wall slice: the lineage of pid, subject first, up to (not
+ * including) launchd, for kai_attribute(). complete = every link was read, no
+ * pid was reused (a parent started after its child), and the walk reached a
+ * process whose parent is launchd. Signing identity (validated) only for the
+ * top node: that is the one kai_attribute checks against its user-facing apps.
+ * launchd-detached shapes (launchctl submit, setsid, double fork, tmux -d)
+ * end at a non-anchor top, so they come out Indeterminate, never Verified. */
+int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete) {
+    if (complete) *complete = 0;
+    int n = 0;
+#ifdef __APPLE__
+    long long child_start = 0;
+    for (int depth = 0; pid > 1 && n < max && depth < 64; depth++) {
+        kai_proc pr;
+        if (kai_proc_read(pid, &pr) != 0) return n;           /* vanished: broken */
+        struct proc_bsdinfo bi;
+        long long start = 0;
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) == (int)sizeof bi)
+            start = (long long)bi.pbi_start_tvsec;
+        if (child_start && start > child_start) { kai_proc_free(&pr); return n; }   /* pid reused */
+        kai_lineage_node *nd = &out[n++];
+        memset(nd, 0, sizeof *nd);
+        nd->pid = pid;
+        nd->ppid = pr.ppid;
+        nd->original_ppid = -1;
+        kai_strlcpy(nd->exe, pr.exe, sizeof nd->exe);
+        kai_strlcpy(nd->team, pr.team, sizeof nd->team);
+        nd->is_agent = kai_agent_match(p, pr.exe, (const char *const *)pr.argv, pr.argc, pr.team,
+                                       nd->agent, sizeof nd->agent);
+        kai_proc_free(&pr);
+        if (nd->ppid <= 1) {
+            /* top: validated identity ("<id> (<team>|Apple)") */
+            char ident[200];
+            if (kai_pid_code_identity(pid, ident, sizeof ident)) {
+                char *sp = strstr(ident, " (");
+                if (sp) {
+                    *sp = '\0';
+                    kai_strlcpy(nd->signing_id, ident, sizeof nd->signing_id);
+                    char *t = sp + 2, *e = strchr(t, ')');
+                    if (e) *e = '\0';
+                    if (!strcmp(t, "Apple")) { nd->team[0] = '\0'; nd->platform = 1; }
+                    else kai_strlcpy(nd->team, t, sizeof nd->team);
+                    nd->cs_valid = 1;
+                }
+            }
+            if (complete) *complete = 1;
+            return n;
+        }
+        child_start = start;
+        pid = nd->ppid;
+    }
+#else
+    (void)p; (void)pid; (void)out; (void)max;
+#endif
+    return n;
+}
+
+/* The AI agent whose login file pid owns (kai_sw_login_owner), reading its
+ * argv only when exe is a node and resolving the script argument, so a symlink
+ * like /usr/local/bin/gemini counts as the package's entry script. */
+int kai_sw_login_owner_pid(const char *home, int pid, const char *exe, const char *signing_id,
+                           const char *team, int cs_valid) {
+    int o = kai_sw_login_owner(home, exe, signing_id, team, cs_valid, NULL);
+    if (o || !exe) return o;
+    const char *b = strrchr(exe, '/');
+    if (strcmp(b ? b + 1 : exe, "node") != 0) return 0;
+    kai_proc pr;
+    if (kai_proc_read_fast(pid, &pr) != 0) return 0;
+    const char *arg = kai_node_script_arg((const char *const *)pr.argv, pr.argc);
+    char real[4096] = "";
+    if (arg && realpath(arg, real) == NULL) real[0] = '\0';   /* relative to the node's cwd: not vouched for */
+    kai_proc_free(&pr);
+    return real[0] ? kai_sw_login_owner(home, exe, signing_id, team, cs_valid, real) : 0;
+}
+
+/* 2.0 tool owners: the resolved script a node or python process runs (its
+ * first non-option argument), for kai_sw_tool_owner. 1 = found. Relative
+ * paths aren't vouched for (they depend on the process's cwd): 0. */
+int kai_proc_script_path(int pid, const char *exe, char *out, size_t n) {
+    if (n) out[0] = '\0';
+    if (!exe) return 0;
+    const char *b = strrchr(exe, '/');
+    b = b ? b + 1 : exe;
+    int py = strncmp(b, "python", 6) == 0, java = strcmp(b, "java") == 0;
+    if (!py && !java && strcmp(b, "node") && strcmp(b, "ruby") && strcmp(b, "perl")) return 0;
+    kai_proc pr;
+    if (kai_proc_read_fast(pid, &pr) != 0) return 0;
+    const char *const *av = (const char *const *)pr.argv;
+    int found = 0;
+    if (py) {   /* python -m <module>: the module name (no slash) */
+        for (int i = 1; i + 1 < pr.argc && av[i]; i++)
+            if (!strcmp(av[i], "-m") && av[i + 1]) { snprintf(out, n, "%s", av[i + 1]); found = 1; break; }
+            else if (!strcmp(av[i], "-c")) break;
+    }
+    if (!found) {
+        const char *arg = kai_node_script_arg(av, pr.argc);
+        char real[4096] = "";
+        if (arg && arg[0] == '/' && realpath(arg, real)) { snprintf(out, n, "%s", real); found = 1; }
+        else if (arg && java) { snprintf(out, n, "%s", arg); found = 1; }   /* classpath / jar (gradle wrapper) */
+    }
+    kai_proc_free(&pr);
+    return found;
+}
+
 /* ---- storage-wall-free session discovery (S-redesign item 1) ---- */
 #ifdef __APPLE__
 /* Session scan (perf-tuned + classified). ONE fast pass over all processes (no

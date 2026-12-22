@@ -380,7 +380,10 @@ static void *mut_decider(void *p) {   /* returns count of ILLEGAL control-path a
         long long now = (long long)time(NULL);
         kai_approval_store_decide(MUT.s, "/secrets/data", NULL, KAI_OP_READ, &sub, now, why, sizeof why);
         /* a builtin/control path must NEVER be granted, even mid-mutation */
-        if (kai_approval_store_decide(MUT.s, "/home/u/.claude/settings.json", NULL,
+        /* not /home/u: on macOS /home is autofs, and every realpath there is an
+         * automountd round trip (22 ms with Kai's storage extension on); this
+         * test is about locking, not the automounter. */
+        if (kai_approval_store_decide(MUT.s, "/Users/kai-test-u/.claude/settings.json", NULL,
                                       KAI_OP_READ, &sub, now, why, sizeof why) == 1) ctrl_allowed++;
     }
     (void)p;
@@ -790,6 +793,44 @@ static void test_policy_pending(void) {
 
     CHECK(count_json(pend) >= 3, "all loosening requests were queued (>=3)");
     rmdir(dir);
+}
+
+/* 2.0: kai storage group <key> on|off (kai_storage_dispatch): switching a
+ * group off loosens (held pending), on applies at once; locked groups, unknown
+ * keys and agent callers are refused. */
+static void test_storage_groups(void) {
+    printf("storage groups: off held pending, on applied, locked/agent refused (2.0)\n");
+    const char *polp = kai_policy_file();
+    char pend[1100];
+    snprintf(pend, sizeof pend, "%s/pending-policy", kai_home());
+    { char rmc[1200]; snprintf(rmc, sizeof rmc, "rm -rf '%s'", pend); (void)system(rmc); }
+    FILE *f = fopen(polp, "w");
+    if (f) { fputs("storage block\nstorage_off cloud\n", f); fclose(f); }
+    char *a1[] = {"group", "dotenv", "off"};
+    CHECK(kai_storage_dispatch(3, a1, 0) == 0 && !file_contains(polp, "storage_off dotenv") &&
+          pending_has(pend, "storage_off dotenv"), "switching a group off is held pending");
+    char *a2[] = {"group", "cloud", "on"};
+    CHECK(kai_storage_dispatch(3, a2, 0) == 0 && !file_contains(polp, "storage_off cloud"),
+          "switching a group on applies at once");
+    char *a3[] = {"group", "ssh", "off"};
+    CHECK(kai_storage_dispatch(3, a3, 0) == 1 && !file_contains(polp, "storage_off ssh") &&
+          !pending_has(pend, "storage_off ssh"), "a locked group can't be switched off");
+    char *a4[] = {"group", "bogus", "off"};
+    CHECK(kai_storage_dispatch(3, a4, 0) == 1, "an unknown group is refused");
+    char *a5[] = {"group", "browser", "off"};
+    CHECK(kai_storage_dispatch(3, a5, 1) == 3 && !pending_has(pend, "storage_off browser"),
+          "an agent-attributed caller is refused");
+    char *a6[] = {"group", "list"};
+    CHECK(kai_storage_dispatch(2, a6, 0) == 0, "group list");
+    char err[256];
+    kai_policy *p = kai_policy_load(NULL, err, sizeof err);
+    CHECK(p && kai_policy_storage_groups_off(p) == 0, "live policy: every group on");
+    kai_policy_free(p);
+    f = fopen(polp, "w");
+    if (f) { fputs("storage block\nstorage_off shell-history tool-config\n", f); fclose(f); }
+    char *a7[] = {"group", "tool-config", "on"};
+    CHECK(kai_storage_dispatch(3, a7, 0) == 0 && file_contains(polp, "storage_off shell-history") &&
+          !file_contains(polp, "tool-config"), "on removes one key from a multi-key line");
 }
 
 /* S0: the open write-classification bug that blocked Kai's own policy read.
@@ -2777,10 +2818,13 @@ static void test_claude_env(void) {
     const char *oldhome = getenv("HOME");
     char saved[1024]; snprintf(saved, sizeof saved, "%s", oldhome ? oldhome : "");
     setenv("HOME", dir, 1);
-    char cdir[700], sp[760], bak[800], cmd[1200];
-    snprintf(cdir, sizeof cdir, "%s/.claude", dir); mkdir(cdir, 0700);
-    snprintf(sp, sizeof sp, "%s/settings.json", cdir);
+    char sp[760], bak[800], cmd[1200];
+    /* The test-only override (dev/test builds): a throwaway file, not a
+     * .claude/settings.json, which Kai protects from agents everywhere
+     * (Dec 22: this test tripped that rule when run from an agent session). */
+    snprintf(sp, sizeof sp, "%s/claude-settings-test.json", dir);
     snprintf(bak, sizeof bak, "%s.kai-bak", sp);
+    setenv("KAI_TEST_CLAUDE_SETTINGS", sp, 1);
     FILE *f = fopen(sp, "w");
     if (f) { fputs("{\"hooks\":{\"Stop\":[]},\"env\":{\"FOO\":\"1\"},\"model\":\"x\"}", f); fclose(f); }
     CHECK(!kai_claude_env_is("DISABLE_TELEMETRY", "1"), "not set before");
@@ -2794,6 +2838,7 @@ static void test_claude_env(void) {
     CHECK(kai_claude_set_env("DISABLE_TELEMETRY", "1") == 3 && file_contains(sp, "{ not json"),
           "invalid settings: refused, unchanged");
     setenv("HOME", saved, 1);
+    unsetenv("KAI_TEST_CLAUDE_SETTINGS");
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
 }
 
@@ -3229,6 +3274,7 @@ int main(void) {
     test_pause();
     test_policy_agent_refusal();
     test_policy_pending();
+    test_storage_groups();
     test_open_write_classification();
     test_s0_control_store();
     test_s0_hook_errors();

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
+# The full suite (escape, coverage, corpus, gateway, TLS, cli, regress,
+# postinstall): nightly and on demand. Not required for a release.
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  full-suite:
+    name: full suite (make test)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: make test

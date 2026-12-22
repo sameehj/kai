@@ -101,6 +101,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // quits.
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         lockFD = kai_app_lock_acquire(home + "/.kai/run/app.lock")
+        // L4: opened from Finder while Kai's LaunchAgent is enabled: hand off to
+        // the launchd job (it reopens Kai after a crash). The lock is released
+        // first so the job's copy can take it.
+        if lockFD >= 0 && KaiInstance.isRelease && !AppLifecycle.underLaunchd &&
+           AppLifecycle.service.status == .enabled {
+            close(lockFD); lockFD = -1
+            if AppLifecycle.handOffToLaunchd() { exit(0) }
+            lockFD = kai_app_lock_acquire(home + "/.kai/run/app.lock")
+        }
         if lockFD < 0 {
             let me = NSRunningApplication.current
             if let id = Bundle.main.bundleIdentifier {
@@ -125,9 +134,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Notifier.requestPermission()   // Nov 2: ask on first launch (macOS asks once, then remembers)
             _ = GrantManager.shared   // cards notify from launch, popover opened or not
         }
+        if Snapshot.requestedDir == nil && Bundle.main.bundleIdentifier != nil {
+            AppLifecycle.didLaunch()   // L3/L4: On, heartbeat, LaunchAgent
+        }
         if let dir = Snapshot.requestedDir { Task { @MainActor in await Snapshot.run(to: dir) } }
         // v1 has no control service: this app writes policy and permissions
         // in-process; the CLI only reads them.
+    }
+
+    /// L4: Quit means Off, and Off needs the owner. Logout, restart and
+    /// shutdown are not a Quit: no sheet, state unchanged.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if AppLifecycle.quitApproved || AppLifecycle.terminationIsSystem() { return .terminateNow }
+        if Snapshot.requestedDir != nil || Bundle.main.bundleIdentifier == nil { return .terminateNow }
+        #if DEBUG
+        if ScreenshotFixture.active { return .terminateNow }
+        #endif
+        DispatchQueue.main.async { AppLifecycle.confirmQuit() }
+        return .terminateCancel
     }
 
     /// kai://settings/<page> (the CLI's "Change this in Kai"), kai://now,

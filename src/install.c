@@ -331,9 +331,18 @@ static int install_claude(const char *exe) {
  * Settings: env.<key> = <value> in ~/.claude/settings.json. Same care as the
  * hooks: refuse invalid JSON, keep the original as .kai-bak, write atomically,
  * keep everything else. 0 ok, 3 invalid settings, -1 write failed. */
+/* Test-only path override (dev/test builds; KAI_ENV_OVERRIDES is 0 in the
+ * product): the storage tests point this at a throwaway file instead of a
+ * .claude/settings.json, which Kai protects from agents everywhere. */
+static char *claude_settings_path(void) {
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_CLAUDE_SETTINGS") : NULL;
+    if (t && *t == '/') return strdup(t);
+    return kai_expand_home("~/.claude/settings.json");
+}
+
 int kai_claude_set_env(const char *key, const char *value) {
     if (!key || !*key || !value) return -1;
-    char *path = kai_expand_home("~/.claude/settings.json");
+    char *path = claude_settings_path();
     if (!settings_ok(path)) { free(path); return 3; }
     mkparents(path);
     backup(path);
@@ -353,7 +362,7 @@ int kai_claude_set_env(const char *key, const char *value) {
 
 /* 1 if ~/.claude/settings.json sets env.<key> to <value>. */
 int kai_claude_env_is(const char *key, const char *value) {
-    char *path = kai_expand_home("~/.claude/settings.json");
+    char *path = claude_settings_path();
     char *cur = read_or_empty(path);
     free(path);
     cJSON *root = *cur ? cJSON_Parse(cur) : NULL;
@@ -362,6 +371,70 @@ int kai_claude_env_is(const char *key, const char *value) {
     int is = cJSON_IsString(v) && value && !strcmp(v->valuestring, value);
     cJSON_Delete(root);
     return is;
+}
+
+/* env.<key> of Claude Code's settings into out; 1 when set. */
+int kai_claude_get_env(const char *key, char *out, size_t n) {
+    if (n) out[0] = '\0';
+    char *path = claude_settings_path();
+    char *cur = read_or_empty(path);
+    free(path);
+    cJSON *root = *cur ? cJSON_Parse(cur) : NULL;
+    free(cur);
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "env"), key);
+    int is = cJSON_IsString(v);
+    if (is && n) kai_strlcpy(out, v->valuestring, n);
+    cJSON_Delete(root);
+    return is;
+}
+
+/* Remove env.<key> (backup, merge, atomic write). 0 ok or not set. */
+int kai_claude_unset_env(const char *key) {
+    char *path = claude_settings_path();
+    if (access(path, F_OK) != 0) { free(path); return 0; }
+    if (!settings_ok(path)) { free(path); return 3; }
+    cJSON *root = load_json_object(path);
+    cJSON *env = cJSON_GetObjectItemCaseSensitive(root, "env");
+    if (!cJSON_GetObjectItemCaseSensitive(env, key)) { cJSON_Delete(root); free(path); return 0; }
+    backup(path);
+    cJSON_DeleteItemFromObjectCaseSensitive(env, key);
+    char *out = cJSON_Print(root);
+    int rc = out ? write_file(path, out) : -1;
+    free(out); cJSON_Delete(root); free(path);
+    return rc;
+}
+
+/* 2.0 ".env: use, not see": Claude Code runs its commands through Kai's
+ * kai-shell. The app sets this when it opens. 0 set (or already), 2 the user
+ * has another prefix (kept: .env stays blocked, Repair says so), -2 kai-shell
+ * isn't installed, else the write failed. */
+static const char *kai_shell_path(void) {
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_SHELL_PATH") : NULL;
+    return t && *t == '/' ? t : "/usr/local/libexec/kai-shell";
+}
+
+int kai_envmask_settings_install(void) {
+    const char *ks = kai_shell_path();
+    if (access(ks, X_OK) != 0) return -2;
+    char cur[1024];
+    if (kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) && cur[0] && strcmp(cur, ks) != 0) return 2;
+    int rc = 0;
+    if (strcmp(cur, ks) != 0) rc = kai_claude_set_env("CLAUDE_CODE_SHELL_PREFIX", ks);
+    if (rc == 0 && !kai_claude_env_is("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"))
+        rc = kai_claude_set_env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1");
+    return rc;
+}
+
+/* Uninstall: the settings go before the files, so Claude Code never points
+ * at a kai-shell that's gone. Only Kai's own prefix is removed. 0 ok. */
+int kai_envmask_settings_remove(void) {
+    char cur[1024];
+    if (!kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) || strcmp(cur, kai_shell_path()) != 0)
+        return 0;
+    int rc = kai_claude_unset_env("CLAUDE_CODE_SHELL_PREFIX");
+    if (rc == 0 && kai_claude_env_is("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"))
+        rc = kai_claude_unset_env("CLAUDE_CODE_DISABLE_FILE_MENTIONS");
+    return rc;
 }
 
 /* Codex's documented switch (config reference: analytics.enabled; false also
@@ -846,6 +919,9 @@ int kai_cmd_uninstall(int argc, char **argv) {
     for (int i = 0; i < argc; i++) if (!strcmp(argv[i], "--purge")) purge = 1;
     int rc = 0;
     if (strcmp(which, "claude") == 0 || strcmp(which, "all") == 0) {
+        /* 2.0: the shell prefix first: Claude Code must never point at a
+         * kai-shell the uninstall is about to remove */
+        rc |= kai_envmask_settings_remove() != 0;
         rc |= uninstall_file("~/.claude/settings.json");
         agent_instructions("claude", 0);
     }

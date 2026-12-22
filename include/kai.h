@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "0.5.3-preview.1"
+#define KAI_VERSION "2.0.0-preview.1"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -501,6 +501,78 @@ int kai_pause_state_at(const char *heartbeat, uid_t owner, const char *sid, long
  * user's app-group container. */
 const char *kai_network_heartbeat_path(void);
 
+/* ---- One Kai, one state (L3) ----------------------------------------------
+ * On, Paused or Off, shared by the app, both extensions and the hooks.
+ *  - Off: only the signed, installed Kai app sets it, after owner
+ *    authentication. The marker <home>/state-off is in the policy store (the
+ *    storage wall lets only the installed app write it) and is signed with the
+ *    approval key, so a hand-written file is not Off. A missing app is never Off.
+ *  - Paused: the existing time-boxed wall pause (kai_wall_paused).
+ *  - On: everything else. The app clears Off when it opens. */
+enum { KAI_STATE_ON = 0, KAI_STATE_PAUSED = 1, KAI_STATE_OFF = 2 };
+const char *kai_state_off_path(void);
+/* "off <epoch> <hmac64>" for `at`; pure (tests). */
+void kai_state_off_format(long long at, const unsigned char *key, size_t keylen, char *out, size_t n);
+/* 1 when text is a valid Off marker for key; pure (tests). */
+int kai_state_off_verify(const char *text, const unsigned char *key, size_t keylen);
+/* App only: off=1 writes the signed marker, off=0 removes it. 0 on success,
+ * -1 when the approval key is missing or the write failed. */
+int kai_state_off_write(int off);
+int kai_state_off(void);                          /* 1: a valid signed Off marker exists */
+int kai_state_current(long long now);             /* OFF > PAUSED > ON */
+const char *kai_state_word(int state);            /* "On", "Paused", "Off" */
+
+/* The app's heartbeat (<home>/registry/app-alive: an epoch, every 5 s). The
+ * registry is agent-unwritable. Age in seconds, or -1 when absent. */
+#define KAI_APP_MISSING_AFTER_S 30
+const char *kai_app_heartbeat_path(void);
+int kai_app_heartbeat_write(long long now);
+long long kai_app_heartbeat_age(long long now);
+int kai_app_missing(long long now);               /* no heartbeat, or older than 30 s */
+
+/* ---- Storage safety valve (ship-live §1) -----------------------------------
+ * The storage extension measures itself and drops from Protect to Record only
+ * for 10 minutes (then retries Protect) on: a deadline miss; rolling p99 AUTH
+ * response time over 5 ms for 60 s; its own CPU over 25% of one core for 60 s.
+ * After three degrades in one day it stays in Record only for the rest of that
+ * day and asks for Repair. While degraded, the critical categories
+ * (kai_valve_critical) stay denied for Agent and Indeterminate processes. */
+#define KAI_VALVE_P99_MS      5.0
+#define KAI_VALVE_CPU_PCT    25.0
+#define KAI_VALVE_SUSTAIN_S    60
+#define KAI_VALVE_RETRY_S     600
+#define KAI_VALVE_MAX_PER_DAY   3
+enum { KAI_VALVE_PROTECT = 0, KAI_VALVE_DEGRADED = 1, KAI_VALVE_STUCK = 2 };
+typedef struct {
+    int mode;                       /* KAI_VALVE_* */
+    long long degraded_until;       /* epoch; DEGRADED only */
+    int degrades_today;
+    long long day;                  /* the day degrades_today counts (caller's day index) */
+    long long p99_over_since;       /* 0: not over */
+    long long cpu_over_since;
+    unsigned long long deadline_misses_seen;
+    long long last_at;              /* the last degrade, for the record and diagnostics */
+    char last_reason[32];           /* "deadline-miss", "p99", "cpu" */
+    double last_p99_ms, last_cpu_pct;
+} kai_valve;
+void kai_valve_init(kai_valve *v);
+/* One tick (every few seconds). day: a day index (local midnight) so the
+ * three-a-day count resets. Returns 1 when the mode changed (record it). */
+int kai_valve_tick(kai_valve *v, long long now, long long day, double p99_ms, double cpu_pct,
+                   unsigned long long deadline_misses_total);
+int kai_valve_protecting(const kai_valve *v);     /* 1 in PROTECT */
+/* Categories that stay denied (Agent, Indeterminate) while degraded or while
+ * the app is missing: private keys and AI logins, plus Kai's own state and
+ * agent settings (the never-tier a pause keeps too). */
+int kai_valve_critical(int sw_category);
+/* Rolling AUTH response-time window: 12 slots of 5 s, log2-µs histogram.
+ * Recording is lock-free (relaxed atomics); percentiles cover the last 60 s. */
+void kai_lat_record(unsigned long long ns, long long now);
+double kai_lat_p99_ms(long long now);
+double kai_lat_p50_ms(long long now);
+unsigned long long kai_lat_count(long long now);
+void kai_lat_reset(void);
+
 /* ---- Discovery (item 5) ---- */
 typedef struct { char exe[1024]; char host[256]; long long last_utc; } kai_discovery;
 int kai_host_is_model_api(const char *host);     /* anthropic/openai/google/openrouter/… */
@@ -785,6 +857,14 @@ long long kai_selftest_last(const char *agent);
 void kai_agent_version(const char *agent, char *out, size_t n);
 void kai_agent_config_sha(const char *config, char out[65]);   /* the Kai app (with its OS walls) is installed */
 int kai_claude_env_is(const char *key, const char *value);
+int kai_claude_get_env(const char *key, char *out, size_t n);   /* 1 when set */
+int kai_claude_unset_env(const char *key);
+/* 2.0 ".env: use, not see": Claude Code's CLAUDE_CODE_SHELL_PREFIX = Kai's
+ * kai-shell (+ CLAUDE_CODE_DISABLE_FILE_MENTIONS=1). install: 0 set, 2 the
+ * user has another prefix (kept; .env stays blocked), -2 kai-shell missing.
+ * remove (uninstall, before the files): only Kai's own prefix. */
+int kai_envmask_settings_install(void);
+int kai_envmask_settings_remove(void);
 /* Codex: analytics.enabled = false in its config.toml (documented switch).
  * set 0 = only report. 1 off, 0 not off, -1 write failed, -2 left alone. */
 int kai_codex_analytics_off(int set);
@@ -864,6 +944,17 @@ kai_approval_store *kai_approval_store_open_ro(const char *policy_path, const ch
  * configs: yes. A path protected by the user's rules: only the kai CLI the
  * user runs (not under an agent). */
 int kai_component_may_touch(const char *signing_id, int under_agent, const char *rule);
+/* Dec 22 (B): Kai's own components by signing identity only: Team ID
+ * KD446VDTM2 plus the exact signing id, with a valid signature. Never a name,
+ * path or pid. KAI_COMP_NONE for anything else (a fake "kai" included). */
+enum { KAI_COMP_NONE = 0, KAI_COMP_APP = 1, KAI_COMP_CLI = 2, KAI_COMP_NETWORK = 3, KAI_COMP_STORAGE = 4 };
+int kai_component_of(const char *signing_id, const char *team, int cs_valid);
+const char *kai_component_name(int comp);
+/* Each component's access to a path the user's rules protect (rule from
+ * kai_path_protected): what kai_component_may_touch allows, plus reading the
+ * system trust settings (every TLS connection reads them; writing still
+ * needs the person). */
+int kai_component_access(int comp, int under_agent, const char *rule, int write);
 kai_approval_store *kai_approval_store_open(const char *policy_path, const char *grants_dir,
                                             const unsigned char *key, size_t keylen,
                                             long long debounce_sec);
@@ -1045,7 +1136,314 @@ long long kai_hook_last_seen(const char *agent);
 const char *kai_home(void);       /* $KAI_HOME or ~/.kai */
 const char *kai_audit_path(void); /* <home>/audit.log    */
 
+/* ==== 2.0 Storage Wall slice (src/storage_wall.c) ===========================
+ * Pure decisions (no OS calls), unit-tested in tests/run_tests.c. The ES client
+ * gathers the facts and asks. Nothing here logs a path or file contents. */
+
+/* THE single switch for the shipped default. 0 = Files protection is off in the
+ * built-in policy. Flip to 1 only after the live gates pass
+ * (scripts/test/storage-gates.sh and scripts/test/owner-steps.sh). */
+#ifndef KAI_STORAGE_WALL_DEFAULT_ON
+#define KAI_STORAGE_WALL_DEFAULT_ON 0
+#endif
+#if KAI_STORAGE_WALL_DEFAULT_ON
+#define KAI_STORAGE_DEFAULT_WORD "block"
+#else
+#define KAI_STORAGE_DEFAULT_WORD "off"
+#endif
+int kai_sw_default_on(void);   /* KAI_STORAGE_WALL_DEFAULT_ON, for Swift */
+
+typedef enum {
+    KAI_ATTR_AGENT = 0,          /* an agent is in the process's lineage */
+    KAI_ATTR_VERIFIED = 1,       /* positive evidence of a person: a user-facing app, no agent */
+    KAI_ATTR_INDETERMINATE = 2   /* anything else: launchd-detached, setsid, broken lineage */
+} kai_attribution;
+const char *kai_attribution_word(int a);   /* "agent" | "verified non-agent" | "unattributed" */
+
+/* One process in a lineage chain: nodes[0] is the subject, then each parent up
+ * to (not including) launchd. */
+typedef struct {
+    int pid, ppid;
+    int original_ppid;      /* ES original_ppid; -1 unknown */
+    char exe[1024];
+    char signing_id[128];
+    char team[32];
+    int cs_valid;           /* valid, non-ad-hoc code signature */
+    int platform;           /* Apple platform binary */
+    int is_agent;           /* matched an agent rule */
+    char agent[64];
+    int notarized;          /* 2.0: Developer ID + notarized (client-checked, cached by cdhash) */
+    int tainted;            /* 2.0: marked Agent by the taint window (kai_taint_match) */
+} kai_lineage_node;
+
+typedef struct {
+    int attribution;        /* kai_attribution */
+    int system_service;     /* verified as an Apple system service (quiet) */
+    char agent[64];         /* the agent, when attribution == AGENT */
+    char anchor[64];        /* the user-facing app, when VERIFIED */
+    char why[128];
+} kai_attr_result;
+
+/* complete = every link was read and the chain reached launchd. */
+int kai_attribute(const kai_lineage_node *nodes, int n, int complete, kai_attr_result *out);
+/* Collect the lineage of pid from the process table (macOS; 0 nodes elsewhere).
+ * Signing identity is read (and validated) for the top node only. Returns n. */
+int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete);
+
+enum { KAI_AI_NONE = 0, KAI_AI_CLAUDE = 1, KAI_AI_CODEX = 2, KAI_AI_GEMINI = 3, KAI_AI_ANTIGRAVITY = 4,
+       KAI_AI_COPILOT = 5 /* 2.0: GitHub Copilot's login (owned by the editors that run it) */ };
+const char *kai_ai_agent_name(int a);
+
+enum {
+    KAI_SW_NONE = 0,
+    KAI_SW_SSH_KEY, KAI_SW_CLOUD, KAI_SW_KUBE, KAI_SW_DOTENV, KAI_SW_AI_LOGIN,   /* read-protected */
+    KAI_SW_AGENT_SETTINGS, KAI_SW_KAI_STATE, KAI_SW_AUTH_KEYS, KAI_SW_LAUNCH_AGENTS,
+    KAI_SW_SHELL_RC,                                                          /* write-protected */
+    KAI_SW_ANCESTOR,        /* rename source: a folder that holds a protected path */
+    /* 2.0.0-preview.1 (appended; the values above stay stable) */
+    KAI_SW_GPG, KAI_SW_GIT_HOST, KAI_SW_PKG_REGISTRY, KAI_SW_DEPLOY, KAI_SW_KEYSTORE,
+    KAI_SW_BROWSER, KAI_SW_KEYCHAIN, KAI_SW_SHELL_HISTORY,                  /* read-protected */
+    KAI_SW_MCP, KAI_SW_PERSISTENCE, KAI_SW_TOOL_CONFIG, KAI_SW_EDITOR_EXT,  /* write-protected */
+    KAI_SW_GIT_HOOK         /* writes inside .git/hooks: recorded, never denied */
+};
+const char *kai_sw_category_word(int c);
+
+typedef struct {
+    int category, ai_agent, known_hosts;
+    char label[64];         /* "AWS credentials", "Codex login", ... */
+    int needs_content;      /* 2.0: *.key / *.pem: protected only if the file holds a private
+                             * key. The client reads it, runs kai_pem_private_key_present and
+                             * passes the answer in kai_sw_subject.file_key_material. */
+} kai_sw_class;
+
+/* Is path in the built-in protected set for this op? Matched without letter
+ * case (G4). home is the console user's home. 1 protected, 0 not. */
+int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class *c);
+/* G14: a rename whose source is protected, or an ancestor of a protected path
+ * (dir_has_dotenv: the caller saw a .env directly inside src). */
+int kai_sw_rename_source_protected(const char *home, const char *src, int dir_has_dotenv, kai_sw_class *c);
+
+/* The agent whose login file this process owns (KAI_AI_*), or 0. Native: code
+ * signature + installed location. Node: a node executable + the entry script
+ * (resolved) inside the agent's installed package. */
+int kai_sw_login_owner(const char *home, const char *exe, const char *signing_id, const char *team,
+                       int cs_valid, const char *script);
+/* kai_sw_login_owner for a live pid (reads a node's script argument). */
+int kai_sw_login_owner_pid(const char *home, int pid, const char *exe, const char *signing_id,
+                           const char *team, int cs_valid);
+/* node's script argument (first non-option), NULL for -e/-p/stdin. */
+const char *kai_node_script_arg(const char *const *argv, int argc);
+/* The resolved script a node / python process runs (absolute paths only). 1 = found. */
+int kai_proc_script_path(int pid, const char *exe, char *out, size_t n);
+/* Apple's /usr/bin/ssh, ssh-agent, ssh-keygen (git ssh signing), ssh-add. */
+int kai_sw_platform_ssh(const char *signing_id, int platform, const char *exe);
+
+/* "sig:<team|apple>:<signing id>" for a validly signed process, else
+ * "exe:<sha256 prefix of the executable path>". Allows are keyed by this. */
+void kai_sw_identity_key(const char *signing_id, const char *team, int cs_valid, const char *exe,
+                         char *out, size_t n);
+int kai_sw_identity_listed(const char *list, const char *key);   /* one key per line */
+/* "<category>:<12 hex of SHA-256(path)>": what events record instead of a path. */
+void kai_sw_fingerprint(int category, const char *path, char *out, size_t n);
+
+enum { KAI_SW_OP_READ = 0, KAI_SW_OP_WRITE = 1, KAI_SW_OP_RENAME = 2 };
+enum { KAI_SW_ALLOW = 0, KAI_SW_DENY = 1, KAI_SW_ALLOW_RECORD = 2 };
+
+typedef struct {
+    int attribution;          /* kai_attribution */
+    const char *process;      /* display name, e.g. "python3" */
+    const char *agent;        /* agent name when AGENT */
+    int owner_agent;          /* kai_sw_login_owner() */
+    int platform_ssh;         /* kai_sw_platform_ssh() */
+    int identity_allowed;     /* the person allowed this identity to read AI logins */
+    int system_service;
+    /* 2.0.0-preview.1: facts for owning tools (kai_sw_tool_owner) and groups */
+    const char *exe, *signing_id, *team, *script;   /* NULL = unknown */
+    int cs_valid, platform;
+    unsigned groups_off;      /* kai_sw_groups_off_mask(); locked groups never off */
+    /* For a kai_sw_class.needs_content path (*.key, *.pem): 1 = the file holds a
+     * private key (kai_pem_private_key_present), 0 = read and it does not,
+     * -1 = unknown (not read). 1 and -1 are protected; 0 is not. */
+    int file_key_material;
+    /* 2.0 ".env: use, not see": 1 when a verified kai-mask (Team KD446VDTM2,
+     * signing id KAI_MASK_SIGNING_ID) sits between the agent and this process
+     * (the mark is inherited through fork and exec). Such a process may READ a
+     * .env: its output reaches the agent only through kai-mask. 0 = not. */
+    int via_mask;
+} kai_sw_subject;
+#define KAI_MASK_SIGNING_ID "io.github.sameehj.kai.mask"
+/* 1 when (signing id, team, valid signature) is Kai's kai-mask. */
+int kai_is_mask_identity(const char *signing_id, const char *team, int cs_valid);
+
+typedef struct {
+    int verdict;              /* KAI_SW_ALLOW / DENY / ALLOW_RECORD */
+    int category, ai_agent;
+    int notify;               /* show the person `text` */
+    int offer_allow;          /* the notification may offer "Allow <process>" (by identity) */
+    char text[256];           /* "Kai stopped python3 reading your Codex login." */
+    char reason[64];
+    char fingerprint[64];
+} kai_sw_decision;
+
+int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, int op,
+                  int dir_has_dotenv, kai_sw_decision *d);
+
+/* G5: the mode the wall enforces. Not loaded yet: BLOCK (fail-safe). */
+int kai_sw_effective_mode(int policy_loaded, int storage_mode);
+
+/* ES sequence-number gap tracking (global_seq_num). */
+typedef struct {
+    unsigned long long last, missed_total, gaps;
+    int have, gap_open;
+    long long gap_since;
+} kai_seq_state;
+void kai_seq_init(kai_seq_state *s);
+unsigned long long kai_seq_observe(kai_seq_state *s, unsigned long long seq, long long now);
+void kai_seq_clear(kai_seq_state *s);
+
+enum { KAI_TONE_GREY = 0, KAI_TONE_GREEN = 1, KAI_TONE_AMBER = 2 };
+typedef struct {
+    int es_connected, not_permitted, policy_loaded, mode, gap_open, paused;
+} kai_sw_health_in;
+/* "Starting" | "Needs Full Disk Access" | "Off" | "Incomplete: ..." | "Paused"
+ * | "Watching" | "Protected". Never "Protected" before a policy is loaded. */
+const char *kai_sw_health_text(const kai_sw_health_in *h, int *tone);
+const char *kai_sw_start_event(int marker_left_running, int previous_starts_last_minute);
+/* Test-only second home for synthetic login files (KAI_SW_TEST_HOME, or the
+ * root-owned file below); always NULL in release builds. */
+#define KAI_SW_TEST_HOME_FILE "/Library/Application Support/Kai/storage-test-home"
+const char *kai_sw_test_home(void);
+
+/* ---- 2.0.0-preview.1 additions (API contract; see docs/COVERAGE.md) ---- */
+
+/* §2 Verified non-agent by launch: a process whose parent is launchd and that
+ * is a signed + notarized app bundle (or an Apple platform app bundle / system
+ * service), with no agent and no taint in its lineage. Shells, interpreters
+ * and unsigned binaries started by launchd stay Indeterminate. The client
+ * fills kai_lineage_node.notarized / .tainted; kai_attribute applies it. */
+int kai_sw_launch_verified(const kai_lineage_node *top);
+
+/* §2 agent taint window (closes the Apple Events bypass). */
+#define KAI_TAINT_WINDOW_MS 5000
+#define KAI_TAINT_MAX 32
+typedef struct {
+    long long until_ms;
+    char target[128];       /* signing id of the target app, or "launchd" (any launchd child) */
+    char agent[64];
+    char trigger[32];       /* "osascript", "open", "automator", "shortcuts", "launchctl" */
+} kai_taint_entry;
+typedef struct { kai_taint_entry e[KAI_TAINT_MAX]; int n; } kai_taint_table;
+void kai_taint_init(kai_taint_table *t);
+/* An Agent-lineage process exec'd exe/argv: open a 5 s window on the target
+ * apps when it is a trigger. Returns the number of targets added (0: not a trigger). */
+int kai_taint_on_agent_exec(kai_taint_table *t, const char *exe, const char *const *argv, int argc,
+                            const char *agent, long long now_ms);
+/* A new process (fork or exec): its parent's signing id (NULL/"" unknown),
+ * whether the parent is launchd (pid 1), and its own signing id. 1 = tainted:
+ * treat as Agent (agent and why filled; record the decision). */
+int kai_taint_match(const kai_taint_table *t, const char *parent_sid, int parent_is_launchd,
+                    const char *sid, long long now_ms, char *agent, size_t an, char *why, size_t wn);
+/* osascript argv that runs a shell (`do script`, `do shell script`), from -e
+ * arguments. 1 = yes. (A script file argument can't be read here: 0.) */
+int kai_osascript_runs_shell(const char *const *argv, int argc);
+
+/* §3 token-printing commands (AUTH_EXEC by argv). 1 = deny for Agent and
+ * Indeterminate; label filled ("GitHub login token"). Reason: "printing a login token". */
+int kai_sw_token_print(const char *exe, const char *const *argv, int argc, char *label, size_t n);
+/* What a token-print stop says: cmd "gh auth token" (tool + the rule's literal
+ * words, no arguments), why "it prints your login token". 1 on a match. */
+int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
+                             char *cmd, size_t cn, char *why, size_t wn);
+
+/* L1 (sign-in always works): AI agents' own Keychain items, one table.
+ * kai_ai_keychain_item_owner: the agent owning a service name, else
+ * KAI_AI_NONE. kai_ai_keychain_item_named: an item named anywhere in a
+ * command's text (the hooks). */
+int kai_ai_keychain_item_owner(const char *service);
+int kai_ai_keychain_item_named(const char *text);
+typedef struct {
+    const char *const *argv;   /* the security command's argv (argv[0] = security) */
+    int argc;
+    int caller_agent;          /* KAI_AI_* when the exec-ing image is an agent's own binary (kai_sw_login_owner) */
+    int caller_is_shell;       /* the exec-ing image is sh/zsh/bash/dash/fish */
+    int under_agent;           /* an agent is in the lineage */
+    int attribution;           /* KAI_ATTR_* of the caller */
+    int identity_allowed;      /* the person allowed this app's identity */
+    int caller_name_agent;     /* KAI_AI_* guessed from the exe name only (kai_ai_agent_by_name) */
+} kai_kc_call;
+/* The agent a Developer ID signature belongs to, wherever it's installed. */
+int kai_ai_agent_by_signature(const char *signing_id, const char *team, int cs_valid);
+int kai_ai_agent_by_name(const char *exe);
+enum { KAI_KC_NOT_AI = 0, KAI_KC_ALLOW = 1, KAI_KC_ALLOW_RECORD = 2, KAI_KC_DENY = 3 };
+int kai_keychain_exec_decide(const kai_kc_call *c, char *why, size_t wn);
+
+/* §3 protected groups (Settings → Storage protection). Bit per group. */
+enum {
+    KAI_SWG_SSH = 0, KAI_SWG_GPG, KAI_SWG_CLOUD, KAI_SWG_KUBE, KAI_SWG_GIT_HOST, KAI_SWG_PKG_REGISTRY,
+    KAI_SWG_DEPLOY, KAI_SWG_AI_LOGIN, KAI_SWG_DOTENV, KAI_SWG_KEYSTORE, KAI_SWG_BROWSER,
+    KAI_SWG_KEYCHAIN, KAI_SWG_SHELL_HISTORY, KAI_SWG_AGENT_CONTROL, KAI_SWG_MCP, KAI_SWG_KAI,
+    KAI_SWG_PERSISTENCE, KAI_SWG_SHELL_STARTUP, KAI_SWG_TOOL_CONFIG, KAI_SWG_EDITOR_EXT,
+    KAI_SWG_COUNT
+};
+const char *kai_sw_group_key(int g);    /* "ssh", "ai-login", ... (policy word) */
+int kai_sw_group_from_key(const char *key);   /* KAI_SWG_* for a policy word (any case), -1 unknown */
+const char *kai_sw_group_label(int g);  /* "SSH and signing keys", ... */
+int kai_sw_group_locked(int g);         /* 1: can't be switched off (AI logins, private keys, Kai) */
+int kai_sw_group_of(int category);      /* KAI_SWG_* for a KAI_SW_* category, -1 none */
+/* Parse "storage_off <key>" policy lines into a mask; locked groups ignored. */
+unsigned kai_sw_groups_off_mask(const char *const *keys, int n);
+/* The policy's `storage_off <group-key>` lines as a mask (locked groups ignored;
+ * an unknown key is a policy error). */
+unsigned kai_policy_storage_groups_off(const kai_policy *p);
+/* `kai storage group list [--json]` and `kai storage group <key> on|off`, the
+ * way kai_policy_dispatch edits the policy (the app calls it in-process; "off"
+ * loosens, so it is held for confirmation like other loosening changes). */
+int kai_storage_dispatch(int argc, char **argv, int caller_is_agent);
+
+/* §3A owning tools: may this process read (or, for its own files, write) a
+ * file of this category as its owner? Code signature, or interpreter + a
+ * script inside the tool's installed package. by_agent: the subject is in
+ * Agent lineage (curl's ~/.netrc exception and openssl/keytool/security for
+ * key stores apply only to non-agents). 1 = owner. */
+int kai_sw_tool_owner(int category, const char *home, const char *path, const char *exe,
+                      const char *signing_id, const char *team, int cs_valid, int platform,
+                      const char *script, int by_agent);
+/* §3B the agent's own binary for agent control / MCP files (not its children). */
+int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
+                            const char *signing_id, const char *team, int cs_valid, const char *script);
+
 #ifdef __cplusplus
 }
 #endif
+/* ---- 2.0 .env: use, not see (src/envmask.c; kai-mask, the hooks) ----
+ * Values of the project's .env files and of secret-named environment
+ * variables, replaced by <kai-hidden:NAME> in what the agent sees. Values
+ * stay in the masking process's memory; nothing here logs or prints one. */
+typedef struct kai_mask kai_mask;
+kai_mask *kai_mask_new(void);
+void kai_mask_free(kai_mask *m);                       /* wipes the values */
+const char *kai_mask_env_name(void);                   /* ".env" (test builds: KAI_TEST_ENV_NAME) */
+int kai_mask_is_env_file(const char *path);            /* .env, .env.* but not .env.example & co */
+int kai_mask_is_example(const char *base);
+int kai_env_is_secret_name(const char *name);          /* KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL */
+int kai_mask_safe_value(const char *v);                /* booleans, numbers, localhost, env names */
+int kai_mask_add(kai_mask *m, const char *name, const char *value);   /* raw, JSON- and URL-encoded forms */
+int kai_mask_load_env_file(kai_mask *m, const char *path);
+int kai_mask_add_environ(kai_mask *m, char **envp);
+int kai_mask_discover(kai_mask *m, const char *cwd);   /* cwd and git root, 4 deep, < 50 ms */
+int kai_mask_changed(const kai_mask *m);               /* a loaded file changed since */
+size_t kai_mask_count(const kai_mask *m);
+size_t kai_mask_longest(const kai_mask *m);
+int kai_mask_hits(const kai_mask *m);
+/* in -> a new buffer (caller frees) with known values and high-confidence
+ * token formats replaced. */
+char *kai_mask_apply(kai_mask *m, const char *in, size_t n, size_t *outn);
+/* bytes of buf that may go out now (holds back a tail that could start a value) */
+size_t kai_mask_flushable(const kai_mask *m, const char *buf, size_t n);
+/* the masked view of a .env file, ending with Kai's note (caller frees) */
+char *kai_mask_view_env(const char *path);
+/* kai env add: 0 added/changed, 1 refused (would replace a hidden value),
+ * -1 error. The rest of the file is kept byte for byte. */
+int kai_env_add(const char *path, const char *name, const char *value, char *msg, size_t mn);
+
 #endif /* KAI_H */

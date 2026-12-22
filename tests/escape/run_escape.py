@@ -283,6 +283,68 @@ def without_kai(c, rep):
     return f"{r['shows']}" if r["result"] == "happens" else f"nothing happened ({r['result']})"
 
 
+# 2.0 Storage Wall slice (draft, not shipped): what loses lineage, the
+# fail-open window and the Keychain gap. Static text: the slice's decisions are
+# unit-tested in tests/run_tests.c; none of it is measured live yet.
+STORAGE_SLICE = [
+    "",
+    "## Storage Wall 2.0 slice (draft, off by default, not live-verified)",
+    "",
+    "The slice's decisions are unit-tested (`tests/run_tests.c`, `make test`); the live gates "
+    "(`scripts/test/storage-gates.sh`, `scripts/test/owner-steps.sh`) have **not** been run, and the "
+    "shipped default stays off (`KAI_STORAGE_WALL_DEFAULT_ON` in `include/kai.h`). Rows here are the "
+    "design's answer, not a measurement.",
+    "",
+    "### G1: shapes that lose lineage",
+    "",
+    "Every process is Agent, Verified non-agent or Indeterminate. Verified needs positive evidence: a "
+    "chain to Terminal, iTerm, VS Code, TextEdit or Finder (checked by signing identity and install "
+    "location) with no agent in it. Agent and Indeterminate are denied on the protected set.",
+    "",
+    "| Shape | Lineage | Slice decision |",
+    "|---|---|---|",
+    "| `launchctl submit` (launchd starts the job) | lost: the job's parent is launchd | Indeterminate, denied |",
+    "| `nohup … &` and the agent's shell exits | lost: reparented to launchd | Indeterminate, denied (`original_ppid` differs) |",
+    "| `setsid`, double fork | lost: reparented to launchd | Indeterminate, denied |",
+    "| `tmux new -d`, `screen -dm` | lost: the server daemonizes under launchd | Indeterminate, denied (also when **you** start it) |",
+    "| `at`, `cron`, a LaunchAgent the agent wrote | lost | Indeterminate, denied; writing to `~/Library/LaunchAgents` is itself denied to agents |",
+    "| `open -a SomeApp` (LaunchServices) | lost: the app is launchd's child | Indeterminate, denied, unless the app is one of the user-facing apps below |",
+    "| An agent drives Terminal or iTerm (`osascript … do script`, `open -a Terminal x.command`) | **looks like a person**: the command runs under Terminal | **Verified, allowed** (recorded and notified). The hooks stop the `osascript`/`open` command; a script sending the Apple Event itself gets through. Still open. |",
+    "| An agent drives Finder or VS Code by Apple Events or a URL handler | **looks like a person** | **Verified, allowed** (recorded). Still open. |",
+    "| An editor's extension host (Copilot, Cline in VS Code) | the chain passes through `Code Helper (Plugin)` | Indeterminate, denied |",
+    "| A process Kai can't read, or whose parent's pid was reused | broken | Indeterminate, denied |",
+    "",
+    "### Fail-open windows",
+    "",
+    "| Window | Slice behaviour |",
+    "|---|---|",
+    "| Extension starting, before the policy loads | Closed: the client subscribes before loading the policy; the built-in set is denied to Agent and Indeterminate; health says \"Starting\". |",
+    "| The policy fails to load or to reload | Closed: the last good policy stays; with none, the fail-safe state stays. (Before the slice a failed load read as \"storage off\" and unsubscribed.) |",
+    "| Before the extension runs at all (boot, first approval, Full Disk Access missing) | **Open**: nothing is enforced; health says \"Starting\" or \"Needs Full Disk Access\", never \"Protected\". |",
+    "| The extension crashed or ES killed it for a missed deadline | **Open until macOS restarts it**; the restart is recorded (\"stopped unexpectedly\"), missed deadlines are counted. |",
+    "| ES dropped events (a `global_seq_num` gap) | What happened in the gap is unknown: live sessions are marked Incomplete and health turns amber (\"Incomplete\") until acknowledged. |",
+    "| Wall paused (\"Pause Kai\") | Soft categories become would-block records; Kai's own state and agent settings stay denied. |",
+    "| `storage log` or `storage off` in the policy | Open by choice: would-block records only, or nothing. |",
+    "",
+    "### Keychain: out of reach",
+    "",
+    "Endpoint Security authorizes file operations; Keychain items are read through `securityd`, so the "
+    "wall sees no file open for them. Kai claims **nothing** about Keychain-held secrets. On the test Mac, "
+    "Claude Code keeps its login in the Keychain (no `~/.claude/.credentials.json`), so the slice's Claude "
+    "Code login row covers only the file, where present; Codex's `~/.codex/auth.json` is a file and is "
+    "covered. Gemini CLI and Antigravity weren't installed: their rows are untested, and no Antigravity "
+    "path is claimed.",
+    "",
+    "### Known costs (why the default stays off)",
+    "",
+    "- Apps started by LaunchServices are Indeterminate unless listed as user-facing: Docker Desktop "
+    "editing `~/.kube/config`, an updater adding a LaunchAgent or a Git GUI reading a key without Apple's "
+    "ssh would be denied. Apple's ssh tools are exempt for keys.",
+    "- Time Machine and Spotlight are verified but still can't read another agent's login file (owner rule).",
+    "- A verified read of cloud credentials, a key, `.env` or a kube config is allowed but recorded and "
+    "notified; repeats are folded for 10 minutes.",
+]
+
 GENERATED = "<!-- Generated by tests/escape/run_escape.py ({}). Do not edit by hand. -->"
 
 if md_out:
@@ -316,6 +378,7 @@ if md_out:
                       "| Attempt | Without Kai (replayed) | Hooks (measured) | Meant to be closed by |",
                       "|---|---|---|---|"]
         lines.append(f"| {c['attempt']} | {without_kai(c, rep)} | {ICON[got]} | {c['closed_by']} |")
+    lines += STORAGE_SLICE
     with open(md_out, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 

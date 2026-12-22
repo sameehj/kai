@@ -495,6 +495,7 @@ struct MenuView: View {
     }
 
     private var footer: some View {
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 14) {
             if grantManager.pauseState(nil) == Int32(KAI_PAUSE_NONE) {
                 Menu("Pause…") {
@@ -507,6 +508,9 @@ struct MenuView: View {
             Button("Settings") { open(.general) }
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }
+        }
+        // The installed version and build, always visible (Dec 22 candidate testing).
+        Text(Diagnostics.buildLine()).font(.system(size: 10)).foregroundStyle(Theme.muted).textSelection(.enabled)
         }
         .buttonStyle(.plain)
         .font(.system(size: 12))

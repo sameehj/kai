@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial */
+/* 2.0 ".env: use, not see": the masking engine, the masked view, kai env
+ * add and the storage rule. Fake values only. Never prints a value. */
+#include "kai.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fails = 0, checks = 0;
+#define CHECK(c, msg) do { checks++; if (c) printf("  ok   %s\n", msg); else { fails++; printf("  FAIL %s\n", msg); } } while (0)
+
+static void put(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(text, f); fclose(f); }
+}
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    static char b[1 << 16];
+    size_t n = fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    b[n] = '\0';
+    return b;
+}
+static int has(const char *hay, const char *needle) { return hay && strstr(hay, needle) != NULL; }
+static char *masked(kai_mask *m, const char *in) {
+    size_t on = 0;
+    return kai_mask_apply(m, in, strlen(in), &on);
+}
+
+/* fake values, assembled so no file holds them as one literal */
+#define FAKE1 "fake" "_stripe" "_value_9f8e7d6c5b4a"
+#define FAKEPW "Fake" "Passw0rd" "Xyz123"
+
+int main(void) {
+    unsetenv("KAI_TEST_ENV_NAME");   /* the name checks use the real name; set below for the files */
+    char dir[] = "/tmp/kai-maskXXXXXX";
+    if (!mkdtemp(dir)) return 1;
+    char sub[200], env[300], ex[300], deep[300], nm[300];
+    snprintf(sub, sizeof sub, "%s/app", dir);
+    mkdir(sub, 0700);
+    snprintf(env, sizeof env, "%s/kai-test.env", dir);
+    snprintf(ex, sizeof ex, "%s/kai-test.env.example", dir);
+    snprintf(deep, sizeof deep, "%s/kai-test.env.local", sub);
+    put(env, "# comment\n"
+             "export DATABASE_URL=postgres://app:" FAKEPW "@db.internal:5432/app\n"
+             "STRIPE_SECRET=" FAKE1 "\n"
+             "DEBUG=true\nPORT=3000\nAPP_ENV=development\nAPI_HOST=http://localhost:8080\n"
+             "SHORT=abc\n"
+             "SAME_AS_EXAMPLE=public-sample-value-123\n"
+             "QUOTED=\"fake quoted value with spaces 12345\" # trailing comment\n"
+             "MULTI=\"line-one-of-a-fake-key-abcdefghij\\nline-two-of-a-fake-key-klmnopqrst\"\n");
+    put(ex, "SAME_AS_EXAMPLE=public-sample-value-123\nSTRIPE_SECRET=\n");
+    put(deep, "LOCAL_TOKEN=fake-local-token-abcdef123\n");
+    snprintf(nm, sizeof nm, "%s/node_modules", dir);
+    mkdir(nm, 0700);
+    char nmenv[400];
+    snprintf(nmenv, sizeof nmenv, "%s/kai-test.env", nm);
+    put(nmenv, "IN_NODE_MODULES=should-not-be-loaded-123\n");
+
+    printf("names and safe values\n");
+    CHECK(kai_mask_is_env_file(".env") && kai_mask_is_env_file("/x/.env.local") && !kai_mask_is_env_file(".env.example") &&
+          !kai_mask_is_env_file(".env.sample") && !kai_mask_is_env_file(".env.template") && !kai_mask_is_env_file(".envrc"),
+          ".env and .env.* (not example, sample, template)");
+    CHECK(kai_env_is_secret_name("OPENAI_API_KEY") && kai_env_is_secret_name("gh_token") && kai_env_is_secret_name("DB_PASSWORD") &&
+          !kai_env_is_secret_name("PATH") && !kai_env_is_secret_name("HOME"), "secret-named environment variables");
+    CHECK(kai_mask_safe_value("true") && kai_mask_safe_value("3000") && kai_mask_safe_value("development") &&
+          kai_mask_safe_value("http://localhost:8080") && kai_mask_safe_value("127.0.0.1") && !kai_mask_safe_value(FAKE1) &&
+          !kai_mask_safe_value("postgres://u:" FAKEPW "@localhost/x"), "plainly safe values");
+
+    /* the files are named kai-test.env: the installed Kai blocks this agent
+     * session from files named .env (test-only override, dev builds only) */
+    setenv("KAI_TEST_ENV_NAME", "kai-test.env", 1);
+    printf("discovery\n");
+    kai_mask *m = kai_mask_new();
+    int nf = kai_mask_discover(m, dir);
+    CHECK(nf == 2, "cwd .env and app/.env.local loaded; node_modules and .env.example skipped");
+
+    printf("output filtering\n");
+    char *o = masked(m, "value: " FAKE1 " end");
+    CHECK(has(o, "<kai-hidden:STRIPE_SECRET>") && !has(o, FAKE1), "an exact value is hidden by name");
+    free(o);
+    o = masked(m, "{\"q\":\"fake quoted value with spaces 12345\"}");
+    CHECK(has(o, "<kai-hidden:QUOTED>") && has(o, "{\"q\":\"") && has(o, "\"}"), "JSON stays valid around the placeholder");
+    free(o);
+    o = masked(m, "{\"m\":\"line-one-of-a-fake-key-abcdefghij\\nline-two-of-a-fake-key-klmnopqrst\"}");
+    CHECK(!has(o, "line-one-of-a-fake-key") && !has(o, "line-two-of-a-fake-key"), "a multi-line value, JSON-escaped");
+    free(o);
+    o = masked(m, "line-two-of-a-fake-key-klmnopqrst\n");
+    CHECK(has(o, "<kai-hidden:MULTI>"), "each long line of a multi-line value on its own");
+    free(o);
+    o = masked(m, "pw=" FAKEPW " url-encoded: fake%20quoted%20value%20with%20spaces%2012345");
+    CHECK(has(o, "pw=<kai-hidden:DATABASE_URL>") && !has(o, FAKEPW) && !has(o, "fake%20quoted"), "a URL's password; a URL-encoded value");
+    free(o);
+    o = masked(m, "PORT=3000 DEBUG=true SHORT=abc public-sample-value-123 http://localhost:8080");
+    CHECK(!has(o, "kai-hidden"), "safe values, short values and example values pass");
+    free(o);
+    o = masked(m, "tok " "gh" "p_" "abcdefghijklmnopqrstuvwxyz0123456789" " and " "sk-" "ant-" "api03-abcdefghijklmnopqrstuvwx");
+    CHECK(has(o, "<kai-hidden:github_token>") && has(o, "<kai-hidden:anthropic_key>"), "high-confidence token formats");
+    free(o);
+    o = masked(m, "password = hunter2hunter2 api_key: notreallyasecret12");
+    CHECK(!has(o, "kai-hidden"), "no generic guesses");
+    free(o);
+    o = masked(m, "fake-local-token-abcdef123");
+    CHECK(has(o, "<kai-hidden:LOCAL_TOKEN>"), "a nested .env.local's value");
+    free(o);
+    o = masked(m, "should-not-be-loaded-123");
+    CHECK(!has(o, "kai-hidden"), "node_modules/.env isn't a source");
+    free(o);
+
+    printf("streaming holdback\n");
+    const char *part = "start fake_stri";
+    CHECK(kai_mask_flushable(m, part, strlen(part)) == strlen("start "), "a tail that could start a value is held back");
+    CHECK(kai_mask_flushable(m, "plain text", 10) == 10, "other text goes out");
+
+    printf("environment variables\n");
+    char *envp[] = {"MY_API_KEY=env-only-fake-key-12345", "PATH=/usr/bin:/bin", "SHORT_TOKEN=abc", NULL};
+    kai_mask_add_environ(m, envp);
+    o = masked(m, "env-only-fake-key-12345 /usr/bin:/bin");
+    CHECK(has(o, "<kai-hidden:MY_API_KEY>") && has(o, "/usr/bin:/bin"), "secret-named env vars are hidden, others not");
+    free(o);
+    kai_mask_free(m);
+
+    printf("the masked view\n");
+    char *v = kai_mask_view_env(env);
+    CHECK(v && has(v, "STRIPE_SECRET=<kai-hidden:STRIPE_SECRET>") && !has(v, FAKE1), "names shown, values hidden");
+    CHECK(has(v, "DATABASE_URL=postgres://app:<kai-hidden:DATABASE_URL>@db.internal:5432/app") && !has(v, FAKEPW),
+          "in a URL only the password");
+    CHECK(has(v, "DEBUG=true") && has(v, "PORT=3000") && has(v, "API_HOST=http://localhost:8080") &&
+          has(v, "SAME_AS_EXAMPLE=public-sample-value-123"), "safe and example values shown");
+    CHECK(has(v, "SHORT=<kai-hidden:SHORT>"), "a short value that isn't plainly safe is hidden in the view");
+    CHECK(has(v, "QUOTED=\"<kai-hidden:QUOTED>\" # trailing comment"), "quotes and comments kept");
+    CHECK(has(v, "MULTI=\"<kai-hidden:MULTI>\"") && !has(v, "line-one-of"), "a multi-line value");
+    CHECK(has(v, "# Values hidden by Kai. Programs you run get the real ones.\n"), "ends with Kai's note");
+    free(v);
+
+    printf("kai env add\n");
+    char msg[200], before[4096];
+    snprintf(before, sizeof before, "%s", slurp(env));
+    CHECK(kai_env_add(env, "NEW_SETTING", "hello", msg, sizeof msg) == 0, "adds a new name");
+    char *after = slurp(env);
+    CHECK(after && !strncmp(after, before, strlen(before)) && has(after, "\nNEW_SETTING=hello\n"),
+          "the rest of the file is kept byte for byte");
+    CHECK(kai_env_add(env, "STRIPE_SECRET", "replaced", msg, sizeof msg) == 1 && has(slurp(env), FAKE1),
+          "refuses to replace a hidden value");
+    CHECK(kai_env_add(env, "PORT", "4000", msg, sizeof msg) == 0 && has(slurp(env), "PORT=4000\n") &&
+          has(slurp(env), FAKE1), "changes a value that isn't hidden");
+    CHECK(kai_env_add(env, "X", "<kai-hidden:STRIPE_SECRET>", msg, sizeof msg) == 1, "refuses a placeholder as a value");
+    CHECK(!has(msg, FAKE1), "messages never hold a value");
+
+    printf("storage rule: .env through kai-mask\n");
+    CHECK(kai_is_mask_identity(KAI_MASK_SIGNING_ID, "KD446VDTM2", 1) && !kai_is_mask_identity(KAI_MASK_SIGNING_ID, "", 0) &&
+          !kai_is_mask_identity(KAI_MASK_SIGNING_ID, "ABCDE12345", 1) && !kai_is_mask_identity("kai", "KD446VDTM2", 1),
+          "kai-mask by signature only");
+    kai_sw_subject s;
+    kai_sw_decision d;
+    const char *home = "/Users/kaitest";
+    memset(&s, 0, sizeof s);
+    s.attribution = KAI_ATTR_AGENT; s.process = "cat"; s.agent = "Claude Code"; s.exe = "/bin/cat"; s.file_key_material = -1;
+    s.via_mask = 1;
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW, "an agent's command under kai-mask reads .env");
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "...but never writes it");
+    kai_sw_decide(&s, home, "/Users/kaitest/.ssh/id_ed25519", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "...and the mark opens nothing else (SSH key)");
+    s.via_mask = 0;
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "without the wrapper (Codex, Cursor, an old session): blocked");
+    s.attribution = KAI_ATTR_INDETERMINATE; s.agent = NULL; s.via_mask = 1;
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "unattributed: blocked even with a mark");
+
+    char cmd[300];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+    (void)system(cmd);
+    printf("%d checks, %d failures\n", checks, fails);
+    return fails ? 1 : 0;
+}
