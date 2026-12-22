@@ -12,7 +12,7 @@ on:
 jobs:
   release-gate:
     name: release-gate
-    runs-on: macos-15
+    runs-on: macos-15-intel   # Dec 22: macos-15 (arm64) jobs went unacquired ("capacity constraints")
     steps:
       - uses: actions/checkout@v4
       - name: build
