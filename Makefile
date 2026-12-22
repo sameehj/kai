@@ -93,8 +93,9 @@ STORAGE_TEST_SRC = $(CORE) $(filter-out src/main.c,$(APP))
 tests/cli/kai-test: $(CORE) $(APP) include/kai.h src/internal.h src/kai_commit.h
 	$(CC) $(CFLAGS) -DKAI_TEST_DIRECT_POLICY -o tests/cli/kai-test $(CORE) $(APP) $(LDLIBS)
 
-# The release gate (CI's one required job): build, unit, storage, hook and app
-# model tests, the release scripts' tests and (when present) the masking tests.
+# The release gate (CI's one required job, about 2 min): build, unit, storage,
+# hook and masking tests. The app-model and release-script tests are
+# `make test-app` (CI's app job, when app, source or build files change).
 # The slow or environment-bound suites (escape, coverage, corpus, gateway, TLS,
 # cli, regress, postinstall) run nightly and on demand: `make test`.
 test-gate: kai tests/cli/kai-test
@@ -106,11 +107,14 @@ test-gate: kai tests/cli/kai-test
 	./tests/storage/run_storage_tests
 	sh tests/hooks/run_hook_tests.sh ./kai
 	sh tests/hooks/run_activity_tests.sh ./kai
+	$(MAKE) test-mask
+
+# App-model tests (Swift) and the release scripts' tests.
+test-app: kai
 	sh tests/app/run_app_tests.sh
 	sh tests/release/run_release_env_tests.sh
 	sh tests/release/run_sign_tests.sh
 	sh tests/release/run_release_guard_tests.sh
-	$(MAKE) test-mask
 
 test: kai tests/cli/kai-test
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
@@ -127,6 +131,7 @@ test: kai tests/cli/kai-test
 	sh tests/release/run_release_env_tests.sh
 	sh tests/release/run_sign_tests.sh
 	sh tests/release/run_release_guard_tests.sh
+	$(MAKE) test-mask
 	# Suites that SET UP policy via `kai policy ...` use a throwaway binary built
 	# with the test seam (KAI_TEST_DIRECT_POLICY): the suites run inside the
 	# dev's agent tree and set loosening switches, both of which the production
@@ -257,4 +262,4 @@ release:
 release-test:
 	sh scripts/release/build-preview-pkg.sh $(KAI_VERSION_STR) --test
 
-.PHONY: test-gate screenshots FORCE kai-universal kai-release release release-test all asan fuzz test escape validation app app-dev app-storage try-app-storage try-app install-app install uninstall clean
+.PHONY: test-gate test-app screenshots FORCE kai-universal kai-release release release-test all asan fuzz test escape validation app app-dev app-storage try-app-storage try-app install-app install uninstall clean

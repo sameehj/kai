@@ -90,7 +90,8 @@ APP="$STAGE/Applications/Kai.app"
 cp -R "$OUT/dd/Build/Products/Release/Kai.app" "$APP"
 [ -d "$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.network.systemextension" ] || {
     echo "Kai.app has no network extension"; exit 1; }
-if [ "$MODE" != "--test" ]; then   # fail before signing, not after
+# fail before signing, not after (a --test rehearsal checks it too when KAI_TEAM is set)
+if [ "$MODE" != "--test" ] || [ -n "${KAI_TEAM:-}" ]; then
     mach=$(/usr/libexec/PlistBuddy -c "Print :NetworkExtension:NEMachServiceName" \
         "$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.network.systemextension/Contents/Info.plist")
     case "$mach" in "$KAI_TEAM".*) ;; *) echo "NEMachServiceName '$mach' lacks the team prefix $KAI_TEAM."; exit 1 ;; esac
