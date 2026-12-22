@@ -173,7 +173,48 @@ static int agent_report(agent_state *a) {
     return word;
 }
 
+/* L3: the shared state first, then each part as measured (never assumed). */
+static cJSON *fresh_json(const char *path, long max_age) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0 || (long)(time(NULL) - st.st_mtime) > max_age) return NULL;
+    size_t len = 0;
+    char *t = kai_read_file(path, 1 << 16, &len);
+    if (!t) return NULL;
+    cJSON *o = cJSON_Parse(t);
+    free(t);
+    return o;
+}
+
+static void print_state_line(void) {
+    long long now = (long long)time(NULL);
+    int st = kai_state_current(now);
+    long long age = kai_app_heartbeat_age(now);
+    const char *appw = !app_installed() ? "not installed"
+                     : age < 0 ? "not running" : age > KAI_APP_MISSING_AFTER_S ? "not responding" : "running";
+    char storage[96] = "not reporting";
+    cJSON *sh = fresh_json("/tmp/kai-storage-health.json", 30);
+    if (sh) {
+        cJSON *v = cJSON_GetObjectItemCaseSensitive(sh, "valve");
+        cJSON *vm = v ? cJSON_GetObjectItemCaseSensitive(v, "mode") : NULL;
+        cJSON *mode = cJSON_GetObjectItemCaseSensitive(sh, "mode");
+        cJSON *missing = cJSON_GetObjectItemCaseSensitive(sh, "app_missing");
+        const char *m = cJSON_IsString(mode) ? mode->valuestring : "?";
+        const char *val = cJSON_IsString(vm) ? vm->valuestring : "protect";
+        snprintf(storage, sizeof storage, "%s%s%s", !strcmp(m, "block") ? "Protect" : "Record only",
+                 strcmp(val, "protect") ? " (paused itself to keep your Mac fast)" : "",
+                 cJSON_IsTrue(missing) ? " (app missing: keys and AI logins only)" : "");
+        cJSON *sst = cJSON_GetObjectItemCaseSensitive(sh, "state");
+        if (cJSON_IsString(sst) && !strcmp(sst->valuestring, "Off")) snprintf(storage, sizeof storage, "allowing everything (Off)");
+        cJSON_Delete(sh);
+    }
+    cJSON *nh = fresh_json(kai_network_heartbeat_path(), 30);
+    const char *net = nh ? "reporting" : "not reporting";
+    if (nh) cJSON_Delete(nh);
+    printf("Kai is %s · app: %s · storage: %s · network: %s\n", kai_state_word(st), appw, storage, net);
+}
+
 int kai_cmd_status_text(void) {
+    print_state_line();
     int app = app_installed();
     char *codex = kai_codex_hooks_path();
     agent_state agents[] = {
