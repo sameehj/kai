@@ -1299,21 +1299,54 @@ final class StorageClient {
                 giveAuditToUser()
             }
             var label = [CChar](repeating: 0, count: 64)
-            var deny = false, text = ""
+            var deny = false, text = "", fpKind = "token-print"
             let service = Self.keychainService(argv)
-            let loginItemOwner = service.map(Self.aiLoginItemOwner) ?? nil   // "claude" for Claude Code's login item
-            let ownerIsCaller = loginItemOwner != nil && agent.lowercased().contains(loginItemOwner!)
             // gh reads its own login (service "gh:<host>") through /usr/bin/security;
             // the caller is the image doing the exec, so it must be gh itself.
             let toolOwnsItem = base == "security" && (service?.lowercased().hasPrefix("gh:") ?? false) &&
                 callerIsGitHostTool(proc)
-            if base == "security", loginItemOwner != nil, Self.readsSecret(argv) || argv.contains(where: { $0.hasPrefix("find-") }) {
-                // §3C: Claude Code reads its login with /usr/bin/security on this
-                // Mac; only Claude Code's own lineage may ask for that item.
-                if !ownerIsCaller {
-                    deny = true; text = "Kai stopped \(procName) reading your Claude Code login."
+            // L1/L2: an AI agent's own Keychain login, one table (kai_keychain_exec_decide).
+            var kc = Int32(KAI_KC_NOT_AI)
+            var kcWhy = [CChar](repeating: 0, count: 96)
+            if base == "security" {
+                let cexe = path(proc.pointee.executable)
+                let cflags = proc.pointee.codesigning_flags
+                let cValid: Int32 = ((cflags & 0x1) != 0 && (cflags & 0x2) == 0) ? 1 : 0
+                let home = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+                let callerAgent = kai_sw_login_owner(home, cexe, esString(proc.pointee.signing_id),
+                                                     esString(proc.pointee.team_id), cValid,
+                                                     scriptOf(proc, exe: cexe))
+                let bySig = kai_ai_agent_by_signature(esString(proc.pointee.signing_id), esString(proc.pointee.team_id), cValid)
+                let cbase = (cexe as NSString).lastPathComponent
+                lock.lock(); let allowList = identityAllowList; lock.unlock()
+                var call = kai_kc_call()
+                call.argv = UnsafePointer(cargv); call.argc = argc
+                call.caller_agent = callerAgent != 0 ? callerAgent : bySig
+                call.caller_name_agent = kai_ai_agent_by_name(cexe)
+                call.caller_is_shell = ["sh", "zsh", "bash", "dash", "fish", "ksh", "tcsh", "csh"].contains(cbase) ? 1 : 0
+                call.under_agent = isAgent ? 1 : 0
+                call.attribution = attr
+                call.identity_allowed = kai_sw_identity_listed(allowList, String(cString: identity))
+                kc = kai_keychain_exec_decide(&call, &kcWhy, kcWhy.count)
+                let owner = String(cString: kai_ai_agent_name(kai_ai_keychain_item_owner(service ?? "")))
+                if kc == Int32(KAI_KC_ALLOW_RECORD) {
+                    // L2: unclear caller: allowed, recorded (never the item's value or the command line)
+                    var fp = [CChar](repeating: 0, count: 64)
+                    kai_sw_fingerprint(0, "security " + (service ?? "-i"), &fp, fp.count)
+                    let fps = "keychain-item:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+                    let item = owner.isEmpty ? "a Keychain item" : "\(owner)'s login"
+                    sliceRecord(who: who, identity: String(cString: identity), op: "exec", fingerprint: fps,
+                                text: "\(procName) let security use \(item) (\(String(cString: kcWhy))). Recorded, not stopped.",
+                                notify: false, decision: "log")
+                    return true
                 }
-            } else if kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem {
+                if kc == Int32(KAI_KC_ALLOW) { return true }
+                if kc == Int32(KAI_KC_DENY) {
+                    deny = true; fpKind = "keychain-item"
+                    text = "Kai stopped \(cbase) using \(owner.isEmpty ? "an AI login" : owner + "'s login") (\(String(cString: kcWhy)))."
+                }
+            }
+            if !deny, kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem {
                 deny = true
                 // "Kai stopped gh auth token: it prints your login token." (rule words, never arguments).
                 // macOS kills a denied exec (SIGKILL, "Killed: 9", exit 137); Ask explains that.
@@ -1327,7 +1360,7 @@ final class StorageClient {
             // never the command line.
             var fp = [CChar](repeating: 0, count: 64)
             kai_sw_fingerprint(0, base + " " + (argv.dropFirst().first ?? ""), &fp, fp.count)
-            let fpStr = "token-print:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+            let fpStr = fpKind + ":" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
             let id = String(cString: identity)
             if eff != Int32(KAI_STORAGE_BLOCK.rawValue) || paused {
                 sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr,
@@ -1350,18 +1383,12 @@ final class StorageClient {
                                  csValid, proc.pointee.is_platform_binary ? 1 : 0, nil, 1) == 1
     }
 
-    /// The -s <service> (or -l <label>) of a `security find-*-password` call.
+    /// The -s <service> (or -l <label>) of a `security find-/add-/delete-*-password` call.
     private static func keychainService(_ argv: [String]) -> String? {
-        guard argv.contains(where: { $0.hasPrefix("find-") && $0.hasSuffix("-password") }) else { return nil }
+        guard argv.contains(where: { $0.hasSuffix("-generic-password") || $0.hasSuffix("-internet-password") }) else { return nil }
         for (i, a) in argv.enumerated() where (a == "-s" || a == "-l") && i + 1 < argv.count { return argv[i + 1] }
         return nil
     }
-    /// An AI agent's own Keychain login item -> the agent ("claude"), else nil.
-    private static func aiLoginItemOwner(_ service: String) -> String? {
-        let s = service.lowercased()
-        return s.contains("claude code") && s.contains("credentials") ? "claude" : nil
-    }
-    private static func readsSecret(_ argv: [String]) -> Bool { argv.contains("-w") || argv.contains("-g") }
 
     /// The script an interpreter runs (kai_sw_tool_owner), cached per pid version.
     private var scriptCache: [pid_t: (pidv: UInt32, script: String)] = [:]

@@ -577,16 +577,21 @@ static void test_sw_owner(void) {
     printf("storage wall: login owners and platform ssh\n");
     const char *cl = SWHOME "/.claude/local/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
     CHECK(kai_sw_login_owner(SWHOME, cl, "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == KAI_AI_CLAUDE, "claude native owner");
-    CHECK(kai_sw_login_owner(SWHOME, "/tmp/claude.exe", "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == 0,
-          "copied claude binary: not the owner");
+    /* L1 (Dec 22): the owner is the signing identity, wherever the binary is */
+    CHECK(kai_sw_login_owner(SWHOME, "/tmp/claude.exe", "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == KAI_AI_CLAUDE,
+          "copied claude binary: still Claude Code (its signature)");
+    CHECK(kai_sw_login_owner(SWHOME, "/tmp/claude.exe", "com.anthropic.claude-code", "Q6L2SF6YDW", 0, NULL) == 0,
+          "copied claude binary with a broken signature: not the owner");
     CHECK(kai_sw_login_owner(SWHOME, SWHOME "/.claude/local/node_modules/@anthropic-ai/claude-code/bin/claude2.exe",
-                             "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == 0, "renamed claude binary: not the owner");
+                             "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == KAI_AI_CLAUDE, "renamed claude binary: its signature");
     CHECK(kai_sw_login_owner(SWHOME, cl, "com.anthropic.claude-code", "XXXXXXXXXX", 1, NULL) == 0, "wrong team: not the owner");
     CHECK(kai_sw_login_owner(SWHOME, cl, "com.anthropic.claude-code", "Q6L2SF6YDW", 0, NULL) == 0, "invalid signature: not the owner");
     CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Caskroom/codex/0.171.0/bin/codex", "codex", "2DC432GLL2", 1, NULL) == KAI_AI_CODEX,
           "codex cask owner");
-    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Caskroom/codex/0.171.0/bin/codex-copy", "codex", "2DC432GLL2", 1, NULL) == 0,
-          "renamed codex: not the owner");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Caskroom/codex/0.171.0/bin/codex-copy", "codex", "2DC432GLL2", 1, NULL) == KAI_AI_CODEX,
+          "renamed codex: its signature");
+    CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Caskroom/codex/0.171.0/bin/codex-copy", "codex", "AAAAAAAAAA", 1, NULL) == 0,
+          "codex-named binary with another team: not the owner");
     /* node-based */
     CHECK(kai_sw_login_owner(SWHOME, "/usr/local/Cellar/node/22.1.0/bin/node", "", "", 0,
                              "/usr/local/lib/node_modules/@google/gemini-cli/dist/index.js") == KAI_AI_GEMINI, "gemini node owner");
@@ -933,6 +938,15 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "ABCDE12345", 1, 0,
              NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
     CHECK(DENIED(d), "browser: a Chrome lookalike with another team is not Chrome");
+    d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 0, 0,
+             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", WR, 0, -1);
+    CHECK(d.verdict == KAI_SW_ALLOW_RECORD, "browser: Chrome with an unverifiable signature writes its own cookies (recorded)");
+    d = SUBJ(AG, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 0, 0,
+             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(DENIED(d), "browser: ...but not when an agent runs it");
+    d = SUBJ(IND, "/tmp/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 0, 0,
+             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(DENIED(d), "browser: ...nor a copy outside /Applications");
     /* Keychain files: no file rule (Keychain items have their own ACLs; any
      * Security-framework client opens these files itself). */
     CHECK(CAT(SWHOME "/Library/Keychains/login.keychain-db", 0) == 0, "keychain: files not a protected category");
@@ -1319,6 +1333,73 @@ static void test_sw_token_print(void) {
     CHECK(tp_, "python -m azure.cli account get-access-token");
     TPV("/opt/homebrew/bin/az", "az", "account", "show");
     CHECK(!tp_, "az account show");
+    {   /* L1/L2: agents' own Keychain logins (one table) */
+        char w[96];
+        CHECK(kai_ai_keychain_item_owner("Claude Code-credentials") == KAI_AI_CLAUDE &&
+              kai_ai_keychain_item_owner("Claude Code") == KAI_AI_CLAUDE &&
+              kai_ai_keychain_item_owner("Claude Code-credentials-1a2b3c4d") == KAI_AI_CLAUDE &&
+              kai_ai_keychain_item_owner("claude code-write-check") == KAI_AI_CLAUDE &&
+              kai_ai_keychain_item_owner("Codex Auth") == KAI_AI_CODEX &&
+              kai_ai_keychain_item_owner("gemini-cli-oauth") == KAI_AI_GEMINI &&
+              kai_ai_keychain_item_owner("gh:github.com") == KAI_AI_NONE &&
+              kai_ai_keychain_item_owner("Chrome Safe Storage") == KAI_AI_NONE, "AI keychain items: the table");
+        const char *rd[] = {"security", "find-generic-password", "-a", "u", "-w", "-s", "Claude Code-credentials"};
+        kai_kc_call k = {rd, 7, KAI_AI_CLAUDE, 0, 1, KAI_ATTR_AGENT, 0};
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW, "L1: Claude Code reads its own login");
+        const char *rd2[] = {"security", "find-generic-password", "-a", "u", "-w", "-s", "Claude Code"};
+        k.argv = rd2;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW, "L1: ...and its \"Claude Code\" item (the Dec 22 block)");
+        const char *del[] = {"security", "delete-generic-password", "-a", "u", "-s", "Claude Code-credentials"};
+        k.argv = del; k.argc = 6;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW, "L1: ...deletes it (logout)");
+        const char *in[] = {"security", "-i"};
+        k.argv = in; k.argc = 2;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW, "L1: ...saves it through security -i");
+        k.caller_agent = 0; k.caller_is_shell = 1;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "L2: security -i from a shell: allow and record");
+        {
+            kai_kc_call u = {rd, 7, 0, 0, 1, KAI_ATTR_AGENT, 0, KAI_AI_CLAUDE};
+            CHECK(kai_keychain_exec_decide(&u, w, sizeof w) == KAI_KC_ALLOW_RECORD,
+                  "L1: a claude binary Kai can't confirm: sign-in allowed and recorded, never blocked");
+            CHECK(kai_ai_agent_by_signature("com.anthropic.claude-code", "Q6L2SF6YDW", 1) == KAI_AI_CLAUDE &&
+                  kai_ai_agent_by_signature("codex", "2DC432GLL2", 1) == KAI_AI_CODEX &&
+                  kai_ai_agent_by_signature("com.anthropic.claude-code", "Q6L2SF6YDW", 0) == 0 &&
+                  kai_ai_agent_by_signature("codex", "XXXXXXXXXX", 1) == 0, "owner by signature, any location");
+        }
+        k.argv = rd; k.argc = 7; k.caller_agent = KAI_AI_CODEX; k.caller_is_shell = 0;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_DENY, "L1: Codex reading Claude Code's login: denied");
+        k.caller_agent = 0; k.caller_is_shell = 1;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "L2: one sh -c between: allow and record");
+        k.caller_is_shell = 0;   /* python3 / node script in the agent's tree */
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_DENY, "L-3: a script in the agent's tree: denied");
+        k.under_agent = 0; k.attribution = KAI_ATTR_VERIFIED;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_DENY, "another identified program: denied");
+        k.identity_allowed = 1;
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "...unless you allowed that app");
+        const char *gh[] = {"security", "find-generic-password", "-s", "gh:github.com", "-w"};
+        kai_kc_call g = {gh, 5, 0, 0, 1, KAI_ATTR_AGENT, 0};
+        CHECK(kai_keychain_exec_decide(&g, w, sizeof w) == KAI_KC_NOT_AI, "not an AI item: the token-printing rule decides");
+        CHECK(kai_ai_keychain_item_named("security find-generic-password -w -s 'Claude Code-credentials'") == KAI_AI_CLAUDE &&
+              kai_ai_keychain_item_named("security find-generic-password -s gh:github.com") == KAI_AI_NONE, "hook: item named in a command");
+    }
+    CHECK(kai_sw_login_owner(SWHOME, SWHOME "/.vscode/extensions/anthropic.claude-code-2.1.3-darwin-arm64/resources/native-binary/claude",
+                             "com.anthropic.claude-code", "Q6L2SF6YDW", 1, NULL) == KAI_AI_CLAUDE &&
+          kai_sw_login_owner(SWHOME, SWHOME "/.vscode/extensions/anthropic.claude-code-2.1.3-darwin-arm64/resources/native-binary/claude",
+                             "com.anthropic.claude-code", "XXXXXXXXXX", 1, NULL) == 0,
+          "owner: Claude Code inside the VS Code extension (and not with another team)");
+    /* No file rule on the Keychain folder may come back (Dec 22: it broke every agent's sign-in). */
+    {
+        static const char *const KC[] = {"/Library/Keychains/login.keychain-db", "/Library/Keychains/login.keychain-db-wal",
+                                         "/Library/Keychains/ABCD-1234/keychain-2.db", "/Library/Keychains", "/LIBRARY/KEYCHAINS/x"};
+        int any = 0;
+        kai_sw_class c;
+        for (size_t i = 0; i < sizeof KC / sizeof KC[0]; i++) {
+            char p[512]; snprintf(p, sizeof p, "%s%s", SWHOME, KC[i]);
+            any |= kai_sw_classify(SWHOME, p, 0, &c) | kai_sw_classify(SWHOME, p, 1, &c) |
+                   kai_sw_rename_source_protected(SWHOME, p, 0, &c);
+        }
+        CHECK(!any, "no rule on ~/Library/Keychains (read, write, rename)");
+    }
     TPV("/opt/homebrew/bin/gh", "gh", "auth", "status", "--show-token");
     CHECK(tp_, "gh auth status --show-token");
     TPV("/opt/homebrew/bin/gh", "gh", "auth", "status", "-t");

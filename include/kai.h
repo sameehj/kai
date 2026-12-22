@@ -1256,6 +1256,28 @@ int kai_sw_token_print(const char *exe, const char *const *argv, int argc, char 
 int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
                              char *cmd, size_t cn, char *why, size_t wn);
 
+/* L1 (sign-in always works): AI agents' own Keychain items, one table.
+ * kai_ai_keychain_item_owner: the agent owning a service name, else
+ * KAI_AI_NONE. kai_ai_keychain_item_named: an item named anywhere in a
+ * command's text (the hooks). */
+int kai_ai_keychain_item_owner(const char *service);
+int kai_ai_keychain_item_named(const char *text);
+typedef struct {
+    const char *const *argv;   /* the security command's argv (argv[0] = security) */
+    int argc;
+    int caller_agent;          /* KAI_AI_* when the exec-ing image is an agent's own binary (kai_sw_login_owner) */
+    int caller_is_shell;       /* the exec-ing image is sh/zsh/bash/dash/fish */
+    int under_agent;           /* an agent is in the lineage */
+    int attribution;           /* KAI_ATTR_* of the caller */
+    int identity_allowed;      /* the person allowed this app's identity */
+    int caller_name_agent;     /* KAI_AI_* guessed from the exe name only (kai_ai_agent_by_name) */
+} kai_kc_call;
+/* The agent a Developer ID signature belongs to, wherever it's installed. */
+int kai_ai_agent_by_signature(const char *signing_id, const char *team, int cs_valid);
+int kai_ai_agent_by_name(const char *exe);
+enum { KAI_KC_NOT_AI = 0, KAI_KC_ALLOW = 1, KAI_KC_ALLOW_RECORD = 2, KAI_KC_DENY = 3 };
+int kai_keychain_exec_decide(const kai_kc_call *c, char *why, size_t wn);
+
 /* §3 protected groups (Settings → Storage protection). Bit per group. */
 enum {
     KAI_SWG_SSH = 0, KAI_SWG_GPG, KAI_SWG_CLOUD, KAI_SWG_KUBE, KAI_SWG_GIT_HOST, KAI_SWG_PKG_REGISTRY,

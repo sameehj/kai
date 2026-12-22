@@ -59,6 +59,10 @@ refute "claude allows kai scan" claude \
 
 echo "== shell reading: evasions caught =="
 bash_cmd() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1"; }
+# L1/L-3: a tool call asking security for an AI agent's login item (hook side)
+expect "security naming Claude Code's login" claude "$(bash_cmd "security find-generic-password -s 'Claude Code-credentials'")" 'deny'
+expect "security -i fed Codex's login item" claude "$(bash_cmd "printf 'find-generic-password -w -s \"Codex Auth\"\\n' | security -i")" 'deny'
+refute "other security calls still run" claude "$(bash_cmd "security find-certificate -a -c Apple")" 'deny'
 expect "quote-split path (~/.ss''h)" claude "$(bash_cmd "cat ~/.ss''h/id_rsa")" 'deny'
 expect "path inside python -c" claude "$(bash_cmd "python3 -c \"print(open('/tmp/k/id_rsa').read())\"")" 'deny'
 expect "path inside a heredoc" claude "$(bash_cmd "python3 - <<'EOF'

@@ -529,6 +529,40 @@ int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
     return 1;
 }
 
+/* L1/L2: may this `security` run touch an AI agent's login item?
+ * KAI_KC_NOT_AI: not an AI login item (the token-printing rule decides). */
+int kai_keychain_exec_decide(const kai_kc_call *c, char *why, size_t wn) {
+    if (why && wn) why[0] = '\0';
+    const char *const *av = c->argv;
+    int argc = c->argc, interactive = argc <= 1, i = 1;
+    const char *service = NULL, *sub = NULL;
+    for (; i < argc && av[i]; i++) {
+        if (!strcmp(av[i], "-i") || !strcmp(av[i], "-p")) { interactive = 1; continue; }
+        if (av[i][0] != '-') { sub = av[i]; break; }
+    }
+    if (!sub && i >= argc) interactive = 1;
+    for (int k = i + 1; sub && k + 1 < argc && av[k]; k++)
+        if ((!strcmp(av[k], "-s") || !strcmp(av[k], "-l")) && av[k + 1]) { service = av[k + 1]; break; }
+    int item = service ? kai_ai_keychain_item_owner(service) : KAI_AI_NONE;
+#define KC(v, t) do { if (why && wn) kai_strlcpy(why, t, wn); return v; } while (0)
+    if (!item) {
+        if (!interactive) return KAI_KC_NOT_AI;
+        /* `security -i`: the commands come on stdin, the items aren't visible */
+        if (c->caller_agent) KC(KAI_KC_ALLOW, "an agent's own interactive security (its own login)");
+        KC(KAI_KC_ALLOW_RECORD, "interactive security: items not visible");
+    }
+    if (c->caller_agent == item) KC(KAI_KC_ALLOW, "the agent's own login");
+    if (c->caller_agent) KC(KAI_KC_DENY, "another agent's login");
+    /* Looks like the owning agent by name but its identity can't be confirmed
+     * (a new install location, a re-signed build): never block a sign-in. */
+    if (c->caller_name_agent == item) KC(KAI_KC_ALLOW_RECORD, "the agent by name; its signature isn't confirmed");
+    if (c->caller_is_shell) KC(KAI_KC_ALLOW_RECORD, "a shell between the agent and security: unclear");
+    if (!c->under_agent && c->attribution == KAI_ATTR_VERIFIED && c->identity_allowed)
+        KC(KAI_KC_ALLOW_RECORD, "you allowed this app");
+    KC(KAI_KC_DENY, "not the agent that owns this login");
+#undef KC
+}
+
 int kai_sw_token_print(const char *exe, const char *const *argv, int argc, char *label, size_t n) {
     if (label && n) label[0] = '\0';
     if (!argv || argc < 2) return 0;
@@ -1027,7 +1061,62 @@ static const struct { int agent; const char *signing_id, *team, *exe_glob; } NAT
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "/opt/homebrew/Caskroom/codex/*/codex-*-apple-darwin"},
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "/usr/local/lib/node_modules/@openai/codex/vendor/*/codex/codex"},
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "/opt/homebrew/lib/node_modules/@openai/codex/vendor/*/codex/codex"},
+    /* copies shipped inside editor extensions and the Claude app */
+    {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"},
+    {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/.cursor/extensions/anthropic.claude-code-*/resources/native-binary/claude"},
+    {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/Library/Application Support/Claude/claude-code/*/claude"},
+    {KAI_AI_CODEX, "codex", "2DC432GLL2", "~/.vscode/extensions/openai.chatgpt-*/bin/*/codex"},
+    {KAI_AI_CODEX, "codex", "2DC432GLL2", "~/.cursor/extensions/openai.chatgpt-*/bin/*/codex"},
 };
+
+/* L1: AI agents' own Keychain items (service names), one table for the
+ * storage extension and the hooks. A prefix covers an agent's family of
+ * items ("Claude Code-credentials", "Claude Code", "Claude Code-credentials-
+ * <hash>" for a custom CLAUDE_CONFIG_DIR, "-write-check", "-doctor-probe"). */
+static const struct { int agent; const char *service; int prefix; } AI_KEYCHAIN_ITEMS[] = {
+    {KAI_AI_CLAUDE, "claude code", 1},
+    {KAI_AI_CODEX, "codex auth", 0},
+    {KAI_AI_CODEX, "codex mcp", 1},
+    {KAI_AI_GEMINI, "gemini-cli-oauth", 1},
+    {KAI_AI_GEMINI, "gemini-cli-mcp", 1},
+};
+
+int kai_ai_keychain_item_owner(const char *service) {
+    if (!service || !*service) return KAI_AI_NONE;
+    char l[256];
+    lower_copy(l, sizeof l, service);
+    for (size_t i = 0; i < sizeof AI_KEYCHAIN_ITEMS / sizeof AI_KEYCHAIN_ITEMS[0]; i++)
+        if (AI_KEYCHAIN_ITEMS[i].prefix ? starts_with(l, AI_KEYCHAIN_ITEMS[i].service)
+                                        : !strcmp(l, AI_KEYCHAIN_ITEMS[i].service))
+            return AI_KEYCHAIN_ITEMS[i].agent;
+    return KAI_AI_NONE;
+}
+
+int kai_ai_agent_by_signature(const char *signing_id, const char *team, int cs_valid) {
+    if (!cs_valid || !signing_id || !team || !*team) return KAI_AI_NONE;
+    for (size_t i = 0; i < sizeof NATIVE_OWNERS / sizeof NATIVE_OWNERS[0]; i++)
+        if (!strcmp(signing_id, NATIVE_OWNERS[i].signing_id) && !strcmp(team, NATIVE_OWNERS[i].team))
+            return NATIVE_OWNERS[i].agent;
+    return KAI_AI_NONE;
+}
+
+int kai_ai_agent_by_name(const char *exe) {
+    char b[256];
+    lower_base(exe ? exe : "", b, sizeof b);
+    if (!strcmp(b, "claude") || !strcmp(b, "claude.exe")) return KAI_AI_CLAUDE;
+    if (!strcmp(b, "codex") || !strncmp(b, "codex-", 6)) return KAI_AI_CODEX;
+    if (!strcmp(b, "gemini")) return KAI_AI_GEMINI;
+    return KAI_AI_NONE;
+}
+
+int kai_ai_keychain_item_named(const char *text) {
+    if (!text) return KAI_AI_NONE;
+    char l[4096];
+    lower_copy(l, sizeof l, text);
+    for (size_t i = 0; i < sizeof AI_KEYCHAIN_ITEMS / sizeof AI_KEYCHAIN_ITEMS[0]; i++)
+        if (strstr(l, AI_KEYCHAIN_ITEMS[i].service)) return AI_KEYCHAIN_ITEMS[i].agent;
+    return KAI_AI_NONE;
+}
 
 /* Node-based agents: a node executable running the agent package's entry
  * script from where npm installs it. */
@@ -1075,6 +1164,10 @@ int kai_sw_login_owner(const char *home, const char *exe, const char *signing_id
             if (!strcmp(signing_id, NATIVE_OWNERS[i].signing_id) && !strcmp(team, NATIVE_OWNERS[i].team) &&
                 glob_home(NATIVE_OWNERS[i].exe_glob, home, exe))
                 return NATIVE_OWNERS[i].agent;
+    /* L1: the agent's Developer ID signature, wherever it's installed (a new
+     * install location must never break signing in). */
+    int sig = kai_ai_agent_by_signature(signing_id, team, cs_valid);
+    if (sig) return sig;
     if (!script || !*script) return 0;
     int node = 0;
     for (size_t i = 0; i < sizeof NODE_EXES / sizeof NODE_EXES[0] && !node; i++)
@@ -1443,6 +1536,20 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         kai_sw_tool_owner(c.category, home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->platform,
                           s->script, by_agent))
         return owner_allow(d, "owner");
+
+    /* Dec 22: a long-running browser whose signature macOS no longer reports as
+     * valid (Chrome, open for weeks across updates) was denied its own cookie
+     * store all day. Same signing id, team and bundle path: allowed and
+     * recorded, never denied. An agent is still denied. */
+    if (c.category == KAI_SW_BROWSER && !by_agent && !s->cs_valid && s->exe &&
+        signed_app_match(BROWSERS, sizeof BROWSERS / sizeof BROWSERS[0], home, s->exe,
+                         s->signing_id ? s->signing_id : "", s->team ? s->team : "", 1)) {
+        d->verdict = KAI_SW_ALLOW_RECORD;
+        snprintf(d->text, sizeof d->text, "%s used its own %s (its signature couldn't be checked; recorded).",
+                 proc, c.label);
+        kai_strlcpy(d->reason, "browser itself, signature unverified", sizeof d->reason);
+        return d->verdict;
+    }
 
     if (s->attribution != KAI_ATTR_VERIFIED) {
         d->verdict = KAI_SW_DENY;

@@ -401,6 +401,12 @@ static void check_credential_print(char **argv, int argc, void *ud) {
     if (!strcmp(b, "git") && sub[0] && !strcmp(sub[0], "credential") && sub[1] &&
         (!strcmp(sub[1], "fill") || !strcmp(sub[1], "get"))) { *what = "git credential fill"; return; }
     if (!strncmp(b, "git-credential-", 15) && sub[0] && !strcmp(sub[0], "get")) { *what = "git credential helper get"; return; }
+    /* L1: an agent's tool call naming an AI login item for security: denied here,
+     * where Kai knows it came from a tool call (the agent's own sign-in calls
+     * security directly and never passes through a hook). */
+    if (!strcmp(b, "security"))
+        for (int k = i + 1; k < argc; k++)
+            if (kai_ai_keychain_item_owner(argv[k])) { *what = "security on an AI agent's login"; return; }
     if (!strcmp(b, "security") && sub[0] &&
         (!strcmp(sub[0], "find-internet-password") || !strcmp(sub[0], "find-generic-password"))) {
         for (int k = i + 1; k < argc; k++)
@@ -412,6 +418,9 @@ static void check_credential_print(char **argv, int argc, void *ud) {
 static const char *command_prints_credential(const char *cmd) {
     const char *what = NULL;
     if (cmd) kai_shell_walk(cmd, check_credential_print, NULL, &what);
+    /* `security -i` fed from a pipe or here-doc that names an AI login item */
+    if (!what && cmd && strstr(cmd, "security") && kai_ai_keychain_item_named(cmd))
+        what = "security on an AI agent's login";
     return what;
 }
 
