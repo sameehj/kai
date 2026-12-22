@@ -164,5 +164,32 @@ check(StorageGroups.toggleArgs("git-host", on: false) == ["storage", "group", "g
 check(StorageGroups.listArgs == ["storage", "group", "list"], "refresh runs kai storage group list")
 check(StorageGroups.group(forWord: "kube-config") == "kube" && StorageGroups.group(forWord: "launch-agents") == "persistence", "category words map to groups")
 
+// MARK: L4 Quit sheet and the safety-valve header (ship-live §1)
+check(QuitSheetText.title == "Quit Kai and turn off protection?", "quit sheet title")
+check(QuitSheetText.body == "Your agents won't be checked until you open Kai again. Kai opens when you log in.", "quit sheet body")
+check(QuitSheetText.buttons == ["Pause for 15 minutes", "Quit and Turn Off", "Cancel"], "quit sheet buttons, Pause first (default)")
+check(!AppLifecycleText.loginItemsOff.isEmpty && AppLifecycleText.loginItemsOff.contains("Login Items"), "Repair names Login Items")
+var deg = all; deg.valve = "degraded"
+check(StorageReadiness.evaluate(deg).header == "Storage protection paused itself to keep your Mac fast. Your keys and AI logins are still protected.",
+      "valve degraded: the amber header, exactly")
+check(!StorageReadiness.isProtectedHeader(StorageReadiness.evaluate(deg).header), "degraded is never the protected header")
+var stuck = all; stuck.valve = "stuck"
+check(StorageReadiness.evaluate(stuck).header.hasSuffix("open Repair."), "three degrades today: points to Repair")
+var gone = all; gone.appMissing = true
+check(StorageReadiness.evaluate(gone).header == StorageReadiness.degradedHeader, "app missing: keys and AI logins only")
+var degGap = deg; degGap.fullDiskAccess = false
+check(StorageReadiness.evaluate(degGap).header.hasPrefix("Storage protection isn't active"), "a real gap wins over the valve")
+let hb = """
+{"ts":\(Int(Date().timeIntervalSince1970)),"es":"connected","policy_loaded":true,"health":"Protected","app_missing":false,
+ "valve":{"mode":"degraded","degrades_today":1,"last_reason":"p99","last_p99_ms":7.25,"last_cpu_pct":12.0},
+ "auth_p50_ms":0.081,"auth_p99_ms":6.5,"auth_count_60s":1200}
+""".data(using: .utf8)
+let mv = StorageReadiness.measure(storageHealth: hb, networkLevel: 1, hooksOK: true)
+check(mv.valve == "degraded" && mv.authP99 == 6.5 && mv.valveNumbers.contains("p99 7.2"), "heartbeat valve parsed: \(mv.valveNumbers)")
+let diag = StorageReadiness.lines(StorageReadiness.evaluate(mv), mv)
+check(diag.contains { $0.hasPrefix("Safety valve: degraded") && $0.contains("p99 6.50 ms") && $0.contains("1 today") },
+      "Copy diagnostics carries the latency numbers and the degrade: \(diag)")
+check(!diag.joined().contains("/Users/"), "diagnostics hold no path")
+
 print(fails == 0 ? "storage 2.0: all ok" : "storage 2.0: \(fails) failed")
 exit(fails == 0 ? 0 : 1)

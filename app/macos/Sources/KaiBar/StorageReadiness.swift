@@ -18,6 +18,11 @@ enum StorageReadiness {
         var integrationsChecked: Bool?    // the agents' hooks answered their test
         var storageActive: Bool?          // health "Protected" (enforcing, no gap, not paused)
         var health: String = ""           // the extension's own health word
+        var valve: String = "protect"     // safety valve: protect / degraded / stuck (ship-live §1)
+        var valveNumbers: String = ""     // the last degrade's reason and numbers, for diagnostics
+        var appMissing: Bool = false      // the extension saw no app heartbeat for 30 s
+        var authP50: Double? = nil        // rolling 60 s AUTH response time, ms
+        var authP99: Double? = nil
         init(extensionApproved: Bool? = nil, fullDiskAccess: Bool? = nil, networkFilter: Bool? = nil,
              engineRunning: Bool? = nil, policyLoaded: Bool? = nil, integrationsChecked: Bool? = nil,
              storageActive: Bool? = nil, health: String = "") {
@@ -50,6 +55,10 @@ enum StorageReadiness {
     }
 
     static let protectedHeader = "Your keys, logins and agent settings are protected"
+    /// The safety valve fired (or the app was missing): amber, and the critical files are still denied.
+    static let degradedHeader = "Storage protection paused itself to keep your Mac fast. Your keys and AI logins are still protected."
+    static let stuckHeader = degradedHeader + " It paused three times today: open Repair."
+    static func isProtectedHeader(_ h: String) -> Bool { h == protectedHeader }
     /// Rows 1-4 and 6 gate the header; row 5 (agent integrations) is shown but doesn't.
     static let requiredRows = [0, 1, 2, 3, 5]
 
@@ -90,7 +99,11 @@ enum StorageReadiness {
     /// or says the state is unknown when that gap wasn't measured.
     static func header(_ rows: [Row], _ m: Measured? = nil) -> String {
         guard rows.count == 6 else { return "Storage protection status is unknown" }
-        guard let gap = requiredRows.first(where: { rows[$0].check != .verified }) else { return protectedHeader }
+        guard let gap = requiredRows.first(where: { rows[$0].check != .verified }) else {
+            if m?.valve == "stuck" { return stuckHeader }
+            if m?.valve == "degraded" || m?.appMissing == true { return degradedHeader }
+            return protectedHeader
+        }
         if rows[gap].check == .unknown {
             return "Storage protection status is unknown: Kai hasn't measured " + unmeasuredName(gap)
         }
@@ -128,8 +141,17 @@ enum StorageReadiness {
     }
 
     /// One line per row, for Repair and copied diagnostics.
-    static func lines(_ r: (header: String, rows: [Row])) -> [String] {
-        [r.header + "."] + r.rows.map { row in
+    static func lines(_ r: (header: String, rows: [Row]), _ m: Measured? = nil) -> [String] {
+        var extra: [String] = []
+        if let m {   // Copy diagnostics: the valve's numbers (never a path or a process)
+            let lat = [m.authP50.map { String(format: "p50 %.2f ms", $0) }, m.authP99.map { String(format: "p99 %.2f ms", $0) }]
+                .compactMap { $0 }.joined(separator: ", ")
+            extra.append("Safety valve: \(m.valve)" + (lat.isEmpty ? "" : "; file checks over the last minute: \(lat)") +
+                         (m.valveNumbers.isEmpty ? "" : "; last pause: \(m.valveNumbers)"))
+            if m.appMissing { extra.append("Kai's app wasn't running: keys and AI logins only.") }
+        }
+        let head = r.header.hasSuffix(".") ? r.header : r.header + "."
+        return [head] + extra + r.rows.map { row in
             let mark = row.check == .verified ? "✓ " : row.check == .unknown ? "? " : "✗ "
             return mark + row.title + (row.check == .unknown ? " (unknown)" : "") + (row.detail.isEmpty ? "" : ": " + row.detail)
         }
@@ -164,6 +186,21 @@ enum StorageReadiness {
         let health = obj["health"] as? String ?? ""
         m.health = health
         m.storageActive = fresh && health == "Protected"
+        if fresh, let v = obj["valve"] as? [String: Any] {
+            m.valve = v["mode"] as? String ?? "protect"
+            let reason = v["last_reason"] as? String ?? ""
+            if !reason.isEmpty {
+                let p99 = (v["last_p99_ms"] as? NSNumber)?.doubleValue ?? 0
+                let cpu = (v["last_cpu_pct"] as? NSNumber)?.doubleValue ?? 0
+                let n = (v["degrades_today"] as? NSNumber)?.intValue ?? 0
+                m.valveNumbers = String(format: "%@ (p99 %.1f ms, CPU %.0f%%), %d today", reason, p99, cpu, n)
+            }
+        }
+        if fresh { m.appMissing = obj["app_missing"] as? Bool ?? false }
+        if fresh, ((obj["auth_count_60s"] as? NSNumber)?.intValue ?? 0) > 0 {
+            m.authP50 = (obj["auth_p50_ms"] as? NSNumber)?.doubleValue
+            m.authP99 = (obj["auth_p99_ms"] as? NSNumber)?.doubleValue
+        }
         return m
     }
 }

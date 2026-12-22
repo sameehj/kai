@@ -991,7 +991,16 @@ static int repeat_count(const char *session, const char *rule, const char *subje
 }
 
 /* On the 3rd identical stop, once: tell the agent to wait for the user. */
+/* L4: a stop while Kai's app isn't running (installed, but no heartbeat for
+ * 30 s) must still point somewhere visible. */
+static void app_missing_note(char *reason, size_t n) {
+    if (!kai_app_present() || !kai_app_missing((long long)time(NULL))) return;
+    size_t L = strlen(reason);
+    snprintf(reason + L, n - L, " Kai stopped this. Open Kai to see why.");
+}
+
 static void maybe_wait_note(char *reason, size_t n, const char *session, const char *rule, const char *subject) {
+    app_missing_note(reason, n);
     if (repeat_count(session, rule, subject) != 3) return;
     size_t L = strlen(reason);
     snprintf(reason + L, n - L, kai_app_present()
@@ -2181,6 +2190,14 @@ int kai_cmd_hook(int argc, char **argv) {
     size_t len = 0;
     char *json = kai_read_stream(stdin, 8 * 1024 * 1024, &len);
     if (!json) { fprintf(stderr, "kai hook: input too large or unreadable\n"); return 1; }
+    /* L3: Kai is Off (the person quit Kai and turned protection off): allow,
+     * record nothing. Only the app's signed marker counts (kai_state_off). */
+    if (kai_state_off()) {
+        if (strcmp(agent, "cursor") == 0) printf("{}\n");   /* no opinion */
+        kai_hook_seen(agent);
+        free(json);
+        return 0;
+    }
     int rc;
     if (strcmp(agent, "claude") == 0) rc = hook_claude(json, NULL, "claude");
     else if (strcmp(agent, "codex") == 0) rc = hook_claude(json, NULL, "codex");

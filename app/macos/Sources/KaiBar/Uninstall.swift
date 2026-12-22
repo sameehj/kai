@@ -12,6 +12,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import KaiCore
 
 enum UninstallSteps {
     /// Files the package installs (scripts/release/build-preview-pkg.sh).
@@ -91,6 +92,16 @@ final class UninstallModel: ObservableObject {
             say(a.ok, a.ok ? "Removed " + present.joined(separator: ", ") + "."
                           : "Kai's program and launcher weren't removed: \(a.message).")
         }
+        // L4: nothing keeps enforcing. Kai is Off (the storage extension, the
+        // network filter and the hooks allow everything and record nothing,
+        // even while macOS still lists an extension), and the LaunchAgent that
+        // reopens Kai is removed so quitting doesn't bring it back.
+        _ = KaiApprovalKey.ensure()
+        let offOK = kai_state_off_write(1) == 0
+        say(offOK, offOK ? "Protection is off: Kai's extensions allow everything until macOS removes them."
+                         : "Kai couldn't record that protection is off. Quit Kai with Quit and Turn Off.")
+        try? await AppLifecycle.service.unregister()
+        AppLifecycle.quitApproved = offOK
         // 5. leftovers
         var left: [String] = []
         for f in UninstallSteps.packageFiles where Lifecycle.exists(f) { left.append("\(f) is still there.") }

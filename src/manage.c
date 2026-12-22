@@ -134,6 +134,11 @@ int kai_cmd_status_json(void) {
     cJSON_AddStringToObject(o, "commit", KAI_COMMIT);
     cJSON_AddStringToObject(o, "exe", kai_exe_path());
     cJSON_AddStringToObject(o, "home", kai_home());
+    {   /* L3: one state, and the app's heartbeat (measured) */
+        long long now = (long long)time(NULL);
+        cJSON_AddStringToObject(o, "state", kai_state_word(kai_state_current(now)));
+        cJSON_AddNumberToObject(o, "app_heartbeat_age", (double)kai_app_heartbeat_age(now));
+    }
     {   /* Nov 15: can any program the user runs switch Kai off? */
         cJSON *in = cJSON_AddObjectToObject(o, "install");
         int pkg = access(kai_launcher_path(), F_OK) == 0;

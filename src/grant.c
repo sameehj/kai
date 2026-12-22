@@ -59,6 +59,12 @@ static void hmac_sha256(const unsigned char *key, size_t keylen,
     kai_sha256(outer, sizeof outer, out);
 }
 
+/* Exported for the lifecycle Off marker (session.c). */
+void kai_hmac_sha256(const unsigned char *key, size_t keylen, const char *msg, size_t msglen,
+                     unsigned char out[32]) {
+    hmac_sha256(key, keylen, msg, msglen, out);
+}
+
 /* Stable canonical form over every field except the HMAC itself. Versioned: a
  * v1 grant keeps the exact v1 string (so old signatures still verify); a v2
  * grant prepends "v2" and appends session_id/project/dest_kind, so a v1 record

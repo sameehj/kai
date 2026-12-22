@@ -117,6 +117,13 @@ targets:
     sources:
       - Sources/KaiBar
       - Sources/Assets.xcassets
+      # L4: the LaunchAgent that runs Kai (SMAppService.agent): opens at login,
+      # reopens after a crash or kill, not after Quit.
+      - path: LaunchAgents/io.github.sameehj.kai.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
       # Step 3: the app hosts the one control service, so it compiles the policy
       # and grant WRITE logic (and their deps) and calls it in-process. The
       # extensions keep the slim libkai; these CLI modules live only in the app.

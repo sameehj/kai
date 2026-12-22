@@ -1015,3 +1015,111 @@ int kai_sessions_load(kai_session **out, int *n) {
     *out = arr; *n = count;
     return count;
 }
+
+/* ---- One Kai, one state (L3) ------------------------------------------- */
+
+void kai_hmac_sha256(const unsigned char *key, size_t keylen, const char *msg, size_t msglen,
+                     unsigned char out[32]);   /* grant.c */
+
+const char *kai_state_off_path(void) {
+    static char fp[PATH_MAX];
+    snprintf(fp, sizeof fp, "%s/state-off", kai_home());
+    return fp;
+}
+
+static void off_mac(long long at, const unsigned char *key, size_t keylen, char hex[65]) {
+    char msg[64];
+    int n = snprintf(msg, sizeof msg, "kai-state-off:%lld", at);
+    unsigned char mac[32];
+    kai_hmac_sha256(key, keylen, msg, (size_t)n, mac);
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", mac[i]);
+}
+
+void kai_state_off_format(long long at, const unsigned char *key, size_t keylen, char *out, size_t n) {
+    char hex[65];
+    off_mac(at, key, keylen, hex);
+    snprintf(out, n, "off %lld %s\n", at, hex);
+}
+
+int kai_state_off_verify(const char *text, const unsigned char *key, size_t keylen) {
+    if (!text || !key || keylen < 16) return 0;
+    long long at = 0;
+    char got[80] = "";
+    if (sscanf(text, "off %lld %79s", &at, got) != 2 || at <= 0 || strlen(got) != 64) return 0;
+    char want[65];
+    off_mac(at, key, keylen, want);
+    unsigned diff = 0;
+    for (int i = 0; i < 64; i++) diff |= (unsigned)(got[i] ^ want[i]);
+    return diff == 0;
+}
+
+int kai_state_off_write(int off) {
+    const char *fp = kai_state_off_path();
+    if (!off) { unlink(fp); return 0; }
+    unsigned char key[64];
+    size_t klen = kai_approval_key_read(key, sizeof key);
+    if (klen < 16) return -1;                    /* no key: never write an unverifiable Off */
+    char line[128];
+    kai_state_off_format((long long)time(NULL), key, klen, line, sizeof line);
+    memset(key, 0, sizeof key);
+    mkdir(kai_home(), 0700);
+    int fd = open(fp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    ssize_t w = write(fd, line, strlen(line));
+    close(fd);
+    return w == (ssize_t)strlen(line) ? 0 : -1;
+}
+
+int kai_state_off(void) {
+    size_t n = 0;
+    char *t = kai_read_file(kai_state_off_path(), 256, &n);
+    if (!t) return 0;
+    unsigned char key[64];
+    size_t klen = kai_approval_key_read(key, sizeof key);
+    int ok = kai_state_off_verify(t, key, klen);
+    memset(key, 0, sizeof key);
+    free(t);
+    return ok;
+}
+
+int kai_state_current(long long now) {
+    if (kai_state_off()) return KAI_STATE_OFF;
+    if (kai_wall_paused("storage", now) || kai_wall_paused("network", now)) return KAI_STATE_PAUSED;
+    return KAI_STATE_ON;
+}
+
+const char *kai_state_word(int state) {
+    return state == KAI_STATE_OFF ? "Off" : state == KAI_STATE_PAUSED ? "Paused" : "On";
+}
+
+const char *kai_app_heartbeat_path(void) {
+    static char fp[PATH_MAX];
+    snprintf(fp, sizeof fp, "%s/registry/app-alive", kai_home());
+    return fp;
+}
+
+int kai_app_heartbeat_write(long long now) {
+    char rdir[PATH_MAX];
+    mkdir(kai_home(), 0700);
+    if (snprintf(rdir, sizeof rdir, "%s/registry", kai_home()) < (int)sizeof rdir) mkdir(rdir, 0700);
+    int fd = open(kai_app_heartbeat_path(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    dprintf(fd, "%lld\n", now);
+    close(fd);
+    return 0;
+}
+
+long long kai_app_heartbeat_age(long long now) {
+    size_t n = 0;
+    char *t = kai_read_file(kai_app_heartbeat_path(), 64, &n);
+    if (!t) return -1;
+    long long at = strtoll(t, NULL, 10);
+    free(t);
+    if (at <= 0) return -1;
+    return now >= at ? now - at : 0;
+}
+
+int kai_app_missing(long long now) {
+    long long age = kai_app_heartbeat_age(now);
+    return age < 0 || age > KAI_APP_MISSING_AFTER_S;
+}

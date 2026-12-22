@@ -1678,3 +1678,121 @@ const char *kai_sw_test_home(void) {
     return buf[0] == '/' ? buf : NULL;
 #endif
 }
+
+/* ------------------------------------------------- safety valve (ship-live §1) */
+
+void kai_valve_init(kai_valve *v) { memset(v, 0, sizeof *v); v->mode = KAI_VALVE_PROTECT; }
+
+int kai_valve_protecting(const kai_valve *v) { return v && v->mode == KAI_VALVE_PROTECT; }
+
+int kai_valve_critical(int c) {
+    return c == KAI_SW_SSH_KEY || c == KAI_SW_KEYSTORE || c == KAI_SW_GPG || c == KAI_SW_AI_LOGIN ||
+           c == KAI_SW_KAI_STATE || c == KAI_SW_AGENT_SETTINGS;
+}
+
+int kai_valve_tick(kai_valve *v, long long now, long long day, double p99_ms, double cpu_pct,
+                   unsigned long long deadline_misses_total) {
+    if (!v) return 0;
+    int changed = 0;
+    if (day != v->day) {                       /* a new day: the three-a-day count resets */
+        v->day = day;
+        v->degrades_today = 0;
+        if (v->mode == KAI_VALVE_STUCK) { v->mode = KAI_VALVE_PROTECT; changed = 1; }
+    }
+    int new_miss = deadline_misses_total > v->deadline_misses_seen;
+    v->deadline_misses_seen = deadline_misses_total;
+    if (v->mode == KAI_VALVE_DEGRADED && now >= v->degraded_until) {   /* retry Protect */
+        v->mode = KAI_VALVE_PROTECT;
+        v->p99_over_since = v->cpu_over_since = 0;
+        changed = 1;
+    }
+    if (v->mode != KAI_VALVE_PROTECT) return changed;
+    if (p99_ms > KAI_VALVE_P99_MS) { if (!v->p99_over_since) v->p99_over_since = now; }
+    else v->p99_over_since = 0;
+    if (cpu_pct > KAI_VALVE_CPU_PCT) { if (!v->cpu_over_since) v->cpu_over_since = now; }
+    else v->cpu_over_since = 0;
+    const char *why = new_miss ? "deadline-miss"
+                    : (v->p99_over_since && now - v->p99_over_since >= KAI_VALVE_SUSTAIN_S) ? "p99"
+                    : (v->cpu_over_since && now - v->cpu_over_since >= KAI_VALVE_SUSTAIN_S) ? "cpu" : NULL;
+    if (!why) return changed;
+    v->degrades_today++;
+    v->last_at = now;
+    kai_strlcpy(v->last_reason, why, sizeof v->last_reason);
+    v->last_p99_ms = p99_ms;
+    v->last_cpu_pct = cpu_pct;
+    v->p99_over_since = v->cpu_over_since = 0;
+    if (v->degrades_today >= KAI_VALVE_MAX_PER_DAY) v->mode = KAI_VALVE_STUCK;
+    else { v->mode = KAI_VALVE_DEGRADED; v->degraded_until = now + KAI_VALVE_RETRY_S; }
+    return 1;
+}
+
+/* Rolling latency window: 12 slots x 5 s, quarter-octave µs buckets. */
+#include <stdatomic.h>
+#define LAT_SLOTS 12
+#define LAT_SLOT_S 5
+#define LAT_BUCKETS 112
+static struct {
+    _Atomic long long id;                       /* now / LAT_SLOT_S this slot holds */
+    _Atomic unsigned long long b[LAT_BUCKETS];
+} lat[LAT_SLOTS];
+
+static int lat_bucket(unsigned long long us) {
+    if (us < 4) return (int)us;
+    int e = 63 - __builtin_clzll(us);           /* >= 2 */
+    int sub = (int)((us >> (e - 2)) & 3);
+    int idx = 4 * (e - 1) + sub;
+    return idx < LAT_BUCKETS ? idx : LAT_BUCKETS - 1;
+}
+static double lat_mid_us(int idx) {
+    if (idx < 4) return idx + 0.5;
+    int e = idx / 4 + 1, sub = idx % 4;
+    double lo = (double)((4ULL + (unsigned)sub) << (e - 2));
+    return lo + (double)(1ULL << (e - 2)) / 2.0;
+}
+
+void kai_lat_record(unsigned long long ns, long long now) {
+    long long sid = now / LAT_SLOT_S;
+    int i = (int)(sid % LAT_SLOTS);
+    long long cur = atomic_load_explicit(&lat[i].id, memory_order_relaxed);
+    if (cur != sid && atomic_compare_exchange_strong(&lat[i].id, &cur, sid))
+        for (int k = 0; k < LAT_BUCKETS; k++) atomic_store_explicit(&lat[i].b[k], 0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&lat[i].b[lat_bucket(ns / 1000)], 1, memory_order_relaxed);
+}
+
+static void lat_sum(long long now, unsigned long long out[LAT_BUCKETS], unsigned long long *total) {
+    long long sid = now / LAT_SLOT_S;
+    memset(out, 0, sizeof(unsigned long long) * LAT_BUCKETS);
+    *total = 0;
+    for (int i = 0; i < LAT_SLOTS; i++) {
+        long long id = atomic_load_explicit(&lat[i].id, memory_order_relaxed);
+        if (id > sid || id <= sid - LAT_SLOTS) continue;   /* older than 60 s */
+        for (int k = 0; k < LAT_BUCKETS; k++) {
+            unsigned long long c = atomic_load_explicit(&lat[i].b[k], memory_order_relaxed);
+            out[k] += c; *total += c;
+        }
+    }
+}
+
+static double lat_pct_ms(long long now, double q) {
+    unsigned long long b[LAT_BUCKETS], total;
+    lat_sum(now, b, &total);
+    if (!total) return 0.0;
+    unsigned long long want = (unsigned long long)(q * (double)total), run = 0;
+    if (want >= total) want = total - 1;
+    for (int k = 0; k < LAT_BUCKETS; k++) { run += b[k]; if (run > want) return lat_mid_us(k) / 1000.0; }
+    return lat_mid_us(LAT_BUCKETS - 1) / 1000.0;
+}
+
+double kai_lat_p99_ms(long long now) { return lat_pct_ms(now, 0.99); }
+double kai_lat_p50_ms(long long now) { return lat_pct_ms(now, 0.50); }
+unsigned long long kai_lat_count(long long now) {
+    unsigned long long b[LAT_BUCKETS], total;
+    lat_sum(now, b, &total);
+    return total;
+}
+void kai_lat_reset(void) {
+    for (int i = 0; i < LAT_SLOTS; i++) {
+        atomic_store(&lat[i].id, 0);
+        for (int k = 0; k < LAT_BUCKETS; k++) atomic_store(&lat[i].b[k], 0);
+    }
+}

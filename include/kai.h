@@ -501,6 +501,78 @@ int kai_pause_state_at(const char *heartbeat, uid_t owner, const char *sid, long
  * user's app-group container. */
 const char *kai_network_heartbeat_path(void);
 
+/* ---- One Kai, one state (L3) ----------------------------------------------
+ * On, Paused or Off, shared by the app, both extensions and the hooks.
+ *  - Off: only the signed, installed Kai app sets it, after owner
+ *    authentication. The marker <home>/state-off is in the policy store (the
+ *    storage wall lets only the installed app write it) and is signed with the
+ *    approval key, so a hand-written file is not Off. A missing app is never Off.
+ *  - Paused: the existing time-boxed wall pause (kai_wall_paused).
+ *  - On: everything else. The app clears Off when it opens. */
+enum { KAI_STATE_ON = 0, KAI_STATE_PAUSED = 1, KAI_STATE_OFF = 2 };
+const char *kai_state_off_path(void);
+/* "off <epoch> <hmac64>" for `at`; pure (tests). */
+void kai_state_off_format(long long at, const unsigned char *key, size_t keylen, char *out, size_t n);
+/* 1 when text is a valid Off marker for key; pure (tests). */
+int kai_state_off_verify(const char *text, const unsigned char *key, size_t keylen);
+/* App only: off=1 writes the signed marker, off=0 removes it. 0 on success,
+ * -1 when the approval key is missing or the write failed. */
+int kai_state_off_write(int off);
+int kai_state_off(void);                          /* 1: a valid signed Off marker exists */
+int kai_state_current(long long now);             /* OFF > PAUSED > ON */
+const char *kai_state_word(int state);            /* "On", "Paused", "Off" */
+
+/* The app's heartbeat (<home>/registry/app-alive: an epoch, every 5 s). The
+ * registry is agent-unwritable. Age in seconds, or -1 when absent. */
+#define KAI_APP_MISSING_AFTER_S 30
+const char *kai_app_heartbeat_path(void);
+int kai_app_heartbeat_write(long long now);
+long long kai_app_heartbeat_age(long long now);
+int kai_app_missing(long long now);               /* no heartbeat, or older than 30 s */
+
+/* ---- Storage safety valve (ship-live §1) -----------------------------------
+ * The storage extension measures itself and drops from Protect to Record only
+ * for 10 minutes (then retries Protect) on: a deadline miss; rolling p99 AUTH
+ * response time over 5 ms for 60 s; its own CPU over 25% of one core for 60 s.
+ * After three degrades in one day it stays in Record only for the rest of that
+ * day and asks for Repair. While degraded, the critical categories
+ * (kai_valve_critical) stay denied for Agent and Indeterminate processes. */
+#define KAI_VALVE_P99_MS      5.0
+#define KAI_VALVE_CPU_PCT    25.0
+#define KAI_VALVE_SUSTAIN_S    60
+#define KAI_VALVE_RETRY_S     600
+#define KAI_VALVE_MAX_PER_DAY   3
+enum { KAI_VALVE_PROTECT = 0, KAI_VALVE_DEGRADED = 1, KAI_VALVE_STUCK = 2 };
+typedef struct {
+    int mode;                       /* KAI_VALVE_* */
+    long long degraded_until;       /* epoch; DEGRADED only */
+    int degrades_today;
+    long long day;                  /* the day degrades_today counts (caller's day index) */
+    long long p99_over_since;       /* 0: not over */
+    long long cpu_over_since;
+    unsigned long long deadline_misses_seen;
+    long long last_at;              /* the last degrade, for the record and diagnostics */
+    char last_reason[32];           /* "deadline-miss", "p99", "cpu" */
+    double last_p99_ms, last_cpu_pct;
+} kai_valve;
+void kai_valve_init(kai_valve *v);
+/* One tick (every few seconds). day: a day index (local midnight) so the
+ * three-a-day count resets. Returns 1 when the mode changed (record it). */
+int kai_valve_tick(kai_valve *v, long long now, long long day, double p99_ms, double cpu_pct,
+                   unsigned long long deadline_misses_total);
+int kai_valve_protecting(const kai_valve *v);     /* 1 in PROTECT */
+/* Categories that stay denied (Agent, Indeterminate) while degraded or while
+ * the app is missing: private keys and AI logins, plus Kai's own state and
+ * agent settings (the never-tier a pause keeps too). */
+int kai_valve_critical(int sw_category);
+/* Rolling AUTH response-time window: 12 slots of 5 s, log2-µs histogram.
+ * Recording is lock-free (relaxed atomics); percentiles cover the last 60 s. */
+void kai_lat_record(unsigned long long ns, long long now);
+double kai_lat_p99_ms(long long now);
+double kai_lat_p50_ms(long long now);
+unsigned long long kai_lat_count(long long now);
+void kai_lat_reset(void);
+
 /* ---- Discovery (item 5) ---- */
 typedef struct { char exe[1024]; char host[256]; long long last_utc; } kai_discovery;
 int kai_host_is_model_api(const char *host);     /* anthropic/openai/google/openrouter/… */

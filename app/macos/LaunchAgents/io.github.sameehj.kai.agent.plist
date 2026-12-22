@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- L4: Kai's app runs as this LaunchAgent (SMAppService.agent). It opens at
+     login and launchd reopens it after a crash, SIGKILL or SIGTERM. A normal
+     Quit (Quit and Turn Off) exits 0, and KeepAlive doesn't reopen it. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.sameehj.kai.agent</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/Kai</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>io.github.sameehj.kai</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+</dict>
+</plist>

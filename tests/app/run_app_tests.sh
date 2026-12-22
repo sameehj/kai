@@ -69,7 +69,7 @@ mkdir -p "$OUT/storage2"
 cp "$ROOT/tests/app/storage2_main.swift" "$OUT/storage2/main.swift"
 swiftc -O -o "$OUT/storage2/run" "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" "$S/AutoConnect.swift" \
     "$S/Sessions.swift" "$S/NowModel.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/FirstAnswer.swift" \
-    "$S/StorageReadiness.swift" "$OUT/storage2/main.swift" || exit 1
+    "$S/StorageReadiness.swift" "$S/LifecycleText.swift" "$OUT/storage2/main.swift" || exit 1
 "$OUT/storage2/run" || rc=1
 rm -rf "$OUT"
 # The app decodes the built kai's real `kai snapshot --json` with its own
