@@ -132,7 +132,10 @@ grep -q "^K=\"/$PROG_DIR/kai\"$" "$STAGE/usr/local/libexec/kai-hook" || { echo "
 # filter it runs (kai-mask, a release build: no test-only overrides)
 make CC="cc" build/kai-mask-universal >/dev/null
 lipo -info build/kai-mask-universal | grep -q "x86_64 arm64\|arm64 x86_64" || { echo "kai-mask isn't universal"; exit 1; }
-install -m 0755 scripts/release/kai-shell "$STAGE/usr/local/libexec/kai-shell"
+# the shipped copy has no test override: always the installed kai-mask
+sed 's|^M="\${KAI_MASK_BIN:-/usr/local/libexec/kai-mask}"$|M=/usr/local/libexec/kai-mask|' scripts/release/kai-shell \
+    > "$STAGE/usr/local/libexec/kai-shell" && chmod 0755 "$STAGE/usr/local/libexec/kai-shell"
+grep -q KAI_MASK_BIN "$STAGE/usr/local/libexec/kai-shell" && { echo "kai-shell still honours KAI_MASK_BIN"; exit 1; }
 install -m 0755 build/kai-mask-universal "$STAGE/usr/local/libexec/kai-mask"
 if [ "$MODE" != "--test" ]; then
     # one clean, tagged commit everywhere: the generated header, the CLI and the

@@ -110,7 +110,7 @@ test-gate: kai tests/cli/kai-test
 	sh tests/release/run_release_env_tests.sh
 	sh tests/release/run_sign_tests.sh
 	sh tests/release/run_release_guard_tests.sh
-	@if [ -f tests/mask/run_mask_tests.sh ]; then sh tests/mask/run_mask_tests.sh; fi
+	$(MAKE) test-mask
 
 test: kai tests/cli/kai-test
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)

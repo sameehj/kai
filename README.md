@@ -192,6 +192,10 @@ kai demo --live   # a real agent session reads the fake secret, and Kai's log co
 
 `kai demo` shows the hook works when called. `kai demo --live` also shows the agent calls it, and sets *Live verification* in `kai status`.
 
+## `.env` files: use, not see (Kai 2.0, Claude Code)
+
+In Claude Code, your agent can use your `.env` without seeing the values. Commands run through Kai's shell wrapper (`CLAUDE_CODE_SHELL_PREFIX`), which hides `.env` values in their output (`<kai-hidden:NAME>`); the programs your agent runs still get the real values. Reading `.env` shows the names with the values hidden. To add a setting, run `kai env add NAME=value` in your own Terminal. In Codex and Cursor, `.env` stays blocked. A script can disguise a value before printing it, and Kai won't recognize it, so use test keys where you can.
+
 ## Allow and block, narrowly
 
 Run these in your own terminal, not through an agent tool. Hook policy may reject agent-originated attempts, but this is not an OS-enforced prohibition.

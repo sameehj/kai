@@ -4,6 +4,9 @@
 
 Notes: [docs/release/2.0.0-preview.1.md](docs/release/2.0.0-preview.1.md).
 
+- **Claude Code can use your `.env` without seeing the values.** Commands run through Kai's shell wrapper, which hides the values in their output; the programs your agent runs get the real ones. Reading `.env` shows names only. `kai env add NAME=value` adds a setting. Codex and Cursor: `.env` stays blocked.
+- **Kai no longer stops work because something looks like a secret.** Generic guesses are recorded, never blocked. Known token formats and private keys keep today's behaviour.
+- **After updating, restart open Claude Code sessions.**
 - **Kai no longer blocks your agents from signing in.** Claude Code, Codex and Gemini CLI can read, save, refresh and delete their own logins, wherever they're installed. Another agent or program asking for an agent's login is stopped.
 - **A stopped command says why.** "Kai stopped gh auth token: it prints your login token." Ask explains the "Killed: 9" (exit 137) the terminal shows.
 - **Quitting Kai now turns protection off. If Kai crashes, it reopens and stays on.** Quit asks first: **Pause for 15 minutes** (the default), **Quit and Turn Off** (asks for your password or Touch ID) or **Cancel**. Kai opens when you log in.
