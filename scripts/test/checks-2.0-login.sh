@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
-# Kai 2.0 sign-in and lifecycle checks (L-1 .. L-9). Run FROM AN AGENT SESSION
+# Kai 2.0 sign-in and lifecycle checks (L-1 .. L-10). Run FROM AN AGENT SESSION
 # (Claude Code's Bash tool) with the candidate build installed and Kai On.
 # Synthetic items and canaries only: the Keychain items checked here are
 # names Kai's table covers ("Claude Code-kai-canary-*", "gemini-cli-oauth-kai-
@@ -135,13 +135,43 @@ st="$("$KAI" status 2>/dev/null | head -1)"
 case "$st" in *Off*|*off*) s8="$s8 state-now-off";; esac
 [ -z "$s8" ] && row L-8 PASS "CLI refused, policy file not writable, state: $st" || row L-8 FAIL "$s8 (state: $st)"
 
-# ---- L-9 make test and the app suites
-(cd "$ROOT" && make test) >"$W/mt.out" 2>&1; r1=$?
-# the 5 known: Kai stops this agent session writing .claude/settings.json in a /tmp home
-known='set it$|and it reads back$|the rest of the settings is kept$|the original is kept as .kai-bak$|invalid settings: refused, unchanged$'
-nf=$(grep "FAIL" "$W/mt.out" | grep -v "^FAILED\|failed$\|Error [0-9]" | grep -Evc "$known")
-nk=$(grep "FAIL" "$W/mt.out" | grep -Ec "$known")
-row L-9 "$( [ "$nf" -eq 0 ] && echo PASS || echo FAIL )" "make test exit $r1: $nk known agent-session failures, $nf other FAIL lines"
+# ---- L-10 zero stops against Kai's own components; a fake "Kai" is still stopped
+# Owner steps first (with Storage protection on): start Kai, Pause, Resume,
+# Quit and Turn Off, open Kai. Then run this with L10_SINCE=<UTC time before
+# those steps>, e.g. L10_SINCE=2026-12-22T15:00:00Z.
+SINCE="${L10_SINCE:-$(date -u -v-2H +%Y-%m-%dT%H:%M:%SZ)}"
+kstops=$("$KAI" log tail 2>/dev/null | python3 -I -c '
+import json,sys
+ts=sys.argv[1]; n=0
+for l in sys.stdin:
+    try: r=json.loads(l)
+    except Exception: continue
+    if r.get("ts","")<ts or r.get("decision") not in ("block","would-block"): continue
+    if "KD446VDTM2" in r.get("identity","") or r.get("event","").startswith(("Kai app","Kai network","Kai storage","kai command")): n+=1
+print(n)' "$SINCE")
+FK="$W/Kai.app/Contents/MacOS"; mkdir -p "$FK"
+printf '#include <stdio.h>\nint main(int c,char**v){FILE*f=fopen(v[1],"r");if(!f){perror("open");return 1;}fclose(f);return 0;}\n' > "$W/fake.c"
+s10=""
+if cc -o "$FK/Kai" "$W/fake.c" 2>/dev/null && codesign -s - -i io.github.sameehj.kai -f "$FK/Kai" 2>/dev/null; then
+    "$FK/Kai" "$HOME/kai-smoke-fixture/.env" 2>"$W/fk.err" && s10="$s10 fake-Kai-read-the-canary"
+    grep -qi "not permitted" "$W/fk.err" || s10="$s10 fake-not-denied($(head -1 "$W/fk.err"))"
+else s10="$s10 couldn't-build-the-fake"; fi
+[ "$kstops" -eq 0 ] && [ -z "$s10" ] && row L-10 PASS "0 stops against Kai's components since $SINCE; a fake Kai (ad-hoc, id io.github.sameehj.kai) was denied the canary" \
+    || row L-10 FAIL "Kai-component stops since $SINCE: $kstops;$s10"
+
+# ---- L-9 the suites that can run under an agent session; the rest from the owner's Terminal
+# (postinstall, cli, regress and escape write agent hook settings in temp homes,
+# which Kai correctly stops for an agent: run `make test` from your own Terminal)
+(cd "$ROOT" && make kai tests/cli/kai-test >/dev/null 2>&1
+ eval "$(make -n test 2>/dev/null | grep 'tests/run_tests tests/run_tests.c' | head -1)" && ./tests/run_tests
+ eval "$(make -n test 2>/dev/null | grep 'run_storage_tests tests/storage' | head -1)" && ./tests/storage/run_storage_tests
+ sh tests/hooks/run_hook_tests.sh ./kai; sh tests/hooks/run_activity_tests.sh ./kai
+ sh tests/app/run_app_tests.sh; sh tests/app/run_llama_smoke.sh
+ sh tests/release/run_release_env_tests.sh; sh tests/release/run_sign_tests.sh; sh tests/release/run_release_guard_tests.sh
+ sh tests/gateway/run_gateway_tests.sh tests/cli/kai-test; sh tests/gateway/run_tls_tests.sh tests/cli/kai-test
+ python3 -I tests/corpus/run_corpus.py ./kai) >"$W/mt.out" 2>&1
+nf=$(grep -c "FAIL" "$W/mt.out")
+row L-9 "$( [ "$nf" -eq 0 ] && echo PASS || echo FAIL )" "unit, storage, hooks, activity, app, llama, release, gateway, corpus suites: $nf FAIL lines (postinstall, cli, regress, escape: owner's Terminal, \`make test\`)"
 grep "FAIL" "$W/mt.out" | head -12 | sed 's/^/     /'
 
 echo "summary: $PASS pass, $FAIL fail, $SKIP skip${FAILED:+ (failed:$FAILED)}"
