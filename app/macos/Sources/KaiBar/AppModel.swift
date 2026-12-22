@@ -641,18 +641,23 @@ enum Notifier {
         let allow = UNNotificationAction(identifier: "ALLOW", title: "Allow for this task", options: [])
         let keep = UNNotificationAction(identifier: "KEEP", title: "Keep blocked", options: [])
         UNUserNotificationCenter.current().setNotificationCategories(
-            [UNNotificationCategory(identifier: cardCategory, actions: [allow, keep], intentIdentifiers: [], options: [])])
+            [UNNotificationCategory(identifier: cardCategory, actions: [allow, keep], intentIdentifiers: [], options: []),
+             // Always protected (Kai's own settings): no allow, ever.
+             UNNotificationCategory(identifier: neverCategory, actions: [], intentIdentifiers: [], options: [])])
     }
+    static let neverCategory = "KAI_CARD_NEVER"
 
     /// Dogfood: one notification per waiting card per agent and host.
     static func card(_ r: PendingRequest) {
         guard available else { return }
         let c = UNMutableNotificationContent()
         c.title = "\(r.agentTitle) wants to \(r.verb) \(r.thing)"
-        c.body = r.op == "connect" && !r.unknownHost
+        let never = (r.tier ?? 1) >= 4
+        c.body = never ? "Kai stopped it. This is always protected; no agent can be allowed here."
+            : r.op == "connect" && !r.unknownHost
             ? HostCatalog.line(r.resource) + " If it is still waiting, it continues when you choose."
             : "Kai stopped it until you choose."
-        c.categoryIdentifier = cardCategory
+        c.categoryIdentifier = never ? neverCategory : cardCategory
         c.userInfo = ["pending": r.id]
         let req = UNNotificationRequest(identifier: NotifyPlan.cardID(agent: r.agent, host: r.resource), content: c, trigger: nil)
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in

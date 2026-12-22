@@ -835,7 +835,7 @@ final class GrantManager: ObservableObject {
         refresh()
         guard let req = pending.first(where: { $0.id == pendingID }) else { return }
         notifyPlan.answered(agent: req.agent, host: req.resource)
-        if !allow { keepBlocked(req); return }
+        if !allow || (req.tier ?? 1) >= 4 { keepBlocked(req); return }   // always protected: never allowed
         if req.unknownHost { approveOnce(req) }
         else if !(req.session ?? "").isEmpty { approve(req, duration: .session) }
         else if req.rememberable { allowForHour(req) }
@@ -1088,9 +1088,10 @@ struct ApprovalCard: View {
                 "Where: " + [req.agentTitle, req.project.map { ($0 as NSString).lastPathComponent } ?? ""]
                     .filter { !$0.isEmpty }.joined(separator: " · "),
                 "Who requested it: \(req.requesterLine)",
-                "Why Kai asks: \(req.whyItMatters)",
+                (tier >= 4 ? "Why Kai stopped it: " : "Why Kai asks: ") + req.whyItMatters,
                 "Request ID: \(req.id) · \(t)",
-                "What you can do: allow it for this task in Kai, or keep it blocked"].joined(separator: "\n")
+                tier >= 4 ? "What you can do: nothing from here. This is always protected, so it can't be allowed for an agent; change Kai's settings yourself in Kai."
+                          : "What you can do: allow it for this task in Kai, or keep it blocked"].joined(separator: "\n")
     }
 
     /// "Allow for this task" (when there is one), then "Allow 1 hour".

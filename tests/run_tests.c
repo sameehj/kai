@@ -1377,13 +1377,13 @@ static void test_sw_token_print(void) {
                   kai_ai_agent_by_signature("codex", "XXXXXXXXXX", 1) == 0, "owner by signature, any location");
         }
         k.argv = rd; k.argc = 7; k.caller_agent = KAI_AI_CODEX; k.caller_is_shell = 0;
-        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_DENY, "L1: Codex reading Claude Code's login: denied");
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "Codex reading Claude Code's Keychain login: recorded, not denied (2.0)");
         k.caller_agent = 0; k.caller_is_shell = 1;
         CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "L2: one sh -c between: allow and record");
         k.caller_is_shell = 0;   /* python3 / node script in the agent's tree */
-        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_DENY, "L-3: a script in the agent's tree: denied");
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "a script in the agent's tree: recorded, not denied (the hook denies tool calls)");
         k.under_agent = 0; k.attribution = KAI_ATTR_VERIFIED;
-        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_DENY, "another identified program: denied");
+        CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "another identified program: recorded, not denied");
         k.identity_allowed = 1;
         CHECK(kai_keychain_exec_decide(&k, w, sizeof w) == KAI_KC_ALLOW_RECORD, "...unless you allowed that app");
         const char *gh[] = {"security", "find-generic-password", "-s", "gh:github.com", "-w"};
@@ -1413,6 +1413,61 @@ static void test_sw_token_print(void) {
         CHECK(kai_component_access(KAI_COMP_CLI, 0, "~/.ssh", 0) == 1 && kai_component_access(KAI_COMP_CLI, 1, "~/.ssh", 0) == 0,
               "the user's own kai CLI yes, one an agent runs no");
         CHECK(kai_component_access(KAI_COMP_NONE, 0, "trust-store", 0) == 0, "a non-component gets nothing from this rule");
+    }
+    {   /* ship-today check 10: every agent's own login, read/write/replace/delete, never denied */
+#define CL SWHOME "/.local/share/claude/versions/2.1.355"
+#define CX "/usr/local/Caskroom/codex/0.171.0/bin/codex"
+        static const int OPS[] = {KAI_SW_OP_READ, KAI_SW_OP_WRITE, KAI_SW_OP_RENAME};
+        int bad = 0;
+        for (int i = 0; i < 3; i++) {
+            bad |= !ALLOWED(SUBJ(AG, CL, "com.anthropic.claude-code", "Q6L2SF6YDW", 1, 0, NULL, SWHOME "/.claude/.credentials.json", OPS[i], 0, -1));
+            bad |= !ALLOWED(SUBJ(AG, "/tmp/elsewhere/claude", "com.anthropic.claude-code", "Q6L2SF6YDW", 1, 0, NULL, SWHOME "/.claude/.credentials.json", OPS[i], 0, -1));
+            bad |= !ALLOWED(SUBJ(AG, CX, "codex", "2DC432GLL2", 1, 0, NULL, SWHOME "/.codex/auth.json", OPS[i], 0, -1));
+            bad |= !ALLOWED(SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, "/usr/local/lib/node_modules/@google/gemini-cli/dist/index.js",
+                                 SWHOME "/.gemini/oauth_creds.json", OPS[i], 0, -1));
+        }
+        CHECK(!bad, "check 10: Claude Code, Codex, Gemini read/write/replace/delete their own login files");
+        CHECK(DENIED(SUBJ(AG, CX, "codex", "2DC432GLL2", 1, 0, NULL, SWHOME "/.claude/.credentials.json", KAI_SW_OP_READ, 0, -1)),
+              "check 10: ...another agent's login file stays denied");
+        const char *calls[][8] = {
+            {"security", "find-generic-password", "-a", "u", "-w", "-s", "Claude Code-credentials", NULL},
+            {"security", "find-generic-password", "-a", "u", "-w", "-s", "Claude Code", NULL},
+            {"security", "find-generic-password", "-a", "u", "-w", "-s", "Claude Code-credentials-0a1b2c3d", NULL},
+            {"security", "-i", NULL},
+            {"security", "add-generic-password", "-U", "-a", "u", "-s", "Claude Code-credentials", NULL},
+            {"security", "delete-generic-password", "-a", "u", "-s", "Claude Code-credentials", NULL},
+        };
+        int denied = 0;
+        char w2[96];
+        for (size_t i = 0; i < sizeof calls / sizeof calls[0]; i++) {
+            int n = 0; while (calls[i][n]) n++;
+            kai_kc_call k = {calls[i], n, KAI_AI_CLAUDE, 0, 1, KAI_ATTR_AGENT, 0, KAI_AI_CLAUDE};
+            denied |= kai_keychain_exec_decide(&k, w2, sizeof w2) == KAI_KC_DENY;
+            kai_kc_call o = {calls[i], n, 0, 0, 0, KAI_ATTR_INDETERMINATE, 0, 0};   /* anyone at all */
+            denied |= kai_keychain_exec_decide(&o, w2, sizeof w2) == KAI_KC_DENY;
+        }
+        CHECK(!denied, "check 10: Claude Code's login, refresh and logout calls: never denied by the extension, whoever asks");
+#undef CL
+#undef CX
+    }
+    {   /* ship-today check 12 */
+        CHECK(DENIED(SUBJ(AG, "/bin/cat", "com.apple.cat", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ, 0, 1)),
+              "check 12: an agent's cat of an SSH key: denied");
+        CHECK(ALLOWED(SUBJ(AG, "/usr/bin/ssh", "com.apple.ssh", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ, 0, 1)),
+              "check 12: ssh uses the key");
+        CHECK(ALLOWED(SUBJ(AG, "/opt/homebrew/bin/gh", "", "", 0, 0, NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ, 0, -1)),
+              "check 12: gh reads its own login");
+        const char *tok[] = {"gh", "auth", "token"};
+        char l12[64];
+        CHECK(kai_sw_token_print("/opt/homebrew/bin/gh", tok, 3, l12, sizeof l12) == 1, "check 12: gh auth token is a token print (denied)");
+    }
+    {   /* the owner can't be verified: record and allow, never deny (Dec 22) */
+        kai_sw_decision d2 = SUBJ(AG, "/tmp/x/claude", "", "", 0, 0, NULL, SWHOME "/.claude/.credentials.json", KAI_SW_OP_WRITE, 0, -1);
+        CHECK(d2.verdict == KAI_SW_ALLOW_RECORD, "unverified claude binary writing Claude Code's login: allowed and recorded");
+        d2 = SUBJ(AG, "/tmp/x/claude", "", "", 0, 0, NULL, SWHOME "/.codex/auth.json", KAI_SW_OP_READ, 0, -1);
+        CHECK(DENIED(d2), "...but not another agent's login");
+        d2 = SUBJ(AG, "/bin/cat", "com.apple.cat", "", 1, 1, NULL, SWHOME "/.claude/.credentials.json", KAI_SW_OP_READ, 0, -1);
+        CHECK(DENIED(d2), "...and cat is still denied");
     }
     /* No file rule on the Keychain folder may come back (Dec 22: it broke every agent's sign-in). */
     {

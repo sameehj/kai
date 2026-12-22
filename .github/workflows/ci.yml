@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
-# Kai is macOS only (macOS 13 or later; Linux and Windows aren't supported),
-# so every job runs on macOS and every job is required.
+# Kai is macOS only (macOS 13 or later; Linux and Windows aren't supported).
+# One required job, release-gate: build, unit, storage, hook and app-model
+# tests, the release scripts' tests, the masking tests, the app build and the
+# self-scan. The slower suites run in nightly.yml (and on demand).
 name: ci
 on:
   push:
@@ -8,32 +10,15 @@ on:
   pull_request:
 
 jobs:
-  build-test:
-    name: build + test (macos-latest)
-    runs-on: macos-latest
+  release-gate:
+    name: release-gate
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: build
         run: make
-      - name: unit + hook tests
-        run: make test
-
-  macos-app:
-    name: macOS app + network extension build
-    runs-on: macos-15   # macos-14 is retired on 2026-11-02
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew install xcodegen
-      - run: make app
-
-  self-scan:
-    name: kai scans its own tree for secrets
-    # macos-15, like the app job: on 2026-12-17 macos-latest (arm64) jobs went
-    # unassigned for 15 minutes and were cancelled ("capacity constraints").
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - run: make
+      - name: gate tests
+        run: make test-gate
       - name: fail if any tracked file contains a secret
         run: |
           # exclude only files with deliberate fake secrets: tests, design docs
@@ -41,3 +26,6 @@ jobs:
           git ls-files | grep -v -e '^tests/' -e '^docs/' -e 'kai-browser-test\.html$' \
             | xargs ./kai scan > scan.txt || true
           grep -v ': no findings' scan.txt && exit 1 || echo "no secrets found"
+      - run: brew install xcodegen
+      - name: app + extensions build
+        run: make app

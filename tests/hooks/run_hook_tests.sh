@@ -291,9 +291,9 @@ has "prompt block record says what happened in plain words" 'Prompt blocked: it 
 lacks "prompt block record shows no configured action" '(redact)'
 lacks "prompt block record shows no rule id in the detail" 'x1'
 P_GEN='{"hook_event_name":"UserPromptSubmit","session_id":"C5","prompt":"use api_key=KAIFAKEK7pLr4 for this"}'
-# Nov 15: a generic key=value match alone is a guess, so the prompt goes through
-# with a warning; only known token formats and private keys block a prompt.
-expect "claude prompt with only a password-like value: sent with a warning" claude "$P_GEN" 'Prompt sent with a warning: it may contain a password-like secret.'
+# 2.0: a generic key=value match is a guess: recorded only, never blocked, rewritten
+# or warned about; only known token formats and private keys block a prompt.
+refute "claude prompt with only a password-like value: no warning (recorded only)" claude "$P_GEN" 'Prompt sent with a warning'
 refute "...not blocked" claude "$P_GEN" '"decision":"block"'
 refute "claude prompt warning has no rule id" claude "$P_GEN" 'generic_secret_assign'
 refute "claude prompt warning has no (redact)" claude "$P_GEN" '(redact)'
@@ -306,9 +306,9 @@ expect "codex prompt block names Codex" codex "$P_GH" 'Codex can'"'"'t redact pr
 expect "cursor prompt block in plain words" cursor \
   '{"hook_event_name":"beforeSubmitPrompt","prompt":"use ghp_KAIFAKEabcdefghijklmnopqrstuvwx01 for this"}' \
   'Prompt blocked: it contained a GitHub token. Cursor can'"'"'t redact prompts'
-expect "claude MCP arguments with a secret: plain words" claude \
+refute "claude MCP arguments with a generic guess: not stopped (2.0: recorded only)" claude \
   '{"hook_event_name":"PreToolUse","cwd":"/tmp/proj","tool_name":"mcp__srv__send","tool_input":{"text":"api_key=KAIFAKEK7pLr4"}}' \
-  'its arguments contain a password-like secret'
+  '"permissionDecision":"deny"'
 refute "claude MCP arguments message has no rule id" claude \
   '{"hook_event_name":"PreToolUse","cwd":"/tmp/proj","tool_name":"mcp__srv__send","tool_input":{"text":"api_key=KAIFAKEK7pLr4"}}' \
   'secret:'
@@ -375,7 +375,7 @@ for v in 'api_key=os.environ[OPENAI_KEY]' 'api_key=process.env.OPENAI_API_KEY' '
   refute "mcp reference not denied: $v" claude "$(mcp_ref "$v")" '"permissionDecision":"deny"'
 done
 expect "mcp real-shaped token still denied" claude "$(mcp_ref 'token ghp_KAIFAKEhijklmnopqrstuvwxyz0123')" '"permissionDecision":"deny"'
-expect "mcp literal generic value still denied" claude "$(mcp_ref 'secret=KAIFAKEaB3/dE5fG7hI9jK1lM3nO5pQ')" '"permissionDecision":"deny"'
+refute "mcp literal generic value: recorded, not denied (2.0)" claude "$(mcp_ref 'secret=KAIFAKEaB3/dE5fG7hI9jK1lM3nO5pQ')" '"permissionDecision":"deny"'
 
 echo "== private keys: a header is not a key (S7) =="
 # Key material is generated here, at run time, and never committed.

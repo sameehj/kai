@@ -851,6 +851,12 @@ static kai_policy *parse(const char *text, const char *source, char *err,
                 p->rules[p->nrules - 1].validate = kai_plausible_secret_value;
             if (strcmp(BUILTIN_SECRETS[i].name, "password_assign") == 0)
                 p->rules[p->nrules - 1].validate = kai_plausible_password_value;
+            /* 2.0: a generic key=value match is a guess: recorded, never blocked
+             * or rewritten, everywhere. Known formats and private keys keep the
+             * policy's action. */
+            if (!strcmp(BUILTIN_SECRETS[i].name, "generic_secret_assign") ||
+                !strcmp(BUILTIN_SECRETS[i].name, "password_assign"))
+                p->rules[p->nrules - 1].action = KAI_ACT_WARN;
             if (strcmp(BUILTIN_SECRETS[i].name, "private_key_block") == 0)
                 p->rules[p->nrules - 1].validate = kai_pem_rule_validate;
         }

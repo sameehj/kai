@@ -77,6 +77,25 @@ STORAGE_TEST_SRC = $(CORE) $(filter-out src/main.c,$(APP))
 tests/cli/kai-test: $(CORE) $(APP) include/kai.h src/internal.h src/kai_commit.h
 	$(CC) $(CFLAGS) -DKAI_TEST_DIRECT_POLICY -o tests/cli/kai-test $(CORE) $(APP) $(LDLIBS)
 
+# The release gate (CI's one required job): build, unit, storage, hook and app
+# model tests, the release scripts' tests and (when present) the masking tests.
+# The slow or environment-bound suites (escape, coverage, corpus, gateway, TLS,
+# cli, regress, postinstall) run nightly and on demand: `make test`.
+test-gate: kai tests/cli/kai-test
+	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
+	./tests/run_tests
+	$(CC) $(CFLAGS) -DKAI_RELEASE -o tests/network/release_egress tests/network/release_egress.c $(CORE) $(LDLIBS)
+	./tests/network/release_egress
+	$(CC) $(CFLAGS) -o tests/storage/run_storage_tests tests/storage/run_storage_tests.c $(STORAGE_TEST_SRC) $(LDLIBS)
+	./tests/storage/run_storage_tests
+	sh tests/hooks/run_hook_tests.sh ./kai
+	sh tests/hooks/run_activity_tests.sh ./kai
+	sh tests/app/run_app_tests.sh
+	sh tests/release/run_release_env_tests.sh
+	sh tests/release/run_sign_tests.sh
+	sh tests/release/run_release_guard_tests.sh
+	@if [ -f tests/mask/run_mask_tests.sh ]; then sh tests/mask/run_mask_tests.sh; fi
+
 test: kai tests/cli/kai-test
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests
@@ -222,4 +241,4 @@ release:
 release-test:
 	sh scripts/release/build-preview-pkg.sh $(KAI_VERSION_STR) --test
 
-.PHONY: screenshots FORCE kai-universal kai-release release release-test all asan fuzz test escape validation app app-dev app-storage try-app-storage try-app install-app install uninstall clean
+.PHONY: test-gate screenshots FORCE kai-universal kai-release release release-test all asan fuzz test escape validation app app-dev app-storage try-app-storage try-app install-app install uninstall clean

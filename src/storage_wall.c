@@ -552,14 +552,17 @@ int kai_keychain_exec_decide(const kai_kc_call *c, char *why, size_t wn) {
         KC(KAI_KC_ALLOW_RECORD, "interactive security: items not visible");
     }
     if (c->caller_agent == item) KC(KAI_KC_ALLOW, "the agent's own login");
-    if (c->caller_agent) KC(KAI_KC_DENY, "another agent's login");
+    /* 2.0 release: an AI login in the Keychain is never denied from the
+     * extension, whoever asks: recorded only. Only the hook denies (a tool call
+     * that names one), because it knows the request came from the agent. */
+    if (c->caller_agent) KC(KAI_KC_ALLOW_RECORD, "another agent's login");
     /* Looks like the owning agent by name but its identity can't be confirmed
      * (a new install location, a re-signed build): never block a sign-in. */
     if (c->caller_name_agent == item) KC(KAI_KC_ALLOW_RECORD, "the agent by name; its signature isn't confirmed");
     if (c->caller_is_shell) KC(KAI_KC_ALLOW_RECORD, "a shell between the agent and security: unclear");
     if (!c->under_agent && c->attribution == KAI_ATTR_VERIFIED && c->identity_allowed)
         KC(KAI_KC_ALLOW_RECORD, "you allowed this app");
-    KC(KAI_KC_DENY, "not the agent that owns this login");
+    KC(KAI_KC_ALLOW_RECORD, "not the agent that owns this login");
 #undef KC
 }
 
@@ -1526,6 +1529,16 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
 
     /* The owner: an agent's own installed binary and its own login file. */
     if (c.category == KAI_SW_AI_LOGIN && s->owner_agent && s->owner_agent == c.ai_agent) return owner_allow(d, "owner");
+    /* L2: looks like the owning agent (its executable's name) but Kai can't
+     * verify its signature: never deny a sign-in; allow and record. */
+    if (c.category == KAI_SW_AI_LOGIN && !s->owner_agent && s->exe && c.ai_agent &&
+        kai_ai_agent_by_name(s->exe) == c.ai_agent) {
+        d->verdict = KAI_SW_ALLOW_RECORD;
+        snprintf(d->text, sizeof d->text, "%s used %s; Kai couldn't verify it's %s (recorded, not stopped).",
+                 proc, c.label, kai_ai_agent_name(c.ai_agent));
+        kai_strlcpy(d->reason, "owner unverified", sizeof d->reason);
+        return d->verdict;
+    }
     /* Codex keeps its working state in ~/.codex: its own binary may write
      * there, except its hook settings (hooks.json, config.toml). */
     if (c.category == KAI_SW_AGENT_SETTINGS && op == KAI_SW_OP_WRITE && c.ai_agent == KAI_AI_CODEX &&
