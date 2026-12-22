@@ -187,6 +187,10 @@ Gaps, by design (L2: when Kai can't tell a sign-in from misuse, it allows and re
 - A program using the Keychain API directly (Codex in keyring mode, Python keyring, Electron apps) isn't seen at all; macOS's own Keychain permissions decide.
 - An agent can sign and notarize with your Developer ID identity (codesign uses the key without printing it).
 
+### Browsers' cookie and password stores
+
+A browser's own store is open to the browser itself, identified by a **valid** code signature with its pinned developer team (Google, Brave, Microsoft, Mozilla) and its bundle: in `/Applications`, `~/Applications`, or the copy Chromium browsers run from (`/private/var/folders/…/X/<id>.code_sign_clone/…/*.app.bundle`, which is why Chrome was denied its own cookies on Dec 22). A binary named like the browser, or with a copied team ID but no valid signature, is not the browser. Gaps: the real browser started with flags that dump or export its data (for example a remote-debugging port an agent then reads) is still the browser to Kai; Arc, Vivaldi and Chromium aren't team-pinned, so any validly signed program in their bundle path counts as them.
+
 ### MCP servers you start yourself
 
 An MCP server started by an agent is part of the agent's process tree and is treated as the agent. One you start yourself, from your own Terminal or a launch agent you wrote, is treated as **you** (Verified non-agent): it may read cloud keys and `.env` files (recorded and notified) but not an AI login.

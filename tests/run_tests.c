@@ -938,15 +938,24 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "ABCDE12345", 1, 0,
              NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
     CHECK(DENIED(d), "browser: a Chrome lookalike with another team is not Chrome");
+    /* Dec 22: Chrome runs from its code_sign_clone, with a valid signature */
+#define CLONE "/private/var/folders/5j/hftp45l14dg8hx927d3cn3qh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.DpfJXP/Google Chrome.app.bundle/Contents/MacOS/Google Chrome"
+    d = SUBJ(IND, CLONE, "com.google.Chrome", "EQHXZ8M8AV", 1, 0, NULL,
+             SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", WR, 0, -1);
+    CHECK(ALLOWED(d), "browser: Chrome running from its code_sign_clone (valid signature) uses its own cookies");
+    d = SUBJ(IND, CLONE, "com.google.Chrome", "EQHXZ8M8AV", 0, 0, NULL,
+             SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(DENIED(d), "browser: ...not with an invalid signature (a fake with a copied team ID)");
     d = SUBJ(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 0, 0,
-             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", WR, 0, -1);
-    CHECK(d.verdict == KAI_SW_ALLOW_RECORD, "browser: Chrome with an unverifiable signature writes its own cookies (recorded)");
-    d = SUBJ(AG, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 0, 0,
              NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
-    CHECK(DENIED(d), "browser: ...but not when an agent runs it");
-    d = SUBJ(IND, "/tmp/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", 0, 0,
-             NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
-    CHECK(DENIED(d), "browser: ...nor a copy outside /Applications");
+    CHECK(DENIED(d), "browser: a Chrome-named binary in /Applications with an invalid signature: denied");
+    d = SUBJ(IND, "/private/var/folders/aa/bb/X/com.google.Chrome.code_sign_clone/code_sign_clone.x/Google Chrome.app.bundle/Contents/MacOS/Google Chrome",
+             "com.google.Chrome", "ABCDE12345", 1, 0, NULL, SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(DENIED(d), "browser: a clone path signed by another team: denied");
+    d = SUBJ(AG, CLONE, "com.google.Chrome", "EQHXZ8M8AV", 1, 0, NULL,
+             SWHOME "/Library/Application Support/Google/Chrome/Default/Cookies", RD, 0, -1);
+    CHECK(ALLOWED(d), "browser: Chrome is the owner even when an agent started it (its own store)");
+#undef CLONE
     /* Keychain files: no file rule (Keychain items have their own ACLs; any
      * Security-framework client opens these files itself). */
     CHECK(CAT(SWHOME "/Library/Keychains/login.keychain-db", 0) == 0, "keychain: files not a protected category");

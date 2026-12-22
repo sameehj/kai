@@ -1216,6 +1216,17 @@ static int signed_app_match(const signed_app *a, size_t n, const char *home, con
             snprintf(hg, sizeof hg, "%s%s/**", lh, a[i].bundle_glob);
             if (fnmatch(hg, le, 0) == 0) return 1;
         }
+        /* Chromium browsers run from a clone of their bundle (code_sign_clone,
+         * so an update doesn't break the running copy's signature):
+         * /private/var/folders/<..>/<..>/X/com.google.Chrome.code_sign_clone/
+         * code_sign_clone.<rand>/Google Chrome.app.bundle/... Only for a pinned
+         * team: the valid signature (cs_valid, checked above) is the identity. */
+        if (a[i].team[0]) {
+            char cg[1200];
+            snprintf(cg, sizeof cg, "/private/var/folders/*/*/x/%s*.code_sign_clone/code_sign_clone.*/*.app.bundle/**",
+                     a[i].sid_prefix);
+            if (fnmatch(cg, le, 0) == 0) return 1;
+        }
     }
     return 0;
 }
@@ -1536,20 +1547,6 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         kai_sw_tool_owner(c.category, home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->platform,
                           s->script, by_agent))
         return owner_allow(d, "owner");
-
-    /* Dec 22: a long-running browser whose signature macOS no longer reports as
-     * valid (Chrome, open for weeks across updates) was denied its own cookie
-     * store all day. Same signing id, team and bundle path: allowed and
-     * recorded, never denied. An agent is still denied. */
-    if (c.category == KAI_SW_BROWSER && !by_agent && !s->cs_valid && s->exe &&
-        signed_app_match(BROWSERS, sizeof BROWSERS / sizeof BROWSERS[0], home, s->exe,
-                         s->signing_id ? s->signing_id : "", s->team ? s->team : "", 1)) {
-        d->verdict = KAI_SW_ALLOW_RECORD;
-        snprintf(d->text, sizeof d->text, "%s used its own %s (its signature couldn't be checked; recorded).",
-                 proc, c.label);
-        kai_strlcpy(d->reason, "browser itself, signature unverified", sizeof d->reason);
-        return d->verdict;
-    }
 
     if (s->attribution != KAI_ATTR_VERIFIED) {
         d->verdict = KAI_SW_DENY;
