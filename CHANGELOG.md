@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-preview.1 (unreleased)
+
+Notes: [docs/release/2.0.0-preview.1.md](docs/release/2.0.0-preview.1.md).
+
+- **Kai no longer blocks your agents from signing in.** Claude Code, Codex and Gemini CLI can read, save, refresh and delete their own logins, wherever they're installed. Another agent or program asking for an agent's login is stopped.
+- **A stopped command says why.** "Kai stopped gh auth token: it prints your login token." Ask explains the "Killed: 9" (exit 137) the terminal shows.
+
 ## 0.5.3-preview.1 (2026-12-17)
 
 Notes: [docs/release/0.5.3-preview.1.md](docs/release/0.5.3-preview.1.md).

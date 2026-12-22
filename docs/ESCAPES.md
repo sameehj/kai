@@ -175,7 +175,17 @@ Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.
 
 ### Keychain
 
-Endpoint Security sees files and program starts, not Keychain calls. Kai denies running `/usr/bin/security` to read Claude Code's login item for anyone but Claude Code's own process tree, and denies token-printing `security` calls to agents. A program that calls the Keychain API directly (not through `/usr/bin/security`) isn't seen; macOS's own Keychain access prompt is what stands there. The keychain files themselves are open only to macOS's Security services and to Apple's Keychain clients that use an item without printing it: `/usr/bin/security` (its calls are checked when it starts), `codesign`, `productsign`, `productbuild`, `pkgbuild`, `notarytool` and git's credential helper. So an agent can still sign and notarize with your Developer ID identity; it can't copy the keychain files. `gh` may read its own `gh:<host>` login item; `gh auth token` and `gh auth status --show-token` are denied.
+Endpoint Security sees files and program starts, not Keychain calls. Kai has **no** file rule on `~/Library/Keychains` (Dec 22: one broke every agent's sign-in; a unit test keeps it out). It checks only `security` commands, when they start:
+
+- An AI agent's own login items (the ownership table in COVERAGE.md): the agent itself may read, save and delete them; another agent or an identified program is denied; a tool call naming one is denied by the hook.
+- Any other item: `security find-*-password -w`/`-g` and `dump-keychain` are denied to agents ("it prints a Keychain password"). `gh` may read its own `gh:<host>` item; `gh auth token` and `gh auth status --show-token` are denied.
+
+Gaps, by design (L2: when Kai can't tell a sign-in from misuse, it allows and records):
+
+- A command shaped exactly like the agent's own Keychain call, run through one shell (`sh -c`) or `security -i` the hook didn't see, is allowed and recorded.
+- A binary named like an agent (`claude`, `codex`) that Kai can't confirm by signature may use that agent's items; recorded.
+- A program using the Keychain API directly (Codex in keyring mode, Python keyring, Electron apps) isn't seen at all; macOS's own Keychain permissions decide.
+- An agent can sign and notarize with your Developer ID identity (codesign uses the key without printing it).
 
 ### MCP servers you start yourself
 
