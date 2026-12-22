@@ -96,6 +96,10 @@ if [ "$MODE" != "--test" ]; then   # fail before signing, not after
 fi
 STO="$APP/Contents/Library/SystemExtensions/io.github.sameehj.kai.storage.systemextension"
 [ -d "$STO" ] || { echo "Kai.app has no storage extension"; exit 1; }
+# L4: the LaunchAgent that reopens Kai after a crash (not after Quit).
+LA="$APP/Contents/Library/LaunchAgents/io.github.sameehj.kai.agent.plist"
+/usr/libexec/PlistBuddy -c "Print :KeepAlive:SuccessfulExit" "$LA" 2>/dev/null | grep -q false || {
+    echo "Kai.app lacks its LaunchAgent (KeepAlive SuccessfulExit=false)"; exit 1; }
 /usr/libexec/PlistBuddy -c "Print :NSEndpointSecurityEarlyBoot" "$STO/Contents/Info.plist" 2>/dev/null | grep -q true || {
     echo "the storage extension's Info.plist lacks NSEndpointSecurityEarlyBoot"; exit 1; }
 appv=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")

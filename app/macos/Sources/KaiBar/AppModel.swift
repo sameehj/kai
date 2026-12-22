@@ -140,6 +140,9 @@ final class AppModel: ObservableObject {
     var menuBarSymbol: String {
         if kai_any_pause_active(Int64(Date().timeIntervalSince1970)) != 0 { return "pause.circle" }
         if let t = lastBlockAt, Date().timeIntervalSince(t) < 30 { return "xmark.shield.fill" }
+        // Needs attention: the storage safety valve paused itself, or a part of
+        // Kai disagrees (StorageReadiness names it; Repair fixes it).
+        if StorageValveGlance.needsAttention { return "exclamationmark.shield" }
         switch health {
         case .protecting: return "shield"   // 0.4: never a checkmark: Kai doesn't claim "protected"
         case .partial: return "shield.lefthalf.filled"
@@ -612,12 +615,13 @@ final class AppModel: ObservableObject {
 
     // MARK: launch at login
 
+    /// L4: Kai's LaunchAgent (opens at login, reopens after a crash), not the
+    /// old main-app login item.
     var launchAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
+        get { AppLifecycle.openAtLogin }
         set {
             do {
-                if newValue { try SMAppService.mainApp.register() }
-                else { try SMAppService.mainApp.unregister() }
+                try AppLifecycle.setOpenAtLogin(newValue)
             } catch {
                 errorMessage = "Launch at login: \(error.localizedDescription)"
             }

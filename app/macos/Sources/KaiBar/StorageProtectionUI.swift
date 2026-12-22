@@ -53,10 +53,10 @@ struct StorageReadinessCard: View {
 
     var body: some View {
         let r = StorageReadiness.evaluate(measured)
-        Card(padding: 14, stroke: r.header == StorageReadiness.protectedHeader ? Theme.border : Theme.amber.opacity(0.5)) {
+        Card(padding: 14, stroke: StorageReadiness.isProtectedHeader(r.header) ? Theme.border : Theme.amber.opacity(0.5)) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(r.header).font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(r.header == StorageReadiness.protectedHeader ? Theme.text : Theme.amber)
+                    .foregroundStyle(StorageReadiness.isProtectedHeader(r.header) ? Theme.text : Theme.amber)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(r.rows.enumerated()), id: \.offset) { i, row in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

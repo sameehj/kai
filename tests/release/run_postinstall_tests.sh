@@ -32,6 +32,8 @@ case "$call" in
 esac
 case "$out" in *"removed any earlier Kai Chrome helper for $me"*) pass "notes it in the installer log" ;; *) fail "no note: $out" ;; esac
 case "$call" in *"/kai install chrome"*) fail "still registers a Chrome helper: $call" ;; *) pass "never registers a Chrome helper" ;; esac
+case "$call" in *"kickstart -k gui/$myuid/io.github.sameehj.kai.agent"*) pass "an update restarts Kai's LaunchAgent job (not a Quit)" ;;
+    *) fail "no kickstart of Kai's job: $call" ;; esac
 
 for who in root loginwindow ""; do
     rm -f "$TMP/calls"

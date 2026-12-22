@@ -100,6 +100,10 @@ enum Lifecycle {
         }
         let r = await KaiCLI.run(["doctor", "--fix"])
         out.append(r.ok ? "Hooks checked and repaired." : "Hooks weren't repaired: \(r.message)")
+        // L4: respect a person who switched Kai off in Login Items; say so.
+        if AppLifecycle.disabledInLoginItems {
+            out.append(AppLifecycleText.loginItemsOff)
+        }
         out += storageReadinessLines(hooksOK: r.ok)
         return out
     }
@@ -114,6 +118,6 @@ enum Lifecycle {
         let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
         let m = StorageReadiness.measure(storageHealth: hb, networkLevel: Int(kai_wall_observed_level("network")),
                                          hooksOK: hooksOK)
-        return StorageReadiness.lines(StorageReadiness.evaluate(m))
+        return StorageReadiness.lines(StorageReadiness.evaluate(m), m)
     }
 }

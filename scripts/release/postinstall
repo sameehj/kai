@@ -91,4 +91,17 @@ refresh() {   # name agent file
 refresh "Claude Code" claude "$home/.claude/settings.json"
 refresh "Codex" codex "${CODEX_HOME:-$home/.codex}/hooks.json"
 refresh "Cursor" cursor "$home/.cursor/hooks.json"
+
+# L4: an update is not a Quit. Restart Kai's LaunchAgent job so the new app
+# runs (state unchanged). Before 2.0 there's no job yet: open the app, which
+# registers it.
+if [ -z "${KAI_POSTINSTALL_TEST:-}" ]; then
+    if launchctl print "gui/$uid/io.github.sameehj.kai.agent" >/dev/null 2>&1; then
+        launchctl kickstart -k "gui/$uid/io.github.sameehj.kai.agent" >/dev/null 2>&1 \
+            && log "restarted Kai for $user (this version)" || log "couldn't restart Kai; it runs this version next time it opens"
+    elif [ -d /Applications/Kai.app ]; then
+        launchctl asuser "$uid" sudo -u "$user" /usr/bin/open -g /Applications/Kai.app >/dev/null 2>&1 \
+            && log "opened Kai for $user" || log "couldn't open Kai; open it from Applications"
+    fi
+fi
 exit 0
