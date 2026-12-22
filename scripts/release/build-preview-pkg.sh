@@ -128,6 +128,12 @@ install -m 0755 "$K" "$STAGE/$PROG_DIR/kai"
 # STEP 2c: the stable hook launcher agents' hooks call (never a build path)
 install -m 0755 scripts/release/kai-hook "$STAGE/usr/local/libexec/kai-hook"
 grep -q "^K=\"/$PROG_DIR/kai\"$" "$STAGE/usr/local/libexec/kai-hook" || { echo "the launcher doesn't run /$PROG_DIR/kai"; exit 1; }
+# 2.0 ".env: use, not see": Claude Code's shell prefix (kai-shell) and the
+# filter it runs (kai-mask, a release build: no test-only overrides)
+make CC="cc" build/kai-mask-universal >/dev/null
+lipo -info build/kai-mask-universal | grep -q "x86_64 arm64\|arm64 x86_64" || { echo "kai-mask isn't universal"; exit 1; }
+install -m 0755 scripts/release/kai-shell "$STAGE/usr/local/libexec/kai-shell"
+install -m 0755 build/kai-mask-universal "$STAGE/usr/local/libexec/kai-mask"
 if [ "$MODE" != "--test" ]; then
     # one clean, tagged commit everywhere: the generated header, the CLI and the
     # kai bundled in Kai.app, with no -dirty suffix; the build left the tree clean
@@ -183,6 +189,13 @@ cp scripts/release/installer/welcome.html scripts/release/installer/readme.html 
 [ "$MODE" = "--test" ] || {
     codesign --force --options runtime --timestamp --sign "$KAI_DEVID_APP" "$STAGE/$PROG_DIR/kai"
     codesign --verify --strict "$STAGE/$PROG_DIR/kai"
+    # kai-mask's identity is what the storage extension checks (Team ID +
+    # exactly this signing id) before letting a command read .env
+    codesign --force --options runtime --timestamp --identifier io.github.sameehj.kai.mask \
+        --sign "$KAI_DEVID_APP" "$STAGE/usr/local/libexec/kai-mask"
+    codesign --verify --strict "$STAGE/usr/local/libexec/kai-mask"
+    codesign -dv "$STAGE/usr/local/libexec/kai-mask" 2>&1 | grep -q "^Identifier=io.github.sameehj.kai.mask$" \
+        || { echo "kai-mask isn't signed as io.github.sameehj.kai.mask"; exit 1; }
 }
 COMP="$OUT/component.pkg"
 # Kai.app installs to /Applications, always. By default the installer

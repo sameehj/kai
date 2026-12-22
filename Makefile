@@ -22,8 +22,8 @@ CFLAGS  += -D_GNU_SOURCE
 endif
 
 CORE = src/util.c src/policy.c src/scan.c src/sha256.c src/audit.c \
-       src/net.c src/storage.c src/storage_prof.c src/storage_wall.c src/grant.c src/approval_store.c src/proc.c src/shell.c src/gateway.c src/session.c src/agent_rules.c third_party/cjson/cJSON.c
-APP  = src/main.c src/hooks.c src/install.c src/manage.c src/report.c src/health.c src/storaged.c src/grant_cli.c src/status.c src/demo.c src/stats.c src/activity.c
+       src/net.c src/storage.c src/storage_prof.c src/storage_wall.c src/grant.c src/approval_store.c src/proc.c src/shell.c src/gateway.c src/session.c src/agent_rules.c src/envmask.c third_party/cjson/cJSON.c
+APP  = src/main.c src/hooks.c src/install.c src/manage.c src/report.c src/health.c src/storaged.c src/grant_cli.c src/status.c src/demo.c src/stats.c src/activity.c src/hooks_envmask.c
 
 OBJ      = $(CORE:.c=.o) $(APP:.c=.o)
 COREOBJ  = $(CORE:.c=.o)
@@ -41,6 +41,22 @@ check-no-test-seam:
 
 kai: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDLIBS)
+
+# 2.0 .env masking: Claude Code's shell commands run through kai-shell ->
+# kai-mask (CLAUDE_CODE_SHELL_PREFIX). A dev build honours the test-only
+# KAI_TEST_ENV_NAME; build/kai-mask-universal (the release one) doesn't.
+kai-mask: $(COREOBJ) src/kai_mask_main.c
+	$(CC) $(CFLAGS) -o $@ src/kai_mask_main.c $(COREOBJ) $(LDLIBS)
+
+test-mask: kai-mask
+	$(CC) $(CFLAGS) -o tests/mask/run_mask_tests tests/mask/run_mask_tests.c $(COREOBJ) $(LDLIBS)
+	./tests/mask/run_mask_tests
+	sh tests/mask/run_kai_mask_tests.sh ./kai-mask
+
+build/kai-mask-universal:$(CORE) src/kai_mask_main.c include/kai.h src/internal.h src/kai_commit.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -DKAI_RELEASE -DKAI_PRODUCT_BUILD=1 -arch x86_64 -arch arm64 \
+	  -mmacosx-version-min=13.0 -o $@ src/kai_mask_main.c $(CORE) $(LDLIBS)
 
 libkai.a: $(COREOBJ)
 	$(AR) rcs $@ $(COREOBJ)

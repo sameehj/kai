@@ -50,6 +50,25 @@ enum AppLifecycle {
         return p.terminationStatus == 0   // the job isn't loaded (e.g. right after an update): keep running here
     }
 
+    /// 2.0 ".env: use, not see": Claude Code runs its commands through Kai's
+    /// kai-shell (CLAUDE_CODE_SHELL_PREFIX in ~/.claude/settings.json, with the
+    /// existing backup and merge). A prefix the user already set is kept:
+    /// .env stays blocked and Repair says why (envMaskNote).
+    static var envMaskNote: String? = nil
+    static func setUpEnvMasking() {
+        let rc = kai_envmask_settings_install()
+        switch rc {
+        case 0: envMaskNote = nil
+        case 2:
+            envMaskNote = "Claude Code already runs its commands through another program (CLAUDE_CODE_SHELL_PREFIX), "
+                + "so Kai can't hide .env values there and keeps .env blocked. Remove that setting to let Claude Code use .env."
+            _ = kai_audit("kai", "envmask", "note", "shell_prefix_kept", "Claude Code has another shell prefix: .env stays blocked.")
+        case -2: envMaskNote = nil   // kai-shell isn't installed (an older package): .env stays blocked
+        default:
+            envMaskNote = "Kai couldn't add its shell setting to Claude Code's settings, so .env stays blocked."
+        }
+    }
+
     /// Kai opened: state On, heartbeat running, login item migrated.
     static func didLaunch() {
         if kai_state_off() != 0 {
@@ -58,6 +77,7 @@ enum AppLifecycle {
         }
         startHeartbeat()
         migrateLoginItem()
+        setUpEnvMasking()
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { _ in
             systemEnding = true

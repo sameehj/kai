@@ -242,6 +242,13 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "hook") == 0) return kai_cmd_hook(rest, restv);
     if (strcmp(cmd, "install") == 0) return kai_cmd_install(rest, restv);
     if (strcmp(cmd, "uninstall") == 0) return kai_cmd_uninstall(rest, restv);
+    /* 2.0 ".env: use, not see" */
+    if (strcmp(cmd, "env") == 0) return kai_cmd_env(rest, restv);
+    if (strcmp(cmd, "envmask-settings") == 0 && rest > 0) {   /* the app does this when it opens; for tests */
+        if (!strcmp(restv[0], "install")) return kai_envmask_settings_install();
+        if (!strcmp(restv[0], "remove")) return kai_envmask_settings_remove();
+        return 2;
+    }
     if (strcmp(cmd, "scan") == 0) return cmd_scan(rest, restv);
     if (strcmp(cmd, "redact") == 0) return cmd_redact();
     if (strcmp(cmd, "init") == 0) return cmd_init();

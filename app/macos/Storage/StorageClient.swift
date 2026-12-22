@@ -69,6 +69,9 @@ final class StorageClient {
     // makes the target app's new children Agent for 5 s (kai_taint_*).
     private var taint: kai_taint_table = { var t = kai_taint_table(); kai_taint_init(&t); return t }()
     private var taintedPids: [pid_t: String] = [:]   // pid -> agent, inherited at fork, kept across exec
+    /// 2.0 ".env: use, not see": processes running under a verified kai-mask
+    /// (Team ID + exact signing id), inherited at fork, kept across exec.
+    private var maskedPids = Set<pid_t>()
     private var pidSid: [pid_t: String] = [:]        // pid -> signing id (parents of new processes)
 
     // Mirror of enum kai_prof_stage (kai.h), as Int32 so we don't depend on how
@@ -923,6 +926,7 @@ final class StorageClient {
             let p = pid(target)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
             noteTaintExec(target)
+            noteMaskExec(target)
             if !isKaiOwnProcess(target) {
                 let v = classify(target)                      // agent name, "" non-agent, nil unknown
                 // Mute only a VERIFIED non-agent: an Indeterminate process
@@ -965,7 +969,8 @@ final class StorageClient {
             // Do NOT mute the child here: a fresh pid is unknown until it execs.
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
-            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil; lock.unlock()
+            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil
+            maskedPids.remove(p); lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
             #endif
@@ -1315,8 +1320,20 @@ final class StorageClient {
 
     /// A new process forked: inherit a taint, or match the window (its parent is
     /// a target app, or launchd for apps LaunchServices starts).
+    /// kai-mask started (verified by signature only): its pid and everything it
+    /// runs carry the mark. Any other exec keeps the mark it inherited.
+    private func noteMaskExec(_ target: UnsafeMutablePointer<es_process_t>) {
+        let flags = target.pointee.codesigning_flags
+        let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        guard kai_is_mask_identity(esString(target.pointee.signing_id), esString(target.pointee.team_id), valid) == 1
+        else { return }
+        let p = pid(target)
+        lock.lock(); maskedPids.insert(p); lock.unlock()
+    }
+
     private func noteTaintFork(_ msg: UnsafePointer<es_message_t>, parent: pid_t, child: pid_t) {
         lock.lock()
+        if maskedPids.contains(parent) { maskedPids.insert(child) }   // 2.0: the kai-mask mark
         if let t = taintedPids[parent] { taintedPids[child] = t; lock.unlock(); return }
         let active = taint.n > 0
         lock.unlock()
@@ -1580,7 +1597,8 @@ final class StorageClient {
         var identity = ""
         var owner: Int32 = -1                         // only a login or ~/.codex path needs it
         var script: String? = nil                     // node/python/java script (tool owners), read once
-        lock.lock(); let groupsOff = storageGroupsOff; lock.unlock()
+        lock.lock(); let groupsOff = storageGroupsOff
+        let viaMask: Int32 = maskedPids.contains(pid(proc)) ? 1 : 0; lock.unlock()
         for (i, p) in paths.enumerated() where !p.isEmpty {
             // rename: the source is checked as a rename (G14), the destination as a write
             let isRename = op == "rename" && i == 0
@@ -1625,6 +1643,7 @@ final class StorageClient {
                 subj.exe = ex; subj.signing_id = sg; subj.team = tm; subj.script = scr.isEmpty ? nil : sc
                 subj.cs_valid = csValid; subj.platform = platform; subj.groups_off = groupsOff
                 subj.file_key_material = keyMaterial
+                subj.via_mask = viaMask
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
@@ -1639,7 +1658,7 @@ final class StorageClient {
             default: who = "unattributed process (\(procName))"
             }
             if decision.verdict == Int32(KAI_SW_ALLOW) {
-                if reason == "owner" || reason == "platform ssh" { cleared.insert(p) }
+                if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" { cleared.insert(p) }
                 continue
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {

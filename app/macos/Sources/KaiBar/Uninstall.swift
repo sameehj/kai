@@ -16,7 +16,8 @@ import KaiCore
 
 enum UninstallSteps {
     /// Files the package installs (scripts/release/build-preview-pkg.sh).
-    static let packageFiles = [Lifecycle.cliLink, Lifecycle.launcherPath, Lifecycle.programDir, "/usr/local/share/kai"]
+    static let packageFiles = [Lifecycle.cliLink, Lifecycle.launcherPath, "/usr/local/libexec/kai-shell",
+                               "/usr/local/libexec/kai-mask", Lifecycle.programDir, "/usr/local/share/kai"]
     static let packageID = "io.github.sameehj.kai.preview"
 
     /// The hook settings files Kai installs into, and whether each still runs Kai.
@@ -65,7 +66,11 @@ final class UninstallModel: ObservableObject {
         running = true
         lines = []
         leftovers = []
-        // 1. hooks
+        // 1. hooks. Claude Code's shell prefix goes first, before any file, so
+        // Claude Code never points at a kai-shell that's gone (2.0).
+        if kai_envmask_settings_remove() != 0 {
+            say(false, "Claude Code's settings still run commands through Kai's kai-shell (CLAUDE_CODE_SHELL_PREFIX).")
+        }
         let r = await KaiCLI.run(["uninstall", "all"])
         let still = UninstallSteps.hookFilesStillCallingKai()
         if still.isEmpty {
