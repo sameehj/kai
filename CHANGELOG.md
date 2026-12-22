@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-preview.1 (unreleased)
+
+- **Quitting Kai now turns protection off. If Kai crashes, it reopens and stays on.** Quit asks first: **Pause for 15 minutes** (the default), **Quit and Turn Off** (asks for your password or Touch ID) or **Cancel**. Kai opens when you log in.
+- **Storage protection keeps your Mac fast.** If checking files ever slows your Mac (a missed system deadline, or file checks or Kai's own CPU staying high for a minute), storage protection records only for 10 minutes and says so in amber. Your keys and AI logins stay protected meanwhile. Copy diagnostics includes the numbers.
+
 ## 0.5.3-preview.1 (2026-12-17)
 
 Notes: [docs/release/0.5.3-preview.1.md](docs/release/0.5.3-preview.1.md).

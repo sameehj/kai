@@ -21,16 +21,6 @@ import Foundation
 import ServiceManagement
 import KaiCore
 
-enum QuitSheetText {
-    static let title = "Quit Kai and turn off protection?"
-    static let body = "Your agents won't be checked until you open Kai again. Kai opens when you log in."
-    static let pause = "Pause for 15 minutes"
-    static let quit = "Quit and Turn Off"
-    static let cancel = "Cancel"
-    static let authReason = "turn off Kai's protection"
-    static let offFailed = "Kai couldn't turn protection off, so it kept running. Try again, or pause Kai for 15 minutes."
-}
-
 enum AppLifecycle {
     static let agentLabel = "io.github.sameehj.kai.agent"
     static let agentPlist = "io.github.sameehj.kai.agent.plist"
@@ -181,8 +171,4 @@ enum StorageValveGlance {
         cached = m.valve != "protect"
         return cached
     }
-}
-
-enum AppLifecycleText {
-    static let loginItemsOff = "Kai is switched off in System Settings → General → Login Items, so it won't open at login or reopen after a crash. Turn Kai on there to fix this."
 }

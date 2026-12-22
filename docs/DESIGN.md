@@ -305,3 +305,12 @@ location, and every agent the app registered inherited it), so every CLI write
 hung, and an old copy had been able to claim the service at all. CLI writes may
 return later, with signature checks in both directions (the CLI verifying the
 service, the service verifying the CLI).
+
+## Consistency rules (2.0, Dec 22)
+
+Every part of Kai (the app, the storage extension, the network extension and the agents' hooks) follows these. A change that breaks one is a bug.
+
+1. **Never block an agent from signing in to itself.** An agent may read, save, refresh and delete its own login, with no prompt and no setup.
+2. **Never block anything without a record and a visible explanation.** A stop is recorded, and something on screen says it was Kai (when Kai's app isn't running, the hook says "Kai stopped this. Open Kai to see why.").
+3. **Every agent uses the same table, the same words and the same recovery.** No agent-specific branches outside the shared ownership table.
+4. **"Quit" means off, "Pause" means off for 15 minutes, and nothing else turns Kai off.** One state (On, Paused, Off) shared by every part. Only the signed, installed app sets Off, after owner authentication. A crash or a kill isn't a Quit: the app reopens and protection stays on. Logout, restart, shutdown and updates aren't a Quit either.
