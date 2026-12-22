@@ -936,6 +936,17 @@ kai_approval_store *kai_approval_store_open_ro(const char *policy_path, const ch
  * configs: yes. A path protected by the user's rules: only the kai CLI the
  * user runs (not under an agent). */
 int kai_component_may_touch(const char *signing_id, int under_agent, const char *rule);
+/* Dec 22 (B): Kai's own components by signing identity only: Team ID
+ * KD446VDTM2 plus the exact signing id, with a valid signature. Never a name,
+ * path or pid. KAI_COMP_NONE for anything else (a fake "kai" included). */
+enum { KAI_COMP_NONE = 0, KAI_COMP_APP = 1, KAI_COMP_CLI = 2, KAI_COMP_NETWORK = 3, KAI_COMP_STORAGE = 4 };
+int kai_component_of(const char *signing_id, const char *team, int cs_valid);
+const char *kai_component_name(int comp);
+/* Each component's access to a path the user's rules protect (rule from
+ * kai_path_protected): what kai_component_may_touch allows, plus reading the
+ * system trust settings (every TLS connection reads them; writing still
+ * needs the person). */
+int kai_component_access(int comp, int under_agent, const char *rule, int write);
 kai_approval_store *kai_approval_store_open(const char *policy_path, const char *grants_dir,
                                             const unsigned char *key, size_t keylen,
                                             long long debounce_sec);

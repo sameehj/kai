@@ -2818,10 +2818,13 @@ static void test_claude_env(void) {
     const char *oldhome = getenv("HOME");
     char saved[1024]; snprintf(saved, sizeof saved, "%s", oldhome ? oldhome : "");
     setenv("HOME", dir, 1);
-    char cdir[700], sp[760], bak[800], cmd[1200];
-    snprintf(cdir, sizeof cdir, "%s/.claude", dir); mkdir(cdir, 0700);
-    snprintf(sp, sizeof sp, "%s/settings.json", cdir);
+    char sp[760], bak[800], cmd[1200];
+    /* The test-only override (dev/test builds): a throwaway file, not a
+     * .claude/settings.json, which Kai protects from agents everywhere
+     * (Dec 22: this test tripped that rule when run from an agent session). */
+    snprintf(sp, sizeof sp, "%s/claude-settings-test.json", dir);
     snprintf(bak, sizeof bak, "%s.kai-bak", sp);
+    setenv("KAI_TEST_CLAUDE_SETTINGS", sp, 1);
     FILE *f = fopen(sp, "w");
     if (f) { fputs("{\"hooks\":{\"Stop\":[]},\"env\":{\"FOO\":\"1\"},\"model\":\"x\"}", f); fclose(f); }
     CHECK(!kai_claude_env_is("DISABLE_TELEMETRY", "1"), "not set before");
@@ -2835,6 +2838,7 @@ static void test_claude_env(void) {
     CHECK(kai_claude_set_env("DISABLE_TELEMETRY", "1") == 3 && file_contains(sp, "{ not json"),
           "invalid settings: refused, unchanged");
     setenv("HOME", saved, 1);
+    unsetenv("KAI_TEST_CLAUDE_SETTINGS");
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
 }
 

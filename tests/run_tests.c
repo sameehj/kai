@@ -1397,6 +1397,23 @@ static void test_sw_token_print(void) {
           kai_sw_login_owner(SWHOME, SWHOME "/.vscode/extensions/anthropic.claude-code-2.1.3-darwin-arm64/resources/native-binary/claude",
                              "com.anthropic.claude-code", "XXXXXXXXXX", 1, NULL) == 0,
           "owner: Claude Code inside the VS Code extension (and not with another team)");
+    {   /* Dec 22 (B): Kai's components by signing identity, each with only what it needs */
+        CHECK(kai_component_of("io.github.sameehj.kai.network", "KD446VDTM2", 1) == KAI_COMP_NETWORK &&
+              kai_component_of("io.github.sameehj.kai.storage", "KD446VDTM2", 1) == KAI_COMP_STORAGE &&
+              kai_component_of("io.github.sameehj.kai", "KD446VDTM2", 1) == KAI_COMP_APP &&
+              kai_component_of("kai", "KD446VDTM2", 1) == KAI_COMP_CLI, "components: exact signing id + team");
+        CHECK(kai_component_of("kai", "", 0) == KAI_COMP_NONE && kai_component_of("kai", "ABCDE12345", 1) == KAI_COMP_NONE &&
+              kai_component_of("io.github.sameehj.kai.network", "KD446VDTM2", 0) == KAI_COMP_NONE &&
+              kai_component_of("io.github.sameehj.kai.other", "KD446VDTM2", 1) == KAI_COMP_NONE,
+              "components: a fake named kai, another team, a broken signature, another Kai id: not Kai");
+        CHECK(kai_component_access(KAI_COMP_NETWORK, 0, "trust-store", 0) == 1, "network extension reads the trust settings (TLS)");
+        CHECK(kai_component_access(KAI_COMP_NETWORK, 0, "trust-store", 1) == 0, "...never writes them");
+        CHECK(kai_component_access(KAI_COMP_NETWORK, 0, "~/.ssh", 0) == 0 && kai_component_access(KAI_COMP_APP, 0, "*.env", 0) == 0,
+              "components don't read the user's protected files");
+        CHECK(kai_component_access(KAI_COMP_CLI, 0, "~/.ssh", 0) == 1 && kai_component_access(KAI_COMP_CLI, 1, "~/.ssh", 0) == 0,
+              "the user's own kai CLI yes, one an agent runs no");
+        CHECK(kai_component_access(KAI_COMP_NONE, 0, "trust-store", 0) == 0, "a non-component gets nothing from this rule");
+    }
     /* No file rule on the Keychain folder may come back (Dec 22: it broke every agent's sign-in). */
     {
         static const char *const KC[] = {"/Library/Keychains/login.keychain-db", "/Library/Keychains/login.keychain-db-wal",

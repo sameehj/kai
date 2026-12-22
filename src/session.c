@@ -553,6 +553,33 @@ int kai_component_may_touch(const char *signing_id, int under_agent, const char 
     return signing_id && !strcmp(signing_id, "kai") && !under_agent;   /* the user's own CLI */
 }
 
+int kai_component_of(const char *signing_id, const char *team, int cs_valid) {
+    if (!cs_valid || !signing_id || !team || strcmp(team, "KD446VDTM2") != 0) return KAI_COMP_NONE;
+    if (!strcmp(signing_id, "io.github.sameehj.kai")) return KAI_COMP_APP;
+    if (!strcmp(signing_id, "kai")) return KAI_COMP_CLI;
+    if (!strcmp(signing_id, "io.github.sameehj.kai.network")) return KAI_COMP_NETWORK;
+    if (!strcmp(signing_id, "io.github.sameehj.kai.storage")) return KAI_COMP_STORAGE;
+    return KAI_COMP_NONE;
+}
+
+const char *kai_component_name(int comp) {
+    switch (comp) {
+    case KAI_COMP_APP: return "Kai app";
+    case KAI_COMP_CLI: return "kai command-line tool";
+    case KAI_COMP_NETWORK: return "Kai network extension";
+    case KAI_COMP_STORAGE: return "Kai storage extension";
+    default: return "";
+    }
+}
+
+int kai_component_access(int comp, int under_agent, const char *rule, int write) {
+    if (comp == KAI_COMP_NONE) return 0;
+    if (!rule || !*rule || kai_rule_is_builtin(rule)) return 1;
+    if (comp == KAI_COMP_CLI && !under_agent) return 1;        /* the user's own CLI */
+    if (!write && kai_rule_is_trust_store(rule)) return 1;      /* TLS reads trust settings */
+    return 0;
+}
+
 int kai_pause_state(const char *sid, long long now) {
     return kai_pause_state_at("/tmp/kai-storage-health.json", 0, sid, now);
 }

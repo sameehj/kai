@@ -467,10 +467,16 @@ final class StorageClient {
         if !sess.sid.isEmpty { sessionField = "\"session\":\"\(esc(sess.sid))\"," }
         if !sess.project.isEmpty { sessionField += "\"project\":\"\(esc(sess.project))\"," }
         #endif
+        // The program itself, by name and verified signing identity (never a path).
+        let procName = (path(proc.pointee.executable) as NSString).lastPathComponent
+        let signed = strength == 2 && !esString(proc.pointee.team_id).isEmpty
+            ? "\(esString(proc.pointee.signing_id)) (\(esString(proc.pointee.team_id)))"
+            : (strength == 2 && proc.pointee.is_platform_binary ? "\(esString(proc.pointee.signing_id)) (Apple)" : "")
+        let procField = "\"process\":\"\(esc(procName))\",\"processSigned\":\"\(esc(signed))\","
         let json = "{\"id\":\"\(id)\",\"agent\":\"\(esc(agent))\",\"pid\":\(pid(proc))," +
                    "\"pidversion\":\(UInt64(token.val.7)),\"strength\":\(strength)," +
                    "\"resource\":\"\(esc(p))\",\"op\":\"\(esc(opStr))\",\"tier\":\(tier)," +
-                   noteField + sessionField +
+                   noteField + sessionField + procField +
                    "\"ts\":\(Int(Date().timeIntervalSince1970))}"
         let fp = dir + "/" + id + ".json"
         writeFileNoFollow(fp, Array(json.utf8), append: false)
@@ -806,11 +812,15 @@ final class StorageClient {
         path(dir) + "/" + esString(name)
     }
 
-    private func isKaiOwnProcess(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+    /// Kai's own components by signing identity only (Team ID + exact signing
+    /// id, valid signature; kai_component_of): never a name, path or pid.
+    private func kaiComponent(_ proc: UnsafeMutablePointer<es_process_t>) -> Int32 {
         let flags = proc.pointee.codesigning_flags
-        let csValid: UInt32 = 0x1, csAdhoc: UInt32 = 0x2
-        guard (flags & csValid) != 0, (flags & csAdhoc) == 0 else { return false }
-        return esString(proc.pointee.team_id) == "KD446VDTM2"
+        let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
+        return kai_component_of(esString(proc.pointee.signing_id), esString(proc.pointee.team_id), valid)
+    }
+    private func isKaiOwnProcess(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+        kaiComponent(proc) != Int32(KAI_COMP_NONE)
     }
 
     /// Returns the agent name, "" for a positively-classified non-agent, or nil
@@ -1093,7 +1103,7 @@ final class StorageClient {
             for p in paths where !p.isEmpty {
                 var cwhy = [CChar](repeating: 0, count: 256)
                 if kai_path_protected(cpol, p, nil, &cwhy, cwhy.count) == 1,
-                   kai_component_may_touch(signer, underAgent ? 1 : 0, cwhy) == 0 {
+                   kai_component_access(kaiComponent(proc), underAgent ? 1 : 0, cwhy, write ? 1 : 0) == 0 {
                     dlog("BLOCK \(op) component \(signer) pid \(pid(proc)) \(p)")
                     auditKaiComponent(signer: signer, exe: exe, pid: pid(proc), op: op, path: p,
                                       why: "kai-component-own-state-only: " + String(cString: cwhy))
@@ -1755,17 +1765,27 @@ final class StorageClient {
         if componentBlocksSeen.count > 1024 { componentBlocksSeen.removeAll() }
         componentBlocksSeen[key] = Date()
         lock.unlock()
-        let name: String
-        switch signer {
-        case "io.github.sameehj.kai":
-            name = exe == "/Applications/Kai.app/Contents/MacOS/Kai" ? "Kai app" : "Kai app copy at \((exe as NSString).deletingLastPathComponent)"
-        case "io.github.sameehj.kai.network": name = "Kai network extension"
-        case "io.github.sameehj.kai.storage": name = "Kai storage extension"
-        case "kai": name = "kai command-line tool"
-        default: name = "Kai component \(signer.isEmpty ? exe : signer)"
-        }
-        audit(decision: "block", agent: "\(name)\(under.isEmpty ? "" : " run by \(under)") (pid \(pid))",
-              op: op, path: p, why: why)
+        // One record shape (Dec 22, B): who by signing identity, what kind of
+        // file (never its contents or path), the evidence label, Kai's version.
+        let comp = kai_component_of(signer, "KD446VDTM2", 1)
+        var name = String(cString: kai_component_name(comp))
+        if comp == Int32(KAI_COMP_APP) && exe != "/Applications/Kai.app/Contents/MacOS/Kai" { name = "Kai app copy" }
+        if name.isEmpty { name = "Kai component" }
+        let rule = why.replacingOccurrences(of: "kai-component-own-state-only: ", with: "")
+        let kind = kai_rule_is_trust_store(rule) == 1 ? "a system trust settings file"
+            : rule.hasPrefix("policy") || why.hasPrefix("policy-store") ? "Kai's policy store"
+            : why.hasPrefix("approval-key") ? "Kai's approval key" : "a file your rules protect"
+        let verb = op == "open" || op == "readdir" ? "reading" : "changing"
+        var fp = [CChar](repeating: 0, count: 64)
+        kai_sw_fingerprint(0, p, &fp, fp.count)
+        let fps = "kai-component:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = "\(info["CFBundleShortVersionString"] as? String ?? "?") (storage build \(info["CFBundleVersion"] as? String ?? "?"))"
+        let text = "Kai stopped \(name)\(under.isEmpty ? "" : " run by \(under)") \(verb) \(kind). " +
+                   "Evidence: Confirmed (signed KD446VDTM2 \(signer)). Kai \(version)."
+        kai_denial_audit_ex("storage", "\(name) (pid \(pid))", "block", fps, op, KAI_REASON_PROTECTED, fps,
+                            text, nil, "sig:KD446VDTM2:\(signer)")
+        giveAuditToUser()
     }
 
     // MARK: console user + audit

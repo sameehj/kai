@@ -331,9 +331,18 @@ static int install_claude(const char *exe) {
  * Settings: env.<key> = <value> in ~/.claude/settings.json. Same care as the
  * hooks: refuse invalid JSON, keep the original as .kai-bak, write atomically,
  * keep everything else. 0 ok, 3 invalid settings, -1 write failed. */
+/* Test-only path override (dev/test builds; KAI_ENV_OVERRIDES is 0 in the
+ * product): the storage tests point this at a throwaway file instead of a
+ * .claude/settings.json, which Kai protects from agents everywhere. */
+static char *claude_settings_path(void) {
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_CLAUDE_SETTINGS") : NULL;
+    if (t && *t == '/') return strdup(t);
+    return kai_expand_home("~/.claude/settings.json");
+}
+
 int kai_claude_set_env(const char *key, const char *value) {
     if (!key || !*key || !value) return -1;
-    char *path = kai_expand_home("~/.claude/settings.json");
+    char *path = claude_settings_path();
     if (!settings_ok(path)) { free(path); return 3; }
     mkparents(path);
     backup(path);
@@ -353,7 +362,7 @@ int kai_claude_set_env(const char *key, const char *value) {
 
 /* 1 if ~/.claude/settings.json sets env.<key> to <value>. */
 int kai_claude_env_is(const char *key, const char *value) {
-    char *path = kai_expand_home("~/.claude/settings.json");
+    char *path = claude_settings_path();
     char *cur = read_or_empty(path);
     free(path);
     cJSON *root = *cur ? cJSON_Parse(cur) : NULL;
