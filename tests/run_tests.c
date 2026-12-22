@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static int fails = 0, checks = 0;
@@ -1563,6 +1564,118 @@ static void test_agent_session_id(void) {
     CHECK(!kai_session_busy("pid-424243", 1000 + 31 * 60), "a call with no end doesn't stay Working");
 }
 
+/* L3: one state. Off needs the app's signed marker; Paused is the wall pause. */
+static void test_lifecycle_state(void) {
+    printf("lifecycle: On / Paused / Off (L3), app heartbeat\n");
+    unsigned char key[32];
+    for (int i = 0; i < 32; i++) key[i] = (unsigned char)(i * 7 + 1);
+    char line[160];
+    kai_state_off_format(1797000000, key, sizeof key, line, sizeof line);
+    CHECK(kai_state_off_verify(line, key, sizeof key), "a signed Off marker verifies");
+    unsigned char other[32];
+    memcpy(other, key, sizeof other); other[0] ^= 1;
+    CHECK(!kai_state_off_verify(line, other, sizeof other), "another key: not Off");
+    CHECK(!kai_state_off_verify("off 1797000000 0000", key, sizeof key), "a hand-written marker is not Off");
+    CHECK(!kai_state_off_verify("off\n", key, sizeof key) && !kai_state_off_verify("", key, sizeof key),
+          "empty or short marker is not Off");
+    char tampered[160];
+    snprintf(tampered, sizeof tampered, "%s", line);
+    tampered[4] = tampered[4] == '1' ? '2' : '1';   /* change the time */
+    CHECK(!kai_state_off_verify(tampered, key, sizeof key), "a changed time breaks the signature");
+    CHECK(!kai_state_off_verify(line, key, 8), "a short key never verifies");
+
+    long long now = (long long)time(NULL);
+    /* no approval key yet: Off can't be written, the state stays On */
+    CHECK(kai_state_off_write(1) == -1 && !kai_state_off(), "no approval key: Off refused");
+    CHECK(kai_state_current(now) == KAI_STATE_ON, "default state is On");
+    char kp[1200];
+    snprintf(kp, sizeof kp, "%s/approval.key", kai_home());
+    FILE *f = fopen(kp, "wb");
+    if (f) { fwrite(key, 1, sizeof key, f); fclose(f); }
+    CHECK(kai_state_off_write(1) == 0 && kai_state_off(), "the app writes a signed Off");
+    CHECK(kai_state_current(now) == KAI_STATE_OFF && !strcmp(kai_state_word(KAI_STATE_OFF), "Off"), "state Off");
+    CHECK(kai_path_is_policy_store(kai_state_off_path()) && kai_path_is_control_store(kai_state_off_path()),
+          "the Off marker is in the policy store (app-only writes)");
+    f = fopen(kai_state_off_path(), "w");               /* someone writes the file by hand */
+    if (f) { fputs("off 1797000000 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", f); fclose(f); }
+    CHECK(!kai_state_off() && kai_state_current(now) == KAI_STATE_ON, "a hand-edited Off file is On");
+    kai_state_off_write(0);
+    CHECK(!kai_state_off(), "the app clears Off when it opens");
+    kai_wall_pause_write("storage", 15);
+    CHECK(kai_state_current(now) == KAI_STATE_PAUSED && !strcmp(kai_state_word(KAI_STATE_PAUSED), "Paused"),
+          "a pause is Paused");
+    kai_state_off_write(1);
+    CHECK(kai_state_current(now) == KAI_STATE_OFF, "Off wins over Paused");
+    kai_state_off_write(0);
+    kai_wall_pause_write("storage", 0);
+    CHECK(kai_state_current(now) == KAI_STATE_ON, "resumed: On");
+    unlink(kp);
+
+    /* heartbeat: a missing app is never Off, it is "missing" */
+    unlink(kai_app_heartbeat_path());
+    CHECK(kai_app_heartbeat_age(now) == -1 && kai_app_missing(now), "no heartbeat: app missing");
+    CHECK(kai_app_heartbeat_write(now - 10) == 0 && !kai_app_missing(now), "heartbeat 10 s old: present");
+    kai_app_heartbeat_write(now - 31);
+    CHECK(kai_app_missing(now) && kai_state_current(now) == KAI_STATE_ON, "31 s old: missing, and still On");
+}
+
+/* ship-live §1: the storage safety valve. */
+static void test_safety_valve(void) {
+    printf("storage safety valve (ship-live §1)\n");
+    kai_valve v;
+    kai_valve_init(&v);
+    long long t = 1000000, day = 1;
+    CHECK(kai_valve_protecting(&v), "starts in Protect");
+    CHECK(!kai_valve_tick(&v, t, day, 1.0, 3.0, 0) && kai_valve_protecting(&v), "fast and idle: Protect");
+    /* p99 over 5 ms must hold for 60 s */
+    kai_valve_tick(&v, t += 5, day, 6.0, 3.0, 0);
+    CHECK(kai_valve_protecting(&v), "p99 over 5 ms for 0 s: still Protect");
+    kai_valve_tick(&v, t += 55, day, 6.0, 3.0, 0);
+    CHECK(kai_valve_protecting(&v), "p99 over for 55 s: still Protect");
+    kai_valve_tick(&v, t += 5, day, 4.0, 3.0, 0);
+    kai_valve_tick(&v, t += 30, day, 6.0, 3.0, 0);
+    kai_valve_tick(&v, t += 40, day, 6.0, 3.0, 0);
+    CHECK(kai_valve_protecting(&v), "a dip below 5 ms restarts the 60 s");
+    CHECK(kai_valve_tick(&v, t += 20, day, 6.0, 3.0, 0) == 1 && v.mode == KAI_VALVE_DEGRADED &&
+          !strcmp(v.last_reason, "p99") && v.last_p99_ms == 6.0 && v.degrades_today == 1,
+          "p99 over 5 ms for 60 s: Record only, with its numbers");
+    CHECK(!kai_valve_tick(&v, t + 599, day, 1.0, 1.0, 0) && !kai_valve_protecting(&v), "degraded for 10 minutes");
+    CHECK(kai_valve_tick(&v, t += 600, day, 1.0, 1.0, 0) == 1 && kai_valve_protecting(&v), "after 10 minutes: retry Protect");
+    /* a deadline miss degrades at once */
+    CHECK(kai_valve_tick(&v, t += 5, day, 1.0, 1.0, 1) == 1 && v.mode == KAI_VALVE_DEGRADED &&
+          !strcmp(v.last_reason, "deadline-miss"), "a deadline miss: Record only at once");
+    kai_valve_tick(&v, t += 600, day, 1.0, 1.0, 1);
+    CHECK(kai_valve_protecting(&v), "the same miss count doesn't degrade again");
+    /* CPU over 25% for 60 s: the third degrade today sticks */
+    kai_valve_tick(&v, t += 5, day, 1.0, 30.0, 1);
+    CHECK(kai_valve_tick(&v, t += 60, day, 1.0, 30.0, 1) == 1 && v.mode == KAI_VALVE_STUCK &&
+          !strcmp(v.last_reason, "cpu") && v.degrades_today == 3, "third degrade in a day: stays in Record only");
+    kai_valve_tick(&v, t += 3600, day, 1.0, 1.0, 1);
+    CHECK(v.mode == KAI_VALVE_STUCK, "stuck all day, no retry");
+    CHECK(kai_valve_tick(&v, t += 60, day + 1, 1.0, 1.0, 1) == 1 && kai_valve_protecting(&v) && v.degrades_today == 0,
+          "a new day: Protect again");
+    /* critical categories */
+    CHECK(kai_valve_critical(KAI_SW_SSH_KEY) && kai_valve_critical(KAI_SW_KEYSTORE) && kai_valve_critical(KAI_SW_AI_LOGIN) &&
+          kai_valve_critical(KAI_SW_GPG), "private keys and AI logins stay denied while degraded");
+    CHECK(kai_valve_critical(KAI_SW_KAI_STATE) && kai_valve_critical(KAI_SW_AGENT_SETTINGS), "Kai's state and agent settings too");
+    CHECK(!kai_valve_critical(KAI_SW_DOTENV) && !kai_valve_critical(KAI_SW_CLOUD) && !kai_valve_critical(KAI_SW_BROWSER),
+          ".env, cloud keys, browser data: Record only while degraded");
+    /* latency window */
+    kai_lat_reset();
+    long long n = 5000000;
+    for (int i = 0; i < 990; i++) kai_lat_record(80000, n);            /* 80 µs */
+    for (int i = 0; i < 10; i++) kai_lat_record(9000000, n);           /* 9 ms */
+    double p50 = kai_lat_p50_ms(n), p99 = kai_lat_p99_ms(n);
+    CHECK(p50 > 0.06 && p50 < 0.1, "p50 ~ 80 µs");
+    CHECK(kai_lat_count(n) == 1000, "1000 samples in the window");
+    for (int i = 0; i < 20; i++) kai_lat_record(9000000, n);
+    p99 = kai_lat_p99_ms(n);
+    CHECK(p99 > 7.5 && p99 < 10.5, "p99 ~ 9 ms once 2% are slow");
+    CHECK(kai_lat_count(n + 61) == 0 && kai_lat_p99_ms(n + 61) == 0.0, "older than 60 s: out of the window");
+    kai_lat_record(4000000, n + 5);
+    CHECK(kai_lat_count(n + 5) == 1021, "the window spans slots");
+}
+
 int main(void) {
     printf("== libkai unit tests ==\n");
     /* A throwaway Kai home for every test, set before anything caches kai_home(). */
@@ -1594,6 +1707,8 @@ int main(void) {
     test_sw_failsafe_and_health();
     test_pem_validator();
     test_agent_session_id();
+    test_lifecycle_state();
+    test_safety_valve();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", home);
     if (system(cmd)) {}

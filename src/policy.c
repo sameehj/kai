@@ -884,6 +884,7 @@ static int under_dir(const char *path, const char *dir) {
 int kai_path_is_control_store(const char *path) {
     if (!path || !*path) return 0;
     if (strcmp(path, kai_policy_file()) == 0) return 1;
+    if (strcmp(path, kai_state_off_path()) == 0) return 1;   /* L3: Off, app only */
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/grants", kai_home());
     if (under_dir(path, dir)) return 1;
@@ -902,6 +903,7 @@ int kai_path_is_control_store(const char *path) {
 int kai_path_is_policy_store(const char *path) {
     if (!path || !*path) return 0;
     if (strcmp(path, kai_policy_file()) == 0) return 1;
+    if (strcmp(path, kai_state_off_path()) == 0) return 1;   /* L3: Off, app only */
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/grants", kai_home());
     if (under_dir(path, dir)) return 1;
