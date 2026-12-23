@@ -1,6 +1,17 @@
 # Changelog
 
-## 2.0.0-preview.2 (unreleased)
+## 2.0.0-preview.3 (unreleased)
+
+Notes: [docs/release/2.0.0-preview.3.md](docs/release/2.0.0-preview.3.md). Includes 2.0.0-preview.2's fixes (preview.2 wasn't published).
+
+- **Kai keeps your keys and passwords away from your AI agents.** Your agents can use your `.env` without seeing the values.
+- **`.env` in any agent:** `kai run -- <command>` and `kai show <file>` (through the verified `kai-mask`); `kai env add` works under an agent. Kai tells each installed agent how, in its own instructions file. Codex and Cursor: a `.env` read is stopped with the way that works and the file's names.
+- **Recognising agents:** a bundled list (ACP registry, detect-agent; never downloaded at runtime), name tags read at exec, and a one-time question for a program that talks to an AI service. Your own terminal inside Cursor or VS Code is you.
+- **Hidden in other results:** Claude Code's search, file, web and MCP results have known `.env` values and token formats hidden.
+- **What Kai did:** "Today: N values hidden · N stopped". Stops are one sentence with Keep blocked and Allow once; a stop with no choice shows no card.
+- **Settings in three pages:** Protection, Agents, General.
+
+## 2.0.0-preview.2 (not published; its fixes ship in 2.0.0-preview.3)
 
 Notes: [docs/release/2.0.0-preview.2.md](docs/release/2.0.0-preview.2.md). Bug fixes only; storage extension build 49.
 
