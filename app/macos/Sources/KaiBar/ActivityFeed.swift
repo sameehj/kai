@@ -214,7 +214,10 @@ enum ActivityFeed {
         return "a command"
     }
 
-    static func stopItem(_ e: AuditEvent, workspace: String?) -> ActivityItem {
+    /// preview.4: the same agent, file and reason is one stop, however often it is tried.
+    static func stopKey(_ e: AuditEvent) -> String { "\(e.agentKey)|\(e.rule)|\(e.target ?? "")" }
+
+    static func stopItem(_ e: AuditEvent, workspace: String?, count: Int = 1, now: Date = Date()) -> ActivityItem {
         let what = e.excerpt.map { e.actionLabel == "Command" ? program($0) : shown($0, workspace: workspace) }
             ?? (e.actionLabel ?? "an action")
         let title: String
@@ -226,7 +229,9 @@ enum ActivityFeed {
         else { title = "\(e.actionLabel ?? "Action") stopped" }
         let component = e.isNetwork ? "Network wall" : e.isStorage ? "Files wall" : "\(e.agentName) hook"
         return ActivityItem(id: "stop-\(e.decision_id ?? e.id)", kind: .stop, agentKey: e.agentKey, agent: e.agentName,
-                            title: title, detail: e.isPrompt ? "the prompt" : what, count: 1, countText: "1 stopped",
+                            title: title, detail: e.isPrompt ? "the prompt" : what, count: count,
+                            countText: count == 1 ? "1 stopped"
+                                : "\(count.formatted()) times" + (e.date.map { ", last " + LastAction.short(now.timeIntervalSince($0)) } ?? ""),
                             outcome: "Stopped", source: "Kai recorded decision (\(component))",
                             session: e.session.map { String($0.prefix(8)) } ?? "unknown",
                             scope: e.isPrompt ? "One prompt, not sent" : "This one request, at the agent's tool boundary",
@@ -264,7 +269,8 @@ enum ActivityFeed {
     static func build(groups: ActivityGroups?, events: [AuditEvent], workspace: String?,
                       internetWatching: Bool, now: Date = Date()) -> [ActivityItem] {
         var out: [ActivityItem] = []
-        out += stops(events, workspace: workspace, now: now).map { stopItem($0, workspace: workspace) }
+        out += StopGrouping.group(stops(events, workspace: workspace, now: now), tries: \.tries, key: stopKey)
+            .map { stopItem($0.rep, workspace: workspace, count: $0.count, now: now) }
         if let g = groups, g.recording || !g.groups.isEmpty {
             let order: [String] = ["edit", "write", "read", "command", "mcp", "tool"]
             out += g.groups.sorted {

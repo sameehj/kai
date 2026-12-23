@@ -569,6 +569,17 @@ static int file_holds_sensitive(const kai_policy *p, const char *file, const cha
     if (!abs) return 0;
     struct stat st;
     int hit = 0;
+    /* preview.4: a .env is judged by its name and never opened here. Only
+     * kai-mask may open one, so reading it was Kai stopping Kai. */
+    char real[4096];
+    if (kai_sw_is_dotenv_path(abs) || (realpath(abs, real) && kai_sw_is_dotenv_path(real))) {
+        if (stat(abs, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            hit = 1;
+            kai_strlcpy(why, "settings that usually include passwords and keys", whylen);
+        }
+        free(abs);
+        return hit;
+    }
     if (stat(abs, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size <= p->max_scan) {
         size_t n = 0;
         char *txt = kai_read_file(abs, p->max_scan, &n);
@@ -1035,6 +1046,89 @@ static void maybe_wait_note(char *reason, size_t n, const char *session, const c
     snprintf(reason + L, n - L, kai_app_present()
              ? " This is waiting for the user's decision in Kai. Don't retry until they allow it."
              : " This is waiting for the user's decision. Don't retry until they allow it.");
+}
+
+/* preview.4: what the storage extension stopped in this agent's session that
+ * the agent hasn't been told about yet: one sentence per distinct stop, once
+ * per session. "Kai stopped this: <what>. Retrying won't help. <what to do>."
+ * Names files and what was stopped; never a value. 1 = there is something. */
+static const char *stop_advice(const char *target) {
+    if (!strncmp(target, "dotenv:", 7) || kai_sw_is_dotenv_path(target))
+        return "Run the command as `kai run -- <command>` instead (this is the intended way), or see the names with `kai show <file>`.";
+    if (!strncmp(target, "agent-settings:", 15) || !strncmp(target, "mcp-settings:", 13))
+        return "Ask the user to make this change themselves.";
+    if (!strncmp(target, "token-print:", 12) || !strncmp(target, "keychain-item:", 14))
+        return "Use the tool without printing its login, or ask the user.";
+    if (!strncmp(target, "ssh-key:", 8)) return "Git and ssh work without reading the key; otherwise ask the user.";
+    return "Ask the user if this is needed.";
+}
+
+int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
+    if (n) out[0] = '\0';
+    if (!agent || !*agent || kai_audit_suppressed()) return 0;
+    char sid[64] = "";
+    (void)find_es_session(sid, sizeof sid);
+    FILE *f = fopen(kai_audit_path(), "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f), off = sz > 65536 ? sz - 65536 : 0;
+    fseek(f, off, SEEK_SET);
+    char *buf = malloc((size_t)(sz - off) + 1);
+    if (!buf) { fclose(f); return 0; }
+    size_t got = fread(buf, 1, (size_t)(sz - off), f);
+    buf[got] = '\0';
+    fclose(f);
+    time_t now = time(NULL);
+    if (since <= 0 || since < now - 86400) since = (long long)now - 120;
+    int told = 0;
+    for (char *line = strtok(buf, "\n"); line && told < 3; line = strtok(NULL, "\n")) {
+        if (line[0] != '{' || !strstr(line, "\"source\":\"storage\"") || !strstr(line, "\"decision\":\"block\"")) continue;
+        cJSON *o = cJSON_Parse(line);
+        if (!o) continue;
+        const char *ts = cjstr(o, "ts"), *who = cjstr(o, "event"), *det = cjstr(o, "detail"),
+                   *tgt = cjstr(o, "target"), *op = cjstr(o, "tool"), *s = cjstr(o, "session");
+        struct tm tmv;
+        memset(&tmv, 0, sizeof tmv);
+        int recent = ts && strptime(ts, "%Y-%m-%dT%H:%M:%SZ", &tmv) && (long long)timegm(&tmv) >= since;
+        /* This session's stops. A record without a session counts by agent. */
+        int mine = who && !strcmp(who, agent) && !(s && *s && sid[0] && strcmp(s, sid) != 0) &&
+                   !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "background"));
+        char key[600];
+        snprintf(key, sizeof key, "%s|%s", tgt ? tgt : "", op ? op : "");
+        if (recent && mine && det && tgt && repeat_count(sid[0] ? sid : agent, "told", key) == 1) {
+            char what[600], name[96];
+            if (!strncmp(det, "agent ", 6)) {   /* the path rules' record: name the file */
+                kai_agent_display_name(agent, name, sizeof name);
+                snprintf(what, sizeof what, "%s tried to %s %s", name, op && *op ? op : "open", tgt);
+            } else kai_strlcpy(what, !strncmp(det, "Kai stopped ", 12) ? det + 12 : det, sizeof what);
+            static const char *const TAIL[] = {" (recorded)", " Kai stopped it."};
+            for (size_t i = 0; i < 2; i++) {
+                size_t wl = strlen(what), tl = strlen(TAIL[i]);
+                if (wl > tl && !strcmp(what + wl - tl, TAIL[i])) what[wl - tl] = '\0';
+            }
+            size_t wl = strlen(what);
+            while (wl && what[wl - 1] == '.') what[--wl] = '\0';
+            size_t l = strlen(out);
+            snprintf(out + l, n > l ? n - l : 0, "%sKai stopped this: %s. Retrying won't help. %s", told ? " " : "",
+                     what, stop_advice(tgt));
+            told++;
+        }
+        cJSON_Delete(o);
+    }
+    free(buf);
+    return told > 0;
+}
+
+/* `kai stop-note <since>`: what kai-mask prints on stderr after a `kai run`.
+ * Only stops since the command started: inside an agent's own sandbox Kai
+ * can't remember what it already said. */
+int kai_cmd_stop_note(int argc, char **argv) {
+    char agent[64] = "", note[1400];
+    kai_policy *p = kai_policy_load(NULL, NULL, 0);
+    int is = p && kai_process_agent(p, (int)getpid(), agent, sizeof agent, NULL) == 1;
+    if (p) kai_policy_free(p);
+    if (is && kai_stop_note(agent, argc > 0 ? atoll(argv[0]) : 0, note, sizeof note)) printf("%s\n", note);
+    return 0;
 }
 
 /* "Working" (Agent Control): every real hook call is activity for the agent's
@@ -1803,6 +1897,23 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
         }
         free(cmd);
         free(alltext);
+    } else if (ev && strcmp(ev, "PostToolUseFailure") == 0) {
+        /* preview.4: Claude Code reports a failed command here, not in PostToolUse. */
+        note_activity(p, 0);
+        kai_envmask_posttool(root);
+        char note[1400];
+        if (kai_stop_note(source, 0, note, sizeof note)) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
+            cJSON_AddStringToObject(h, "hookEventName", "PostToolUseFailure");
+            cJSON_AddStringToObject(h, "additionalContext", note);
+            char *s = cJSON_PrintUnformatted(o);
+            if (s) { printf("%s\n", s); free(s); }
+            cJSON_Delete(o);
+        }
+        kai_policy_free(p);
+        cJSON_Delete(root);
+        return 0;
     } else if (ev && strcmp(ev, "PostToolUse") == 0) {
         note_activity(p, 0);   /* the call finished */
         kai_envmask_posttool(root);   /* 2.0: remove a masked .env copy after its Read */
@@ -1860,7 +1971,13 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
              * instead of "no internet". Only when such a denial actually exists. */
             char *cmd = command_text(ti);
             const char *hk = kai_hint_key_for_command(cmd);
-            if (hk && recent_storage_denial_for(session, 10)) {
+            char note[1400];
+            if (kai_stop_note(source, 0, note, sizeof note)) {
+                if (!(cmd && kai_envmask_kai_command(cmd))) {   /* kai run said it already */
+                    cJSON_AddStringToObject(h, "additionalContext", note);
+                    say = 1;
+                }
+            } else if (hk && recent_storage_denial_for(session, 10)) {
                 char msg[900];
                 snprintf(msg, sizeof msg, "%s (Kai blocked a protected path for this command; run "
                          "`kai denials --mine` to see what.)", kai_hint_text(hk));
@@ -2047,6 +2164,8 @@ static int hook_cursor(const char *json) {
                                  tn, NULL, NULL, session, cwd, NULL, NULL};
             kai_audit_write(&e);
         }
+        char note[1400];
+        if (kai_stop_note("cursor", 0, note, sizeof note)) cJSON_AddStringToObject(o, "additional_context", note);
         char *s = cJSON_PrintUnformatted(o);
         printf("%s\n", s ? s : "{}");
         free(s);

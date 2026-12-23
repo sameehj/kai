@@ -38,10 +38,24 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
 
     var identity: String? = nil   // the agent's verified signing identity (network records)
     var decision_id: String? = nil   // Nov 1 step 4: the ID the agent was given with a denial
+    /// preview.4: > 0 on a record that counts the same stop again.
+    var repeats: Int? = nil
+    /// preview.4: an agent's background process was stopped; nobody was waiting.
+    var background: Bool? = nil
+    /// How many tries this record stands for.
+    var tries: Int { max(repeats ?? 1, 1) }
+    /// Worth a card or a notification: a new stop someone is waiting on.
+    var interrupts: Bool { isBlock && !isSilent && !isKaiSelfBlock && background != true && (repeats ?? 0) == 0 }
+    /// "Codex tried to change its own configuration. Kai stopped it.": the
+    /// extension's own sentence (preview.4), else nil.
+    var stopSentence: String? {
+        guard isStorage, let r = rawDetail.range(of: " Kai stopped it."), rawDetail.contains(" tried to ") else { return nil }
+        return String(rawDetail[..<r.upperBound])
+    }
 
     enum CodingKeys: String, CodingKey {
         case ts, source, event, decision, rule, rawDetail = "detail", h, tool, target, match, session, cwd,
-             identity, decision_id
+             identity, decision_id, repeats, background
     }
     var id: String { h }
     var date: Date? { AuditEvent.iso.date(from: ts) }
@@ -205,6 +219,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             }
             return "\(who) tried to reach \(t). \(outcome)"
         }
+        if let s = stopSentence { return s }
         if isStorage {
             // A fingerprint ("ssh-key:3f2a…") is never shown as a file name.
             let name = storageCategory != nil ? "" : (t as NSString).lastPathComponent

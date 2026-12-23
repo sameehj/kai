@@ -202,7 +202,7 @@ enum StopText {
         }
     }
 
-    /// One sentence with the program, the file and the reason:
+    /// One sentence with the agent, the file and the reason:
     /// "Codex tried to read your SSH key. Kai stopped it."
     static func sentence(agent: String, verb: String, thing: String) -> String {
         let who = agent.isEmpty ? "An agent" : agent
@@ -210,8 +210,9 @@ enum StopText {
     }
 
     /// The same sentence for a recorded stop (a hook, wall or storage record).
-    /// A command shows only its program name, never the command line.
+    /// A command shows why it was stopped, never the command line.
     static func sentence(_ e: AuditEvent) -> String {
+        if let s = e.stopSentence { return s }
         let who = e.agentName
         if e.isNetwork {
             let host = e.blockedSite ?? e.target ?? "a site"
@@ -221,8 +222,8 @@ enum StopText {
         let path = e.excerpt
         switch e.actionLabel {
         case "Command":
-            let prog = path.map { String($0.split(separator: " ").first ?? "") }.map { ($0 as NSString).lastPathComponent } ?? ""
-            return sentence(agent: who, verb: "run", thing: prog.isEmpty || prog.contains("REDACTED") ? "a command" : "a command (\(prog))")
+            // preview.4: why, not which program ("mkdir" says nothing to most people)
+            return sentence(agent: who, verb: "run", thing: "a command" + (StopReason.of(e).map { " (\($0.phrase(content: false)))" } ?? ""))
         case "Tool call": return sentence(agent: who, verb: "use", thing: "a tool")
         case "File edit": return sentence(agent: who, verb: "change", thing: fileThing(path))
         default: return sentence(agent: who, verb: "read", thing: fileThing(path))
@@ -266,14 +267,14 @@ struct StopGroup<T> {
 enum StopGrouping {
     /// In first-seen order; the representative is the first one seen (pass
     /// newest first to show the latest).
-    static func group<T>(_ items: [T], key: (T) -> String) -> [StopGroup<T>] {
+    static func group<T>(_ items: [T], tries: (T) -> Int = { _ in 1 }, key: (T) -> String) -> [StopGroup<T>] {
         var order: [String] = []
         var first: [String: T] = [:]
         var counts: [String: Int] = [:]
         for it in items {
             let k = key(it)
             if first[k] == nil { order.append(k); first[k] = it }
-            counts[k, default: 0] += 1
+            counts[k, default: 0] += tries(it)
         }
         return order.map { StopGroup(rep: first[$0]!, count: counts[$0]!) }
     }

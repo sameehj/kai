@@ -68,7 +68,7 @@ check(reasonFor("*.pem", target: "/w/a/server.pem") == .privateKey, "reason: pri
 check(reasonFor(".env", target: "/w/a/.env") == .envFile, "reason: .env file")
 check(reasonFor("~/.aws", target: "/Users/u/.aws/credentials") == .cloudCredential, "reason: cloud credential")
 check(reasonFor("auth", target: "/Users/u/.codex/auth.json") == .aiLogin, "reason: AI login")
-check(reasonFor(".claude/settings.json", tool: "Edit", target: "/Users/u/.claude/settings.json") == .agentSettings, "reason: agent settings")
+check(reasonFor(".claude/settings.json", tool: "Edit", target: "/Users/u/.claude/settings.json") == .agentSettings, "reason: agent configuration")
 check(reasonFor("~/.kai", tool: "Edit", target: "/Users/u/.kai/policy") == .kaiSettings, "reason: Kai settings")
 check(reasonFor("LaunchAgents", tool: "Write", target: "/Users/u/Library/LaunchAgents/x.plist") == .loginItem, "reason: login item")
 check(reasonFor(".zshrc", tool: "Edit", target: "/Users/u/.zshrc") == .shellStartup, "reason: shell startup file")

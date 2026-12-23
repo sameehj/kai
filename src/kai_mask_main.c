@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -229,11 +230,33 @@ static void record_hidden(void) {
     if (c > 0) { int st; while (waitpid(c, &st, 0) < 0 && errno == EINTR) {} }
 }
 
+/* preview.4: `kai run` tells the agent, once per distinct stop, what Kai
+ * stopped in this command: one line on stderr from the signed kai CLI. Asked
+ * only when the command failed or Kai's log changed while it ran. */
+static void say_stops(time_t started, int failed) {
+    struct stat st;
+    if (!failed && !(stat(kai_audit_path(), &st) == 0 && st.st_mtime >= started)) return;
+    fflush(NULL);
+    pid_t c = fork();
+    if (c == 0) {
+        int dn = open("/dev/null", O_RDONLY);
+        if (dn >= 0) { dup2(dn, 0); if (dn > 2) close(dn); }
+        dup2(2, 1);
+        char since[32];
+        snprintf(since, sizeof since, "%lld", (long long)started);
+        execl(kai_bin(), "kai", "stop-note", since, (char *)NULL);
+        _exit(0);
+    }
+    if (c > 0) { int s; while (waitpid(c, &s, 0) < 0 && errno == EINTR) {} }
+}
+
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "--view")) return view_mode(argv[2]);
     if (argc > 3 && !strcmp(argv[1], "--env-add")) return env_add_mode(argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "--filter")) return filter_mode();
-    const char *cmd = argc > 1 ? argv[1] : NULL;
+    int run_mode = argc > 2 && !strcmp(argv[1], "--run");
+    const char *cmd = run_mode ? argv[2] : argc > 1 ? argv[1] : NULL;
+    time_t started = time(NULL);
     if (!cmd || passthrough()) run_bash(cmd);
     if (getenv("KAI_MASK_SELFTEST_FAIL")) run_bash(cmd);   /* tests: the unfiltered path */
 
@@ -315,6 +338,7 @@ int main(int argc, char **argv) {
     /* the background copy (if any) records what it hides later; this one now */
     if (!st[0].open && !st[1].open) { note_hits(m); record_hidden(); }
     kai_mask_free(m);
+    if (run_mode) say_stops(started, !WIFEXITED(status) || WEXITSTATUS(status) != 0);
     if (WIFSIGNALED(status)) {
         signal(WTERMSIG(status), SIG_DFL);
         kill(getpid(), WTERMSIG(status));

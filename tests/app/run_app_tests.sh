@@ -53,7 +53,7 @@ build sessions sessions_main.swift "$S/Sessions.swift"
 build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
 # preview.3: protection lines, stop sentence, repeats, no-card rule, Hidden and stopped.
 # shellcheck disable=SC2086
-build preview3 preview3_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
+build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).

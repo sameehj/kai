@@ -459,8 +459,32 @@ static double now_ms(void) {
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
 
-static void walk(kai_mask *m, const char *dir, int depth, double deadline, int *visited) {
-    if (depth > KAI_MASK_MAX_DEPTH || now_ms() > deadline || ++*visited > 4000) return;
+/* preview.4: discovery is limited by the work done (CPU time), not by the
+ * clock: on a busy Mac 45 ms can pass before anything is read, and a missed
+ * .env is a value the agent sees. The clock limit is only a last resort. */
+#define DISCOVER_CPU_MS 45.0
+#define DISCOVER_WALL_MS 1500.0
+#define DISCOVER_DIRS 4000
+
+static double cpu_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+static void load_once(kai_mask *m, const char *p) {
+    for (int i = 0; i < m->nfiles; i++) if (!strcmp(m->files[i].path, p)) return;
+    kai_mask_load_env_file(m, p);
+}
+
+typedef struct { char **v; int *depth; int n, head; } dirq;
+
+static void dirq_add(dirq *q, const char *p, int depth) {
+    if (q->n < DISCOVER_DIRS && (q->v[q->n] = strdup(p))) q->depth[q->n++] = depth;
+}
+
+/* One folder: its .env files now, its subfolders later (q; NULL = not). */
+static void scan_dir(kai_mask *m, const char *dir, int depth, dirq *q) {
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *e;
@@ -469,15 +493,25 @@ static void walk(kai_mask *m, const char *dir, int depth, double deadline, int *
         if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         if (e->d_type == DT_DIR) {
-            if (!skip_dir(e->d_name)) walk(m, p, depth + 1, deadline, visited);
-        } else if ((e->d_type == DT_REG || e->d_type == DT_LNK) && kai_mask_is_env_file(e->d_name)) {
-            int seen = 0;
-            for (int i = 0; i < m->nfiles; i++) if (!strcmp(m->files[i].path, p)) seen = 1;
-            if (!seen) kai_mask_load_env_file(m, p);
-        }
-        if (now_ms() > deadline) break;
+            if (q && depth < KAI_MASK_MAX_DEPTH && !skip_dir(e->d_name)) dirq_add(q, p, depth + 1);
+        } else if ((e->d_type == DT_REG || e->d_type == DT_LNK) && kai_mask_is_env_file(e->d_name)) load_once(m, p);
     }
     closedir(d);
+}
+
+/* Shallow folders first, until the work limit. */
+static void walk(kai_mask *m, const char *dir, double cpu_end, double wall_end) {
+    dirq q = {calloc(DISCOVER_DIRS, sizeof(char *)), calloc(DISCOVER_DIRS, sizeof(int)), 0, 0};
+    if (q.v && q.depth) {
+        dirq_add(&q, dir, 0);
+        while (q.head < q.n && cpu_ms() < cpu_end && now_ms() < wall_end) {
+            scan_dir(m, q.v[q.head], q.depth[q.head], &q);
+            q.head++;
+        }
+        for (int i = 0; i < q.n; i++) free(q.v[i]);
+    }
+    free(q.v);
+    free(q.depth);
 }
 
 /* The git root above dir (the folder holding .git), or "" */
@@ -498,12 +532,21 @@ static void git_root(const char *dir, char *out, size_t n) {
 
 int kai_mask_discover(kai_mask *m, const char *cwd) {
     if (!m || !cwd) return 0;
-    double deadline = now_ms() + 45.0;   /* keep discovery under 50 ms */
-    int visited = 0, before = m->nfiles;
-    walk(m, cwd, 0, deadline, &visited);
-    char root[1024];
+    int before = m->nfiles;
+    char root[1024], up[1024];
     git_root(cwd, root, sizeof root);
-    if (root[0] && strcmp(root, cwd) != 0) walk(m, root, 0, deadline, &visited);
+    /* This folder, and each one up to the git root: always, no limit. */
+    scan_dir(m, cwd, 0, NULL);
+    kai_strlcpy(up, cwd, sizeof up);
+    while (root[0] && strcmp(up, root) != 0) {
+        char *sl = strrchr(up, '/');
+        if (!sl || sl == up) break;
+        *sl = '\0';
+        scan_dir(m, up, 0, NULL);
+    }
+    double cpu_end = cpu_ms() + DISCOVER_CPU_MS, wall_end = now_ms() + DISCOVER_WALL_MS;
+    walk(m, cwd, cpu_end, wall_end);
+    if (root[0] && strcmp(root, cwd) != 0) walk(m, root, cpu_end, wall_end);
     return m->nfiles - before;
 }
 

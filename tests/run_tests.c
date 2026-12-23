@@ -687,8 +687,8 @@ static void test_sw_decide(void) {
     d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 0, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ);
     CHECK(d.verdict == KAI_SW_DENY, "agent reads ssh key: denied");
     d = DEC(KAI_ATTR_INDETERMINATE, "python3", 0, 0, 0, SWHOME "/.aws/credentials", KAI_SW_OP_READ);
-    CHECK(d.verdict == KAI_SW_DENY && strstr(d.text, "unattributed") && !strstr(d.text, "agent"),
-          "indeterminate: denied, says unattributed, never 'agent'");
+    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "A program Kai couldn't identify tried to read your AWS credentials. Kai stopped it."),
+          "indeterminate: denied, says Kai couldn't identify it, never 'agent' or the program's name");
     d = DEC(KAI_ATTR_INDETERMINATE, "sh", 0, 0, 0, SWHOME "/Library/LaunchAgents/x.plist", KAI_SW_OP_WRITE);
     CHECK(d.verdict == KAI_SW_DENY, "indeterminate LaunchAgents write: denied");
     d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 0, SWHOME "/src/main.c", KAI_SW_OP_READ);
@@ -710,17 +710,17 @@ static void test_sw_decide(void) {
     d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_WRITE);
     CHECK(d.verdict == KAI_SW_ALLOW, "codex refreshes its own login: allowed");
     d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
-    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "Kai stopped claude reading your Codex login."),
+    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "Claude Code tried to read your Codex login. Kai stopped it."),
           "another agent reads codex login: denied, exact text");
     d = DEC(KAI_ATTR_VERIFIED, "python3", 0, 0, 0, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
     CHECK(d.verdict == KAI_SW_DENY && d.notify && d.offer_allow &&
-          !strcmp(d.text, "Kai stopped python3 reading your Codex login."), "verified non-owner reads AI login: denied");
+          !strcmp(d.text, "python3 tried to read your Codex login. Kai stopped it."), "verified non-owner reads AI login: denied");
     d = DEC(KAI_ATTR_VERIFIED, "python3", 0, 0, 1, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
     CHECK(d.verdict == KAI_SW_ALLOW_RECORD, "verified non-owner with an identity allow: allowed, recorded");
     d = DEC(KAI_ATTR_AGENT, "python3", 0, 0, 1, SWHOME "/.codex/auth.json", KAI_SW_OP_READ);
     CHECK(d.verdict == KAI_SW_DENY, "an identity allow never covers an agent");
     d = DEC(KAI_ATTR_INDETERMINATE, "python3", 0, 0, 1, SWHOME "/.gemini/oauth_creds.json", KAI_SW_OP_READ);
-    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "Kai stopped python3 reading your Gemini CLI login."),
+    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "A program Kai couldn't identify tried to read your Gemini CLI login. Kai stopped it."),
           "an identity allow never covers indeterminate");
     d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/sessions/x.jsonl", KAI_SW_OP_WRITE);
     CHECK(d.verdict == KAI_SW_ALLOW, "codex writes its own state");
@@ -729,7 +729,10 @@ static void test_sw_decide(void) {
     d = DEC(KAI_ATTR_AGENT, "codex", KAI_AI_CODEX, 0, 0, SWHOME "/.codex/config.toml", KAI_SW_OP_WRITE);
     CHECK(d.verdict == KAI_SW_DENY, "codex can't rewrite config.toml");
     d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.codex/sessions/x.jsonl", KAI_SW_OP_WRITE);
-    CHECK(d.verdict == KAI_SW_DENY, "another agent can't write ~/.codex");
+    CHECK(d.verdict == KAI_SW_ALLOW, "preview.4: ~/.codex working state isn't protected");
+    d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.codex/rules/default.rules", KAI_SW_OP_WRITE);
+    CHECK(d.verdict == KAI_SW_DENY && !strcmp(d.text, "Claude Code tried to change Codex's configuration. Kai stopped it."),
+          "another agent can't write what Codex trusts");
     d = DEC(KAI_ATTR_AGENT, "claude", KAI_AI_CLAUDE, 0, 0, SWHOME "/.claude/settings.json", KAI_SW_OP_WRITE);
     CHECK(d.verdict == KAI_SW_DENY, "claude can't rewrite its own settings (hooks)");
     /* verified non-agent: allowed, recorded, notified */
@@ -825,14 +828,14 @@ static void test_sw_groups_3a(void) {
     d = RAWR(AG, SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
     CHECK(DENIED(d) && d.category == KAI_SW_GPG, "gpg: raw reader denied");
     d = RAWR(IND, SWHOME "/.gnupg/secring.gpg", RD);
-    CHECK(DENIED(d) && strstr(d.text, "unattributed"), "gpg: secring denied (unattributed)");
+    CHECK(DENIED(d) && !strcmp(d.reason, "unattributed"), "gpg: secring denied (unattributed)");
     d = BREW(AG, "/opt/homebrew/bin/gpg-agent", SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
     CHECK(ALLOWED(d), "gpg: gpg-agent owns it");
     d = RAWR(AG, SWHOME "/.gnupg/pubring.kbx", RD);
     CHECK(ALLOWED(d) && !d.category, "gpg: public keyring not protected");
     /* Cloud */
     d = RAWR(AG, SWHOME "/.aws/credentials", RD);
-    CHECK(DENIED(d) && d.category == KAI_SW_CLOUD && !strcmp(d.text, "Kai stopped proc (Claude Code) reading your AWS credentials."),
+    CHECK(DENIED(d) && d.category == KAI_SW_CLOUD && !strcmp(d.text, "Claude Code tried to read your AWS credentials. Kai stopped it."),
           "cloud: raw reader denied, text");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0,
              "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD, 0, -1);
@@ -1043,7 +1046,7 @@ static void test_sw_groups_3a(void) {
     kai_sw_decide(&svc, SWHOME, SWHOME "/.config/gh/hosts.yml", RD, 0, &d);
     CHECK(d.verdict == KAI_SW_ALLOW_RECORD && !d.notify, "3C: system service quiet");
     d = RAWR(VER, SWHOME "/.codex/auth.json", RD);
-    CHECK(DENIED(d) && d.offer_allow && !strcmp(d.text, "Kai stopped proc reading your Codex login."),
+    CHECK(DENIED(d) && d.offer_allow && !strcmp(d.text, "proc tried to read your Codex login. Kai stopped it."),
           "3C: verified non-owner reading Codex login: denied, offer allow");
     d = RAWR(VER, SWHOME "/.aws/credentials", RD);
     CHECK(d.verdict == KAI_SW_ALLOW_RECORD && d.notify && !strcmp(d.text, "proc read your AWS credentials"),
@@ -1172,7 +1175,7 @@ static void test_sw_groups_3b(void) {
     CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/projects", 0, &c), "rename ~/projects");
     CHECK(!kai_sw_rename_source_protected(SWHOME, SWHOME "/.configx", 0, &c), "rename ~/.configx");
     d = RAWR(AG, SWHOME "/.config", KAI_SW_OP_RENAME);
-    CHECK(DENIED(d) && strstr(d.text, "moving"), "agent renames ~/.config: denied");
+    CHECK(DENIED(d) && strstr(d.text, "tried to move"), "agent renames ~/.config: denied");
     d = RAWR(AG, SWHOME "/.npmrc", KAI_SW_OP_RENAME);
     CHECK(DENIED(d), "agent renames ~/.npmrc: denied");
 #undef CLAUDE_BIN
@@ -1901,8 +1904,9 @@ static void test_safety_valve(void) {
     CHECK(kai_valve_critical(KAI_SW_SSH_KEY) && kai_valve_critical(KAI_SW_KEYSTORE) && kai_valve_critical(KAI_SW_AI_LOGIN) &&
           kai_valve_critical(KAI_SW_GPG), "private keys and AI logins stay denied while degraded");
     CHECK(kai_valve_critical(KAI_SW_KAI_STATE) && kai_valve_critical(KAI_SW_AGENT_SETTINGS), "Kai's state and agent settings too");
-    CHECK(!kai_valve_critical(KAI_SW_DOTENV) && !kai_valve_critical(KAI_SW_CLOUD) && !kai_valve_critical(KAI_SW_BROWSER),
-          ".env, cloud keys, browser data: Record only while degraded");
+    CHECK(kai_valve_critical(KAI_SW_DOTENV), "preview.4: .env stays denied on a busy Mac (values were shown)");
+    CHECK(!kai_valve_critical(KAI_SW_CLOUD) && !kai_valve_critical(KAI_SW_BROWSER),
+          "cloud keys, browser data: Record only while degraded");
     /* latency window */
     kai_lat_reset();
     long long n = 5000000;

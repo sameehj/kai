@@ -803,11 +803,41 @@ static const sw_rule HOME_RW[] = {
 
 /* §3B: write-protected (reads are fine), relative to home. */
 static const sw_rule HOME_W[] = {
-    {".claude/settings*.json", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CLAUDE},
-    {".codex", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CODEX},
-    {".codex/**", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CODEX},
-    {".cursor/hooks.json", KAI_SW_AGENT_SETTINGS, "agent settings", 0},
-    {".gemini/settings.json", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_GEMINI},
+    {".claude/settings*.json", KAI_SW_AGENT_SETTINGS, "Claude Code's configuration", KAI_AI_CLAUDE},
+    /* preview.4: only what changes how Codex behaves, or what it runs. The rest
+     * of ~/.codex (sessions, logs, caches, databases) is its working state. */
+    {".codex/config.toml", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/*.config.toml", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/managed_config.toml", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/requirements.toml", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/hooks.json", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/agents.md", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
+    {".codex/agents.override.md", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
+    {".codex/rules", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/rules/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/skills", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
+    {".codex/skills/**", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
+    {".codex/plugins", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
+    {".codex/plugins/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
+    {".codex/prompts", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
+    {".codex/prompts/**", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
+    {".codex/agents", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/agents/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/automations", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/automations/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {".codex/shell_snapshots", KAI_SW_AGENT_SETTINGS, "Codex's shell setup", KAI_AI_CODEX},
+    {".codex/shell_snapshots/**", KAI_SW_AGENT_SETTINGS, "Codex's shell setup", KAI_AI_CODEX},
+    {".codex/packages", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".codex/packages/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    /* on the PATH of the commands Codex runs: a program planted here would run */
+    {".codex/tmp/arg0", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".codex/tmp/arg0/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".codex/tmp/arg0-macos", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".codex/tmp/arg0-macos/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".codex/tmp/path", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".codex/tmp/path/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
+    {".cursor/hooks.json", KAI_SW_AGENT_SETTINGS, "Cursor's configuration", 0},
+    {".gemini/settings.json", KAI_SW_AGENT_SETTINGS, "Gemini CLI's configuration", KAI_AI_GEMINI},
     {".cursor/mcp.json", KAI_SW_MCP, "MCP settings", 0},
     {".claude.json", KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE},
     {"library/application support/claude/claude_desktop_config.json", KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE},
@@ -840,10 +870,10 @@ static const sw_rule HOME_W[] = {
 
 /* §3B: write-protected absolute paths (any home). */
 static const sw_rule ABS_W[] = {
-    {"/etc/codex", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CODEX},
-    {"/etc/codex/**", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CODEX},
-    {"/private/etc/codex", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CODEX},
-    {"/private/etc/codex/**", KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CODEX},
+    {"/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {"/etc/codex/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {"/private/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
+    {"/private/etc/codex/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {"/library/application support/kai", KAI_SW_KAI_STATE, "Kai's settings", 0},
     {"/library/application support/kai/**", KAI_SW_KAI_STATE, "Kai's settings", 0},
     {"/private/var/at/tabs/**", KAI_SW_PERSISTENCE, "scheduled jobs", 0},
@@ -908,6 +938,13 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
             return 1;
         }
     }
+    /* preview.4: Claude Code's own session keys (~/.claude/sessions/<pid>.<hash>.key
+     * and the daemon's): whoever reads one can talk to that session. Only the
+     * signed Claude Code program, never a command it runs. */
+    if (fnmatch(".claude/sessions/*.key*", rel, FNM_PATHNAME) == 0 || fnmatch(".claude/daemon/*.key*", rel, FNM_PATHNAME) == 0) {
+        c->signed_only = 1;
+        return set_class(c, KAI_SW_AI_LOGIN, "Claude Code session key", KAI_AI_CLAUDE);
+    }
     if (inside(rel, ".config/github-copilot")) return set_class(c, KAI_SW_AI_LOGIN, "GitHub Copilot login", KAI_AI_COPILOT);
     if (strncmp(rel, ".ssh/", 5) == 0) {
         if (write && strncmp(b, "authorized_keys", 15) == 0)
@@ -927,7 +964,10 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
     if (classify_browser(rel, c)) return 1;
     if (!write) return -1;   /* the write-only set below: reads are fine; the anywhere rules are the caller's */
     for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++)
-        if (rule_match(HOME_W[i].pat, rel)) return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
+        if (rule_match(HOME_W[i].pat, rel)) {
+            c->helpers = under(rel, ".codex/packages");   /* Codex's updater runs sh, mkdir, ... */
+            return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
+        }
     return -1;
 }
 
@@ -978,7 +1018,7 @@ int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class 
     }
     if (!write) return 0;
     if (parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0)
-        return set_class(c, KAI_SW_AGENT_SETTINGS, "agent settings", KAI_AI_CLAUDE);
+        return set_class(c, KAI_SW_AGENT_SETTINGS, "Claude Code's configuration", KAI_AI_CLAUDE);
     if (!strcmp(b, ".mcp.json")) return set_class(c, KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE);
     if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return set_class(c, KAI_SW_MCP, "MCP settings", 0);
     if (strstr(lp, "/.git/hooks/")) return set_class(c, KAI_SW_GIT_HOOK, "git hook", 0);
@@ -1020,6 +1060,7 @@ static int ancestor_of_rules(const char *ls, const char *lh, const sw_rule *r, s
  * (besides the ones the tables above derive). */
 static const char *const PROTECTED_ROOTS[] = {
     "~/.ssh/id_x", "~/.codex/auth.json", "~/.gemini/oauth_creds.json", "~/.claude/.credentials.json",
+    "~/.claude/sessions/x", "~/.claude/daemon/x",
     "~/.config/github-copilot/x", "~/library/application support/google/x",
     "~/library/application support/bravesoftware/x", "~/library/application support/microsoft edge/x",
     "~/library/application support/arc/user data/x", "~/library/application support/vivaldi/x",
@@ -1103,6 +1144,15 @@ int kai_ai_agent_by_signature(const char *signing_id, const char *team, int cs_v
     for (size_t i = 0; i < sizeof NATIVE_OWNERS / sizeof NATIVE_OWNERS[0]; i++)
         if (!strcmp(signing_id, NATIVE_OWNERS[i].signing_id) && !strcmp(team, NATIVE_OWNERS[i].team))
             return NATIVE_OWNERS[i].agent;
+    return KAI_AI_NONE;
+}
+
+int kai_sw_chain_agent(const kai_lineage_node *nodes, int n) {
+    for (int i = 0; nodes && i < n; i++) {
+        int a = kai_ai_agent_by_signature(nodes[i].signing_id, nodes[i].team, nodes[i].cs_valid);
+        if (a) return a;
+        if (nodes[i].is_agent) return KAI_AI_NONE;   /* another agent, or one Kai can't verify */
+    }
     return KAI_AI_NONE;
 }
 
@@ -1488,6 +1538,40 @@ static int read_category(int c) {
            c == KAI_SW_SHELL_HISTORY;
 }
 
+/* An agent's name as the person knows it ("claude" -> "Claude Code"). */
+void kai_agent_display_name(const char *slug, char *out, size_t n) {
+    static const struct { const char *slug, *name; } N[] = {
+        {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"cursor", "Cursor"},
+        {"gemini", "Gemini CLI"}, {"opencode", "OpenCode"}, {"openclaw", "OpenClaw"}, {"pi", "Pi"},
+        {"copilot", "GitHub Copilot"}, {"windsurf", "Windsurf"}, {"kiro", "Kiro"}, {"zed", "Zed"},
+    };
+    if (!n) return;
+    if (!slug || !*slug || !strcmp(slug, "agent")) { kai_strlcpy(out, "An agent", n); return; }
+    for (size_t i = 0; i < sizeof N / sizeof N[0]; i++)
+        if (!strcmp(slug, N[i].slug)) { kai_strlcpy(out, N[i].name, n); return; }
+    kai_strlcpy(out, slug, n);
+    out[0] = (char)toupper((unsigned char)out[0]);
+}
+
+/* "Codex tried to change its own configuration. Kai stopped it." An agent is
+ * named; the helper it ran (mkdir, python3) is not. A person's own program is
+ * named, since that is what they would allow. */
+static void deny_text(const kai_sw_subject *s, const kai_sw_class *c, int op, char *out, size_t n) {
+    char who[96], thing[128];
+    if (s->attribution == KAI_ATTR_AGENT) kai_agent_display_name(s->agent, who, sizeof who);
+    else if (s->attribution == KAI_ATTR_VERIFIED && s->process && *s->process) kai_strlcpy(who, s->process, sizeof who);
+    else kai_strlcpy(who, "A program Kai couldn't identify", sizeof who);
+    size_t w = strlen(who);
+    if (!strncmp(c->label, who, w) && !strncmp(c->label + w, "'s ", 3))
+        snprintf(thing, sizeof thing, "its own %s", c->label + w + 3);
+    else if (strstr(c->label, "'s ") || starts_with(c->label, "a "))
+        kai_strlcpy(thing, c->label, sizeof thing);
+    else if (c->category == KAI_SW_DOTENV) snprintf(thing, sizeof thing, "a %s", c->label);
+    else snprintf(thing, sizeof thing, "your %s", c->label);
+    snprintf(out, n, "%s tried to %s %s. Kai stopped it.", who,
+             op == KAI_SW_OP_READ ? "read" : op == KAI_SW_OP_RENAME ? "move" : "change", thing);
+}
+
 static int owner_allow(kai_sw_decision *d, const char *reason) {
     kai_strlcpy(d->reason, reason, sizeof d->reason);
     d->verdict = KAI_SW_ALLOW;
@@ -1530,9 +1614,10 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         kai_sw_fingerprint(KAI_SW_DOTENV, path, d->fingerprint, sizeof d->fingerprint);
         d->verdict = KAI_SW_DENY;
         d->notify = 1;
+        char who[96];
+        kai_agent_display_name(s->agent, who, sizeof who);
         snprintf(d->text, sizeof d->text,
-                 "Kai stopped %s (%s) reading a .env file: kai-mask isn't hiding its values (another project, a new or changed file).",
-                 s->process && *s->process ? s->process : "a process", s->agent && *s->agent ? s->agent : "agent");
+                 "%s tried to read a .env file whose values aren't hidden (another project, a new or changed file). Kai stopped it.", who);
         kai_strlcpy(d->reason, "dotenv not masked", sizeof d->reason);
         return d->verdict;
     }
@@ -1549,7 +1634,6 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     d->ai_agent = c.ai_agent;
     kai_sw_fingerprint(c.category, path, d->fingerprint, sizeof d->fingerprint);
     const char *proc = s->process && *s->process ? s->process : "a process";
-    const char *verb = op == KAI_SW_OP_READ ? "reading" : op == KAI_SW_OP_RENAME ? "moving" : "changing";
     int by_agent = s->attribution == KAI_ATTR_AGENT;
 
     /* 2.0 ".env: use, not see": an agent's command running under the verified
@@ -1561,13 +1645,33 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     int g = kai_sw_group_of(c.category);
     if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
 
+    /* Claude Code's session keys: the signed program only. */
+    if (c.signed_only) {
+        if (kai_ai_agent_by_signature(s->signing_id, s->team, s->cs_valid) == c.ai_agent) return owner_allow(d, "owner");
+        if (s->attribution == KAI_ATTR_VERIFIED) return owner_allow(d, "verified non-agent");   /* a backup, the person */
+        d->verdict = KAI_SW_DENY;
+        d->notify = 1;
+        deny_text(s, &c, op, d->text, sizeof d->text);
+        kai_strlcpy(d->reason, by_agent ? "agent" : "unattributed", sizeof d->reason);
+        return d->verdict;
+    }
+    /* Codex's updater and the shell helpers it runs, in ~/.codex/packages. */
+    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && s->chain_agent == c.ai_agent)
+        return owner_allow(d, "owner");
+    /* An agent's own program and a key file it keeps in its own folder. */
+    if (c.category == KAI_SW_KEYSTORE && c.needs_content && s->exe &&
+        kai_sw_agent_own_binary(home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->script))
+        return owner_allow(d, "owner");
+
     /* Git hooks: recorded, not denied. */
     if (c.category == KAI_SW_GIT_HOOK) {
         if (s->attribution == KAI_ATTR_VERIFIED) return owner_allow(d, "verified non-agent");
         d->verdict = KAI_SW_ALLOW_RECORD;
-        if (by_agent)
-            snprintf(d->text, sizeof d->text, "%s (%s) changed a git hook", proc, s->agent && *s->agent ? s->agent : "agent");
-        else
+        if (by_agent) {
+            char who[96];
+            kai_agent_display_name(s->agent, who, sizeof who);
+            snprintf(d->text, sizeof d->text, "%s changed a git hook", who);
+        } else
             snprintf(d->text, sizeof d->text, "%s (unattributed) changed a git hook", proc);
         kai_strlcpy(d->reason, "git hook", sizeof d->reason);
         return d->verdict;
@@ -1610,13 +1714,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     if (s->attribution != KAI_ATTR_VERIFIED) {
         d->verdict = KAI_SW_DENY;
         d->notify = 1;
-        if (c.category == KAI_SW_AI_LOGIN && op == KAI_SW_OP_READ)
-            snprintf(d->text, sizeof d->text, "Kai stopped %s reading your %s.", proc, c.label);
-        else if (by_agent)
-            snprintf(d->text, sizeof d->text, "Kai stopped %s (%s) %s your %s.", proc,
-                     s->agent && *s->agent ? s->agent : "agent", verb, c.label);
-        else
-            snprintf(d->text, sizeof d->text, "Kai stopped %s (unattributed) %s your %s.", proc, verb, c.label);
+        deny_text(s, &c, op, d->text, sizeof d->text);
         kai_strlcpy(d->reason, by_agent ? "agent" : "unattributed", sizeof d->reason);
         return d->verdict;
     }
@@ -1632,7 +1730,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         d->verdict = KAI_SW_DENY;
         d->notify = 1;
         d->offer_allow = op == KAI_SW_OP_READ;
-        snprintf(d->text, sizeof d->text, "Kai stopped %s %s your %s.", proc, verb, c.label);
+        deny_text(s, &c, op, d->text, sizeof d->text);
         kai_strlcpy(d->reason, "not the owner", sizeof d->reason);
         return d->verdict;
     }
@@ -1746,7 +1844,68 @@ int kai_valve_protecting(const kai_valve *v) { return v && v->mode == KAI_VALVE_
 
 int kai_valve_critical(int c) {
     return c == KAI_SW_SSH_KEY || c == KAI_SW_KEYSTORE || c == KAI_SW_GPG || c == KAI_SW_AI_LOGIN ||
-           c == KAI_SW_KAI_STATE || c == KAI_SW_AGENT_SETTINGS;
+           c == KAI_SW_KAI_STATE || c == KAI_SW_AGENT_SETTINGS ||
+           c == KAI_SW_DOTENV;   /* preview.4: a busy Mac must not show .env values */
+}
+
+/* ------------------------------------------------- repeated stops (preview.4) */
+
+void kai_repeats_init(kai_repeats *r) { memset(r, 0, sizeof *r); }
+
+int kai_repeat_note(kai_repeats *r, const char *key, long long now, int *more) {
+    char hex[65];
+    kai_sha256_hex(key ? key : "", key ? strlen(key) : 0, hex);
+    if (more) *more = 0;
+    int slot = 0;
+    for (int i = 0; i < KAI_REPEAT_SLOTS; i++) {
+        if (r->e[i].key[0] && !strncmp(r->e[i].key, hex, sizeof r->e[i].key - 1)) {
+            r->e[i].last_try = now;
+            r->e[i].pending++;
+            if (now - r->e[i].written < (r->e[i].writes < 2 ? KAI_REPEAT_FIRST_S : KAI_REPEAT_NEXT_S)) return 0;
+            if (more) *more = r->e[i].pending;
+            r->e[i].pending = 0;
+            r->e[i].written = now;
+            r->e[i].writes++;
+            return 2;
+        }
+        if (r->e[i].last_try < r->e[slot].last_try) slot = i;   /* an empty slot is 0: oldest */
+    }
+    memset(&r->e[slot], 0, sizeof r->e[slot]);
+    memcpy(r->e[slot].key, hex, sizeof r->e[slot].key - 1);
+    r->e[slot].last_try = r->e[slot].written = now;
+    r->e[slot].writes = 1;
+    return 1;
+}
+
+int kai_repeat_due(kai_repeats *r, long long now, char *key, size_t n, int *more) {
+    for (int i = 0; i < KAI_REPEAT_SLOTS; i++) {
+        if (!r->e[i].key[0]) continue;
+        if (r->e[i].pending &&
+            now - r->e[i].written >= (r->e[i].writes < 2 ? KAI_REPEAT_FIRST_S : KAI_REPEAT_NEXT_S)) {
+            kai_strlcpy(key, r->e[i].key, n);
+            *more = r->e[i].pending;
+            r->e[i].pending = 0;
+            r->e[i].written = now;
+            r->e[i].writes++;
+            return 1;
+        }
+        if (!r->e[i].pending && now - r->e[i].last_try > KAI_REPEAT_FORGET_S) memset(&r->e[i], 0, sizeof r->e[i]);
+    }
+    return 0;
+}
+
+void kai_repeat_id(const char *key, char *out, size_t n) {
+    char hex[65];
+    kai_sha256_hex(key ? key : "", key ? strlen(key) : 0, hex);
+    hex[sizeof ((kai_repeats *)0)->e[0].key - 1] = '\0';
+    kai_strlcpy(out, hex, n);
+}
+
+int kai_stop_in_background(const kai_lineage_node *nodes, int n, int complete, int has_tty) {
+    if (!nodes || n <= 0 || !complete || has_tty) return 0;
+    const kai_lineage_node *top = &nodes[n - 1];
+    if (!top->is_agent || top->ppid > 1) return 0;                 /* a terminal or an app started it */
+    return strstr(top->exe, ".app/Contents/MacOS/") == NULL;       /* the agent's own app has a window */
 }
 
 int kai_valve_tick(kai_valve *v, long long now, long long day, double p99_ms, double cpu_pct,

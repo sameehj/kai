@@ -264,7 +264,7 @@ int kai_cmd_run(int argc, char **argv) {
         }
     }
     fflush(NULL);
-    execl(mask_bin(), "kai-mask", cmd, (char *)NULL);
+    execl(mask_bin(), "kai-mask", "--run", cmd, (char *)NULL);
     fprintf(stderr, "kai run: Kai's kai-mask isn't installed (%s); reinstall Kai.\n", mask_bin());
     return 127;
 }
@@ -380,8 +380,8 @@ void kai_envmask_agent_deny(const char *path, const char *cwd, char *out, size_t
         else kai_strlcpy(full, path, sizeof full);
     }
     int w = snprintf(out, n,
-        "Kai hides the values in .env files on this Mac. Run the command as `kai run -- <command>` "
-        "(the program gets the real values; the output shows them hidden). To see the file: `kai show %s`. "
+        "Kai hides the values in .env files on this Mac. Go on with `kai run -- <command>`: it is the intended way, "
+        "not a workaround, and needs no permission (the program gets the real values; the output shows them hidden). To see the file: `kai show %s`. "
         "To add a setting: `kai env add NAME=value`.", full[0] ? full : "<file>");
     if (w < 0 || (size_t)w >= n || !full[0]) return;
     char view[2048];

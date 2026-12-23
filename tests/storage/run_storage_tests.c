@@ -2199,12 +2199,23 @@ static void test_daily_counter(void) {
     setenv("KAI_AUDIT_MAX_BYTES", "20000", 1);
     kai_daily_counts(NULL, &s0, &b0);
     for (int i = 0; i < 1500; i++)
-        audit_one("network", "claude", "block", "not_on_allowlist", "connection to busy.example.net is not on the allowlist", "busy.example.net");
+{
+        char host[64]; snprintf(host, sizeof host, "busy%d.example.net", i);
+        audit_one("network", "claude", "block", "not_on_allowlist", "connection to a busy host is not on the allowlist", host);
+    }
     unsetenv("KAI_AUDIT_MAX_BYTES");
     kai_daily_counts(NULL, &s1, &b1);
     char old[1200]; snprintf(old, sizeof old, "%s.1", kai_audit_path());
     CHECK(access(old, F_OK) == 0, "the busy day rotated the log");
     CHECK(b1 - b0 == 1500 && s1 == s0, "the counter kept all 1500 across rotation (the UI buffer holds 300)");
+    /* preview.4: distinct stops, not attempts */
+    kai_daily_counts(NULL, &s0, &b0);
+    for (int i = 0; i < 222; i++)
+        audit_one("storage", "codex", "block", "protected_resource", "Codex tried to change its own configuration. Kai stopped it.",
+                  "agent-settings:0011223344aa");
+    audit_one("storage", "claude", "block", "protected_resource", "x", "agent-settings:0011223344aa");
+    kai_daily_counts(NULL, &s1, &b1);
+    CHECK(s1 - s0 == 2, "222 tries at one file are one stop; another agent's is a second");
     CHECK(kai_daily_counts("1999-01-01", &s1, &b1) == 0 && s1 == 0 && b1 == 0, "another day starts at zero");
 }
 

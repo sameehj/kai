@@ -53,7 +53,7 @@ extension AppModel {
             if map[key] == nil { order.append(key) }
             map[key, default: []].append(e)
         }
-        return order.map { k in EventGroup(event: map[k]!.first!, count: map[k]!.count) }
+        return order.map { k in EventGroup(event: map[k]!.first!, count: map[k]!.reduce(0) { $0 + $1.tries }) }
     }
 
     /// Prompt-injection suspicions in the last 7 days (shown in Activity).
