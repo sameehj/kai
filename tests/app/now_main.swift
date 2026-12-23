@@ -162,15 +162,19 @@ check(AskEngine.route("What did agents change today?") == .files, "suggestion: w
 check(AskEngine.route("Why did Kai stop something?") == .stops, "suggestion: why stopped")
 
 print("deep links: old pages redirect")
-check(KaiRoute.from(URL(string: "kai://settings/decisions")!) == .settings(.rules), "kai://settings/decisions → Settings → Rules")
+check(KaiRoute.from(URL(string: "kai://settings/decisions")!) == .settings(.protection), "kai://settings/decisions → Settings → Protection")
 check(KaiRoute.from(URL(string: "kai://settings/agents")!) == .settings(.agents), "kai://settings/agents → Settings → Agents")
 check(KaiRoute.from(URL(string: "kai://decisions")!) == .activity(stopsOnly: true), "kai://decisions → Activity → Stops")
 check(KaiRoute.from(URL(string: "kai://agents")!) == .settings(.agents), "kai://agents → Settings → Agents")
-check(KaiRoute.from(URL(string: "kai://settings/network")!) == .settings(.internet), "0.3's network link still works")
-check(KaiRoute.from(URL(string: "kai://settings/internet")!) == .settings(.internet), "kai://settings/internet")
+check(KaiRoute.from(URL(string: "kai://settings/network")!) == .settings(.protection), "0.3's network link still works")
+check(KaiRoute.from(URL(string: "kai://settings/internet")!) == .settings(.protection), "kai://settings/internet → Protection")
+check(KaiRoute.from(URL(string: "kai://settings/files")!) == .settings(.protection), "kai://settings/files → Protection")
+check(KaiRoute.from(URL(string: "kai://settings/uninstall")!) == .settings(.general), "kai://settings/uninstall → General")
 check(KaiRoute.from(URL(string: "kai://now")!) == .now, "kai://now")
 check(KaiRoute.from(URL(string: "https://example.com")!) == nil, "other schemes ignored")
-check(SettingsPage(stored: "advanced") == .advanced && SettingsPage(stored: "bogus") == .general, "stored pages")
+check(SettingsPage(stored: "advanced") == .general && SettingsPage(stored: "ask") == .general
+      && SettingsPage(stored: "bogus") == .protection, "stored pages map onto the three pages")
+check(SettingsPage.allCases.map(\.title) == ["Protection", "Agents", "General"], "Settings: three pages")
 check(KaiRoute.fromSavedPage("agents") == .settings(.agents) && KaiRoute.fromSavedPage("decisions") == .activity(stopsOnly: true),
       "a 0.4 saved window page redirects")
 

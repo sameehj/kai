@@ -23,12 +23,21 @@ enum AgentIcon {
         let img: NSImage
         switch AgentIconSource.resolve(agent, installed: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }) {
         case .app(let url): img = NSWorkspace.shared.icon(forFile: url.path)
-        case .bundled(let name): img = NSImage(named: name) ?? NSImage(named: "KaiLogo") ?? NSImage()
+        case .bundled(let name): img = NSImage(named: name) ?? neutral
+        case .neutral: img = neutral
         }
         cache[agent] = img
         return img
     }
     static func image(for agent: Agent) -> NSImage { image(for: agent.rawValue) }
+
+    /// preview.3: a neutral terminal icon, never Kai's logo for another agent.
+    static var neutral: NSImage {
+        NSImage(systemSymbolName: AgentIconSource.neutralSymbol, accessibilityDescription: nil) ?? NSImage()
+    }
+    static func isNeutral(_ agent: String) -> Bool {
+        AgentIconSource.resolve(agent, installed: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }) == .neutral
+    }
 
     /// The bundled mark's asset name when the agent's own app isn't installed.
     private static var names: [String: String?] = [:]
@@ -50,6 +59,18 @@ struct AgentLogo: View {
     let agent: String
     var size: CGFloat = 16
     var body: some View {
+        if AgentIcon.isNeutral(agent) {
+            Image(systemName: AgentIconSource.neutralSymbol)
+                .font(.system(size: size * 0.55, weight: .medium)).foregroundStyle(Theme.muted)
+                .frame(width: size, height: size)
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+                .accessibilityLabel(ActivityFeed.agentTitle(agent))
+        } else {
+            mark
+        }
+    }
+
+    @MainActor private var mark: some View {
         logo
             .resizable()
             .interpolation(.high)

@@ -29,8 +29,11 @@ struct NowPageView: View {
                     Spacer()
                     Text(summary.text).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
                 }
-                Text("Your agent sessions, across all projects.").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                    .padding(.top, 2).padding(.bottom, 18)
+                Text(KaiWordsMain.headline).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                    .padding(.top, 2).padding(.bottom, 14)
+                // preview.3: protection first, the same panel as the mini window.
+                ProtectionPanel(compact: false).padding(.bottom, 18)
+                CapsLabel("Your agent sessions, across all projects")
                 if !agents.loaded {
                     ProgressView().controlSize(.small)
                 } else if let err = agents.sourceError {
@@ -40,7 +43,6 @@ struct NowPageView: View {
                 }
                 if let note = model.connectedNote { ConnectedNote(text: note).padding(.bottom, 10) }
                 if !model.recordingActivity { recordingOffBar.padding(.bottom, 12) }
-                if StorageWall.included && StorageProtection.isOff(model) == true { StorageTurnOnBar().padding(.bottom, 12) }
                 ForEach(sections) { sec in
                     SectionLine(text: sec.line, agent: sec.agent)
                     ForEach(sec.cards) { c in SessionCardView(card: c, recording: model.recordingActivity, now: tick) }
@@ -213,8 +215,6 @@ struct SessionCardView: View {
                     Text(note).font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button("Ask about this") { nav.ask(aboutSession: card.focus(now: now, recording: recording)) }
-                    .buttonStyle(GhostButtonStyle()).controlSize(.small)
                 Button("Open →") { nav.showActivity(session: s.id, agent: s.agent) }
                     .buttonStyle(LimeButtonStyle(subtle: true))
             }
@@ -408,13 +408,30 @@ struct ActivityTimelineView: View {
         nav.openEvent = e
     }
 
+    /// preview.3: "Hidden and stopped" first; everything else behind "All activity".
     private func filterBar(_ groups: [TimelineGroup]) -> some View {
-        HStack(spacing: 10) {
-            Picker("", selection: $nav.filter) {
-                ForEach(TimelineFilter.allCases) { f in Text(f.rawValue).tag(f) }
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("", selection: Binding(get: { nav.filter == .hiddenStopped },
+                                          set: { nav.filter = $0 ? .hiddenStopped : .all })) {
+                Text("Hidden and stopped").tag(true)
+                Text("All activity").tag(false)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
-            Spacer(minLength: 4)
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
+            HStack(spacing: 10) {
+                if nav.filter != .hiddenStopped {
+                    Picker("", selection: $nav.filter) {
+                        ForEach(TimelineFilter.detailed) { f in Text(f.rawValue).tag(f) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                }
+                Spacer(minLength: 4)
+                filterMenus(groups)
+            }
+        }
+    }
+
+    @ViewBuilder private func filterMenus(_ groups: [TimelineGroup]) -> some View {
+        Group {
             Menu {
                 Button("All projects") { nav.projectFilter = nil }
                 Divider()
@@ -454,6 +471,9 @@ struct ActivityTimelineView: View {
                     Button("Turn on") { model.setSwitch("record_activity", "on") }.buttonStyle(LimeButtonStyle(subtle: true))
                 case .nothing:
                     Text("No agent activity today.").font(.system(size: 13))
+                case .noMatch where nav.filter == .hiddenStopped && nav.search.isEmpty:
+                    Text("Nothing hidden or stopped today.").font(.system(size: 13))
+                    Button("All activity") { nav.filter = .all }.buttonStyle(GhostButtonStyle())
                 case .noMatch:
                     Text("Nothing Kai recorded today matches these filters.").font(.system(size: 13))
                     Button("Show everything") {
@@ -533,6 +553,7 @@ struct TimelineRow: View {
         case .connection: return "network"
         case .stop: return "hand.raised"
         case .tool: return "wrench.and.screwdriver"
+        case .hidden: return "eye.slash"
         }
     }
 }
@@ -578,17 +599,6 @@ struct TimelineEventSheet: View {
                     }
                 }
                 Spacer()
-                Button("Ask about this →") {
-                    dismiss()
-                    nav.ask(about: ActivityItem(id: event.id, kind: event.kind == .stop ? .stop : event.kind == .connection ? .connection
-                                                    : event.kind == .file ? .read : event.kind == .command ? .command : .tool,
-                                                agentKey: event.agent, agent: ActivityFeed.agentTitle(event.agent),
-                                                title: event.title, detail: event.object, count: 1, countText: "1",
-                                                outcome: event.outcome, source: event.evidence, session: session,
-                                                scope: "This one request", examples: [], explanation: event.what,
-                                                eventID: event.stopEventID))
-                    nav.page = .ask
-                }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding(.top, 22)

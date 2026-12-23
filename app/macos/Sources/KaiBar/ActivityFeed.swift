@@ -195,7 +195,7 @@ enum ActivityFeed {
         let cal = Calendar.current
         var seen = Set<String>()
         return events.filter { e in
-            guard e.isBlock, !e.isNote, !e.isSilent, !e.isGrant,
+            guard e.isBlock, !e.isNote, !e.isSilent, !e.isGrant, !e.isKaiSelfBlock,
                   let d = e.date, cal.isDate(d, inSameDayAs: now) else { return false }
             guard e.isNetwork || inWorkspace(e.cwd, workspace) else { return false }
             return seen.insert(e.decision_id ?? e.id).inserted

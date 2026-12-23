@@ -33,8 +33,8 @@ struct KaiBarApp: App {
         }
         .defaultSize(width: 1080, height: 720)
 
-        // 0.5: first launch only (Onboarding.done).
-        Window("Welcome to Kai", id: "onboarding") {
+        // preview.3: Setup, on first launch (Onboarding.done) and from Fix.
+        Window("Kai Setup", id: "onboarding") {
             OnboardingView()
                 .environmentObject(model)
                 .environmentObject(wall)

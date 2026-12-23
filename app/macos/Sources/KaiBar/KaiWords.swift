@@ -402,6 +402,7 @@ enum EventWords {
         case .tool: return "Agent asked to use a tool"
         case .connection: return "Seen"
         case .stop: return "Stopped"
+        case .hidden: return "Hidden"
         }
     }
 
@@ -411,6 +412,7 @@ enum EventWords {
         case .file, .command, .tool: return "Reported (the agent's hook reported the request before the tool ran)"
         case .connection: return "Confirmed (observed by Kai's network extension)"
         case .stop: return "Confirmed (Kai's own decision)"
+        case .hidden: return "Confirmed (Kai's own record)"
         }
     }
 }

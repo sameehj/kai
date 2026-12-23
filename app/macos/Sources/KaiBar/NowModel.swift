@@ -446,7 +446,7 @@ enum NowBuilder {
 
 /// One row of the Activity timeline.
 struct TimelineEvent: Identifiable, Equatable {
-    enum Kind: String { case file, command, connection, stop, tool }
+    enum Kind: String { case file, command, connection, stop, tool, hidden }
     var id: String
     var kind: Kind
     var ts: Double
@@ -468,16 +468,22 @@ struct TimelineEvent: Identifiable, Equatable {
     var isConnection: Bool { kind == .connection || site != nil }
 }
 
-/// The kind segments: All · Files · Commands · Connections · Stops.
+/// preview.3: Activity opens on "Hidden and stopped" (values kai-mask hid,
+/// and Kai's stops); everything else is behind "All activity", whose kind
+/// segments are All · Files · Commands · Connections · Stops.
 enum TimelineFilter: String, CaseIterable, Identifiable {
+    case hiddenStopped = "Hidden and stopped"
     case all = "All", files = "Files", commands = "Commands", connections = "Connections", stops = "Stops"
     var id: String { rawValue }
+    /// The segments under "All activity".
+    static let detailed: [TimelineFilter] = [.all, .files, .commands, .connections, .stops]
     func matches(_ e: TimelineEvent) -> Bool {
         if self == .connections { return e.isConnection }
         return matches(e.kind)
     }
     func matches(_ k: TimelineEvent.Kind) -> Bool {
         switch self {
+        case .hiddenStopped: return k == .stop || k == .hidden
         case .all: return true
         case .files: return k == .file
         case .commands: return k == .command
@@ -621,7 +627,7 @@ extension Timeline {
         var stopTimes: [(agent: String, ts: Double)] = []
         let cal = Calendar.current
         let auditStops = events.filter { e in
-            e.isBlock && !e.isNote && !e.isSilent && !e.isGrant && !e.isNetwork
+            e.isBlock && !e.isNote && !e.isSilent && !e.isGrant && !e.isNetwork && !e.isKaiSelfBlock
                 && (e.date.map { cal.isDate($0, inSameDayAs: now) } ?? false)
         }
         for r in records {
@@ -669,6 +675,25 @@ extension Timeline {
                                           evidence: item.source, what: item.explanation, stopEventID: e.id,
                                           evidenceLevel: EventWords.evidenceLevel(.stop),
                                           fullPath: e.actionLabel == "Command" ? "" : (e.excerpt ?? "")))
+            if g.start == 0 || ts < g.start { g.start = ts }
+            out[gid] = g
+        }
+        // preview.3: values kai-mask hid (one record per command; names only).
+        for e in events where e.rule == "env_values" && (e.date.map { cal.isDate($0, inSameDayAs: now) } ?? false) {
+            guard let m = MaskedRecord.parse(e.rawDetail) else { continue }
+            let ts = e.date?.timeIntervalSince1970 ?? 0
+            let project = e.target ?? ""
+            let gid = out.first(where: { $0.value.agent == e.source && !project.isEmpty && $0.value.project == project })?.key
+                ?? "masked-\(e.source)-\(project)"
+            var g = out[gid] ?? TimelineGroup(id: gid, agent: e.source, project: project, projectPath: e.cwd ?? "",
+                                              sessionID: nil, start: ts, end: ts, events: [])
+            g.events.append(TimelineEvent(id: "masked-" + e.id, kind: .hidden, ts: ts, agent: e.source,
+                                          title: MaskedRecord.title(agent: e.agentName, count: m.count),
+                                          object: m.names.joined(separator: ", "), outcome: "Hidden",
+                                          evidence: "Kai's mask (kai run)",
+                                          what: "Kai replaced these values with placeholders before \(e.agentName) saw them. "
+                                            + "Only the names are recorded, never the values.",
+                                          evidenceLevel: EventWords.evidenceLevel(.hidden)))
             if g.start == 0 || ts < g.start { g.start = ts }
             out[gid] = g
         }

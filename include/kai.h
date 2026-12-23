@@ -1124,6 +1124,12 @@ int kai_daily_count(const char *date, char kind);
  * and count, or 0 when nothing meaningful was stopped today. */
 int kai_daily_top(char *top, size_t tn, int *count);
 int kai_daily_top_in(const char *log, char *top, size_t tn, int *count);
+/* preview.3: today's (local date) kai-mask records in the audit log (rule
+ * "env_values", detail "<N> values hidden: NAME1, ..."): *values = the sum of
+ * N, *commands = the number of records. Returns 1 if the log was read.
+ * Cached on the log's size and time. */
+int kai_masked_today(int *values, int *commands);
+int kai_masked_today_in(const char *log, int *values, int *commands);
 
 /* ---- Denial records (M0: make failure visible) ----
  * A denial's `rule` field carries a REASON CODE from this controlled

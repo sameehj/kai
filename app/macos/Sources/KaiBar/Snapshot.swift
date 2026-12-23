@@ -67,7 +67,7 @@ enum Snapshot {
         }
         UserDefaults.standard.set(SettingsPage.general.rawValue, forKey: "settingsPage")
         render(SettingsView(), width: 1100, height: 760, name: "settings-general")
-        UserDefaults.standard.set(SettingsPage.internet.rawValue, forKey: "settingsPage")
+        UserDefaults.standard.set(SettingsPage.protection.rawValue, forKey: "settingsPage")
         render(SettingsView(), width: 1100, height: 1100, name: "internet")
         UserDefaults.standard.set(saved, forKey: "settingsPage")
         exit(0)

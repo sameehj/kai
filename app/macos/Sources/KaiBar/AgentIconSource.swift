@@ -2,13 +2,19 @@
 //
 // 0.5: where an agent's logo comes from, in order: the icon of the agent's
 // own installed app, else the official mark bundled in Assets.xcassets
-// (sources in THIRD_PARTY_NOTICES.md). Never initials or a text tile.
+// (sources and licences in THIRD_PARTY_NOTICES.md), else (preview.3) a
+// neutral terminal icon. Never initials, a text tile or Kai's logo.
 // Foundation only: compiled into the app tests (AgentIcon.swift draws it).
 import Foundation
 
 enum AgentIconSource: Equatable {
     case app(URL)
     case bundled(String)
+    /// preview.3: an agent with no app and no bundled mark: a terminal symbol.
+    case neutral
+
+    /// The SF Symbol drawn for `.neutral`.
+    static let neutralSymbol = "terminal"
 
     /// The installed apps whose icon stands for the agent, most specific first.
     static func bundleIDs(_ agent: String) -> [String] {
@@ -20,13 +26,14 @@ enum AgentIconSource: Equatable {
         }
     }
 
-    /// The bundled official mark (Assets.xcassets).
-    static func bundledName(_ agent: String) -> String {
+    /// The bundled official mark (Assets.xcassets), when its licence allows
+    /// shipping it; nil for any other agent (never Kai's logo).
+    static func bundledName(_ agent: String) -> String? {
         switch agent {
         case "claude": return "AgentClaude"
         case "cursor": return "AgentCursor"
         case "codex": return "AgentOpenAI"
-        default: return "KaiLogo"
+        default: return nil
         }
     }
 
@@ -39,6 +46,6 @@ enum AgentIconSource: Equatable {
     /// `installed(bundleID)` is the app's URL when it's installed (NSWorkspace).
     static func resolve(_ agent: String, installed: (String) -> URL?) -> AgentIconSource {
         for id in bundleIDs(agent) { if let u = installed(id) { return .app(u) } }
-        return .bundled(bundledName(agent))
+        return bundledName(agent).map { .bundled($0) } ?? .neutral
     }
 }
