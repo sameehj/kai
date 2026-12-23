@@ -11,7 +11,7 @@ import Foundation
 import SwiftUI
 import KaiCore
 
-struct AnsweredProgram: Codable, Equatable {
+struct AnsweredRecord: Codable, Equatable {
     var path: String
     var name: String
     var answer: String      // "agent" | "not-agent"
@@ -21,9 +21,9 @@ struct AnsweredProgram: Codable, Equatable {
 enum AIServiceQuestion {
     static var answersPath: String { String(cString: kai_home()) + "/registry/answered-programs.json" }
 
-    static func answers() -> [AnsweredProgram] {
+    static func answers() -> [AnsweredRecord] {
         guard let d = FileManager.default.contents(atPath: answersPath),
-              let a = try? JSONDecoder().decode([AnsweredProgram].self, from: d) else { return [] }
+              let a = try? JSONDecoder().decode([AnsweredRecord].self, from: d) else { return [] }
         return a
     }
 
@@ -43,7 +43,7 @@ enum AIServiceQuestion {
     }
 
     /// Programs to ask about, newest first: recorded, not answered, one each.
-    static func pending(_ events: [AuditEvent], answered: [AnsweredProgram]) -> [String] {
+    static func pending(_ events: [AuditEvent], answered: [AnsweredRecord]) -> [String] {
         let done = Set(answered.map(\.path))
         var seen = Set<String>(), out: [String] = []
         for e in events.reversed() where e.source == "network" && e.rule == "ai_service_program" {
@@ -58,7 +58,7 @@ enum AIServiceQuestion {
     /// Record the answer (once per program, ever).
     static func remember(_ exe: String, answer: String) {
         var a = answers().filter { $0.path != exe }
-        a.append(AnsweredProgram(path: exe, name: name(of: exe), answer: answer, ts: Int(Date().timeIntervalSince1970)))
+        a.append(AnsweredRecord(path: exe, name: name(of: exe), answer: answer, ts: Int(Date().timeIntervalSince1970)))
         if let d = try? JSONEncoder().encode(a) {
             let dir = (answersPath as NSString).deletingLastPathComponent
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
