@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: universal CLI
-        run: make CC="cc -arch x86_64 -arch arm64" && make test-gate
+        run: make CC="cc -arch x86_64 -arch arm64" && make test-gate && make test-app
       - name: menu-bar app (universal)
         run: |
           brew install xcodegen
