@@ -5,37 +5,25 @@
 
   # Kai
 
-  ### Let your AI agents work. Stay in control.
+  ### Kai keeps your keys and passwords away from your AI agents.
 
-  **See what your coding agents are doing. Stop risky tool calls. Keep your workflow.**
+  **Your agents can use your `.env` without seeing the values: Claude Code · Codex.**
 
-  **Designed for Zero Trust · Zero Wrappers · Zero Friction**  
-  *Built for freedom.*
+  **Designed for Zero Trust · Zero Friction · Zero Exposure**
 
-  **0.5.1-preview.1 · macOS 13+ · Claude Code · Codex · Cursor · Open source**
+  **2.0.0-preview.3 · macOS 13+ · Open source**
 </div>
 
-Kai is a **local guardrail for AI coding agents**. It connects through supported agent hooks, shows recorded actions by agent and project, explains stops, and lets you ask questions about the evidence — without requiring a special command to launch your agents.
+Kai runs on your Mac. Its Files protection (a macOS Endpoint Security extension) stops agents from opening your keys, logins and `.env` files; the agent's commands still get the real `.env` values through `kai-mask`, which hides them in what the agent sees. In Claude Code that happens by itself; in any other agent, `kai run -- <command>` and `kai show <file>` do the same, and Kai tells each agent so.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/now-dark.png" />
-    <img src="assets/screenshots/now.png" width="820" alt="Kai's Now page: two Claude Code sessions (acme-web and api-server) working, with what each is doing, counts of reads, edits and commands, and a line saying Kai stopped Claude Code reading .env; an idle Cursor session with one stop below." />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/preview3/mini-dark.png" />
+    <img src="docs/screenshots/preview3/mini-light.png" width="420" alt="Kai's mini window: Protecting your secrets. Files: On · Internet: Recording. Today: values hidden and stops. The agents Kai protects. (Fake data.)" />
   </picture>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/activity-dark.png" />
-    <img src="assets/screenshots/activity.png" width="400" alt="Kai's Activity timeline, All filter, grouped by session: rows labelled Agent asked to read, write or run, temporary files grouped into one row, and a Stopped row: Kai stopped Claude Code reading .env." />
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/ask-dark.png" />
-    <img src="assets/screenshots/ask.png" width="400" alt="Ask Kai with the Qwen 0.8B model chip: answers to What did Claude Code do in acme-web today? and Why was the .env read stopped?, each with its Based on footer." />
-  </picture>
-</p>
-
-> **Security boundary:** Kai is **not a sandbox**. It can stop supported tool calls *when they pass through an agent's hooks*. It does not control every action a process can take, including a script the agent writes and runs. Internet mode in **0.5.1-preview.1 observes connections; it does not block them**. See [coverage](docs/COVERAGE.md) and [known escapes](docs/ESCAPES.md).
+> **Limits:** a script can disguise a value before printing it, and Kai won't recognize it. Programs you run can read `.env`, so use test keys where you can. An unknown agent that hides itself counts as you. Internet connections are recorded, not blocked. Kai is not a sandbox. See [coverage](docs/COVERAGE.md) and [known escapes](docs/ESCAPES.md).
 
 ## Why Kai
 
