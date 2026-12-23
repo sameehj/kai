@@ -110,7 +110,7 @@ test-gate: kai tests/cli/kai-test
 	$(MAKE) test-mask
 
 # App-model tests (Swift) and the release scripts' tests.
-test-app: kai
+test-app: kai tests/cli/kai-test
 	sh tests/app/run_app_tests.sh
 	sh tests/release/run_release_env_tests.sh
 	sh tests/release/run_sign_tests.sh
