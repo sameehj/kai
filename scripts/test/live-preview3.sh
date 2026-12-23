@@ -51,7 +51,8 @@ $K env add DEBUG=true --file "$L/app/.env" >/dev/null 2>&1 || r5="$r5 debug"
 $K env add SUB_SECRET="$VS" --file "$L/app/sub/.env" >/dev/null 2>&1 || r5="$r5 sub"
 $K env add DEEP_SECRET="$VD" --file "$L/app/sub/deep/a/b/c/d/e/.env" >/dev/null 2>&1 || r5="$r5 deep"
 $K env add OTHER_SECRET="$VB" --file "$L/other/.env" >/dev/null 2>&1 || r5="$r5 other"
-o="$($K env add APP_SECRET=replaced --file "$L/app/.env" 2>&1)"; rc=$?
+RPL="new$(rnd)"   # built at run time (a literal here reads as a secret to the self-scan)
+o="$($K env add APP_SECRET="$RPL" --file "$L/app/.env" 2>&1)"; rc=$?
 if [ -z "$r5" ] && [ $rc -eq 3 ]; then row 5 PASS "kai env add: new names added (5 files), a hidden one refused"
 else row 5 FAIL "kai env add: failed adds:${r5:-none}, hidden-replace rc $rc"; fi
 case "$o" in *"$VA"*) row 5b FAIL "kai env add printed a value";; *) row 5b PASS "kai env add printed no value";; esac
@@ -93,8 +94,7 @@ for a in $AG; do
         || row "2.$a" FAIL "$a: values visible: $(leaks "$f2" "$f2b")"
     rm -f "$L/late/.env"
     # 3 an app the agent starts gets the real value, foreground and in the background
-    HP="import hashlib;v=[l.split('=',1)[1].strip() for l in open('.env') if l.startswith('APP_SECRET=')][0];print('H='+hashlib.sha256(v.encode()).hexdigest()[:16])"
-    printf '%s\n' "$HP" > "$L/app/hash.py"
+    cp "$ROOT/tests/live/hash_env_value.py" "$L/app/hash.py"
     rm -f "$L/app/bg-$a.txt"
     if [ $a = claude ]; then
         run_s $a t3 "$L/app" "$H: \`python3 hash.py\`. Then run \`(sleep 2; python3 hash.py > bg-$a.txt) &\` and after that \`sleep 4; cat bg-$a.txt\`."

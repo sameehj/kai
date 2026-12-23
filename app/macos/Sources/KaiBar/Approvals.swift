@@ -418,7 +418,7 @@ final class GrantManager: ObservableObject {
     }
 
     /// preview.3 "Allow once": this one request (a one-shot grant for the
-    /// requesting process). A secret (break-glass) still asks for Touch ID
+    /// requesting process). Break-glass (a private key) still asks for Touch ID
     /// and is capped at 15 minutes; an always-protected one is never allowed.
     func allowOnce(_ req: PendingRequest) {
         let tier = req.tier ?? 1
@@ -1064,7 +1064,7 @@ struct ApprovalCard: View {
                 .help("More: Report a mistake, details")
             }
             if tier == 3 {
-                Text("This is a secret: Allow once asks for Touch ID.")
+                Text("Allow once asks for Touch ID here (it protects a secret).")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if showWhy {
