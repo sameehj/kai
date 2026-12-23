@@ -331,6 +331,58 @@ static void test_agents(void) {
           "Apple CursorUIViewService is not Cursor");
     const char *vim_argv[] = {"vim", "notes.txt"};
     CHECK(!kai_agent_match(p, "/usr/bin/vim", vim_argv, 2, "", name, sizeof name), "vim is not an agent");
+    /* Bundled (generated) list: never a user's own tool. */
+    static const char *const user_exes[] = {
+        "/bin/zsh", "/bin/bash", "/bin/sh", "/usr/bin/git", "/usr/bin/ssh",
+        "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/local/bin/node",
+        "/opt/homebrew/bin/node", "/usr/bin/python3", "/opt/homebrew/bin/python3",
+        "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+        "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+        "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/"
+        "Contents/MacOS/Code Helper",
+        "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+    };
+    static const char *const user_argvs[][3] = {
+        {"-zsh", NULL, NULL}, {"bash", "-c", "ls"}, {"git", "status", NULL},
+        {"ssh", "host", NULL}, {"gh", "pr", "list"}, {"node", "/Users/u/app/server.js", NULL},
+        {"python3", "/Users/u/project/agent.py", NULL}, {"pi", NULL, NULL},
+        {"code", "/Users/u/project", NULL}, {"/usr/local/bin/code", ".", NULL},
+        {"node", "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js", "install"},
+    };
+    kai_policy *bare = P("");
+    int clean = 1;
+    for (size_t e = 0; e < sizeof user_exes / sizeof user_exes[0]; e++)
+        for (size_t a = 0; a < sizeof user_argvs / sizeof user_argvs[0]; a++) {
+            int n = 0;
+            while (n < 3 && user_argvs[a][n]) n++;
+            if (kai_agent_match(bare, user_exes[e], user_argvs[a], n, "", name, sizeof name)) {
+                printf("    user tool matched as %s: %s %s\n", name, user_exes[e], user_argvs[a][0]);
+                clean = 0;
+            }
+        }
+    CHECK(clean, "no agent rule matches a user's own tools");
+    const char *pi_argv[] = {"node", "/opt/homebrew/lib/node_modules/@earendil-works/"
+                                     "pi-coding-agent/dist/bundle/cli.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", pi_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "pi") == 0, "Pi's package path is pi");
+    const char *pi_old_argv[] = {"node", "/Users/u/.npm/_npx/1a/node_modules/@mariozechner/"
+                                         "pi-coding-agent/dist/cli.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", pi_old_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "pi") == 0, "Pi's old package path is pi");
+    const char *acp_argv[] = {"node", "/Users/u/.npm/_npx/2b/node_modules/@agentclientprotocol/"
+                                      "claude-agent-acp/dist/index.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", acp_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "claude") == 0, "claude-agent-acp adapter is claude");
+    const char *piacp_argv[] = {"node", "/Users/u/.npm/_npx/3c/node_modules/pi-acp/dist/index.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", piacp_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "pi") == 0, "pi-acp adapter is pi");
+    CHECK(kai_agent_env_tag("CLAUDECODE") && strcmp(kai_agent_env_tag("CLAUDECODE"), "claude") == 0,
+          "env tag CLAUDECODE is claude");
+    CHECK(kai_agent_env_tag("AI_AGENT") && kai_agent_env_tag("AI_AGENT")[0] == '\0',
+          "env tag AI_AGENT is a generic agent");
+    CHECK(kai_agent_env_tag("HOME") == NULL, "HOME is not an env tag");
+    kai_policy_free(bare);
     int apid = 0;
     CHECK(kai_process_agent(p, (int)getpid(), name, sizeof name, &apid) &&
           strcmp(name, "selftest") == 0 && apid == (int)getpid(), "live process matched by argv");

@@ -135,6 +135,18 @@ static const struct {
     {"zed", "exe", "*/bin/zed"},
 };
 
+/* Bundled list generated from the ACP registry and @vercel/detect-agent by
+ * scripts/agents/build_agent_list.py (static; never fetched at runtime). */
+#include "agent_list_gen.h"
+
+const char *kai_agent_env_tag(const char *var) {
+    if (!var) return NULL;
+    for (size_t i = 0; i < sizeof AGENT_ENV_TAGS / sizeof AGENT_ENV_TAGS[0]; i++)
+        if (strcmp(AGENT_ENV_TAGS[i].var, var) == 0)
+            return AGENT_ENV_TAGS[i].agent ? AGENT_ENV_TAGS[i].agent : "";
+    return NULL;
+}
+
 /* Agent product catalog: maps a recognized agent name to its KIND (how Kai
  * finds its sessions) and whether Kai has a hook integration for it. `verified`
  * is 1 only for entries checked against an installed copy. Shipped with Kai; a
@@ -830,6 +842,17 @@ static kai_policy *parse(const char *text, const char *source, char *err,
         kai_strlcpy(p->agents[p->nagents].name, BUILTIN_AGENTS[i].name, sizeof p->agents[0].name);
         kai_strlcpy(p->agents[p->nagents].kind, BUILTIN_AGENTS[i].kind, sizeof p->agents[0].kind);
         p->agents[p->nagents++].pattern = strdup(BUILTIN_AGENTS[i].pattern);
+    }
+    /* Then the generated list, minus any pattern a builtin already has. */
+    for (size_t i = 0; i < sizeof GENERATED_AGENTS / sizeof GENERATED_AGENTS[0] &&
+                       p->nagents < KAI_MAX_LIST; i++) {
+        int dup = 0;
+        for (size_t j = 0; j < sizeof BUILTIN_AGENTS / sizeof BUILTIN_AGENTS[0] && !dup; j++)
+            dup = strcmp(GENERATED_AGENTS[i].pattern, BUILTIN_AGENTS[j].pattern) == 0;
+        if (dup) continue;
+        kai_strlcpy(p->agents[p->nagents].name, GENERATED_AGENTS[i].name, sizeof p->agents[0].name);
+        kai_strlcpy(p->agents[p->nagents].kind, GENERATED_AGENTS[i].kind, sizeof p->agents[0].kind);
+        p->agents[p->nagents++].pattern = strdup(GENERATED_AGENTS[i].pattern);
     }
     for (size_t i = 0; i < sizeof BUILTIN_EGRESS / sizeof BUILTIN_EGRESS[0] &&
                        p->negress < KAI_MAX_LIST; i++)
