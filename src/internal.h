@@ -221,6 +221,8 @@ struct cJSON *kai_envmask_posttool_mask(const struct cJSON *root, const char *so
 int kai_cmd_env(int argc, char **argv);       /* kai env add NAME=value */
 int kai_cmd_run(int argc, char **argv);       /* preview.3: kai run -- <command> */
 int kai_cmd_show(int argc, char **argv);      /* preview.3: kai show <file> */
+int kai_stop_note(const char *agent, long long since, char *out, size_t n);   /* since 0: the last 2 minutes */
+int kai_cmd_stop_note(int argc, char **argv);   /* kai-mask, after a `kai run` that Kai stopped something in */
 int kai_cmd_mask_record(int argc, char **argv);   /* preview.3: kai-mask's record of what it hid */
 int kai_envmask_kai_command(const char *cmd);  /* kai run / show / env add: Kai's own way to .env */
 int kai_envmask_is_env_rule(const char *rule);

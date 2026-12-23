@@ -371,9 +371,8 @@ struct MenuView: View {
     /// preview.3: today's stops, one sentence each; repeats of the same stop
     /// are one row with a count. Each opens its decision in the Kai window.
     @ViewBuilder private var recentStops: some View {
-        let groups = StopGrouping.group(ActivityFeed.stops(model.events, workspace: nil)) {
-            "\($0.agentKey)|\($0.rule)|\($0.target ?? "")"
-        }
+        let groups = StopGrouping.group(ActivityFeed.stops(model.events, workspace: nil).filter { $0.background != true },
+                                        tries: \.tries, key: ActivityFeed.stopKey)
         if !groups.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(groups.prefix(3).enumerated()), id: \.offset) { _, g in

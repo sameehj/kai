@@ -234,6 +234,20 @@ Added by hand for 2.0.0-preview.3 (the escape suite can't regenerate this file f
 | An agent that removes its own name tags from its children's environment | Counts as you, unless a rule or the bundled list names it |
 | A program that talks to an AI service through an unlisted host, a proxy or another port | Not asked about |
 | Cursor's agent runs commands in an interactive shell without its `CURSOR_AGENT` tag | Those commands count as you in Files protection (Cursor's hooks still check them). A terminal you open in Cursor counts as you |
+| In Windsurf, Kiro or Zed, an agent uses an interactive terminal | It **may count as you** in Files protection |
 | Search, file, web and MCP results in Claude Code | Known `.env` values and token formats hidden (Grep, Glob, Read, WebFetch, WebSearch, MCP). Other tools, images, PDFs and notebooks: not covered |
 | Tool results in Codex | Not covered (its hooks can't replace a result yet) |
 | MCP results in Cursor | Hidden (from Cursor's documentation; not tested live). Its other tools: not covered |
+
+## False stops and a busy Mac (2.0.0-preview.4)
+
+Added by hand. Decisions are unit-tested (`tests/preview4_tests.c`, `tests/hooks/run_stop_note_tests.sh`, `tests/mask/`); the live rows come from `scripts/test/live-preview4.sh`.
+
+| What | Result |
+|---|---|
+| An agent reads `.env` while the safety valve or a missing app has Kai recording only | Denied (preview.3: **shown**) |
+| A project so large that `kai-mask` can't look through all of it | The `.env` files in the working folder and up to the git root are always hidden. One deeper that wasn't reached is denied |
+| A command run by Claude Code, or another agent, reads or changes `~/.claude/sessions/*.key` | Denied. Only the signed Claude Code program may |
+| Another agent changes `~/.codex` configuration, hooks, login, rules, instructions, skills, plugins, prompts, agents, automations, shell snapshots or program files | Denied |
+| Codex, or a command it runs, changes `~/.codex/packages` | **Allowed**: Codex's updater is a shell script run by Codex, and Kai can't tell the two apart. A changed Codex program loses its signature, and with it the rights Kai gives Codex |
+| An agent changes `~/.codex` sessions, logs, caches or memories | **Allowed** (working state) |

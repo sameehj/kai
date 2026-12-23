@@ -298,6 +298,7 @@ final class StorageClient {
         pausedStorage = kai_wall_paused("storage", now) != 0
         lock.lock(); let dm = deadlineMisses; lock.unlock()
         refreshLifecycle(now: now, deadlineMissesTotal: dm)
+        flushRepeats(now: now)
         #if KAI_STORAGE_ENFORCE
         // Refresh the paused-session set from the current sessions (bounded file
         // reads, off the hot path — authorize() only consults the cached set).
@@ -1319,10 +1320,13 @@ final class StorageClient {
                     // Phase A item 3: every block gets a card, never a dead end.
                     // Built-in control paths cannot be granted, so theirs is a
                     // never-tier (4) "Always protected" card with no allow button.
-                    requestApproval(proc, path: p, agent: agent, opStr: grantOp, rule: reason)
+                    // preview.4: no card when nobody is waiting (an agent's updater).
+                    if !isBackgroundStop(proc, sid: stopSession(proc)) {
+                        requestApproval(proc, path: p, agent: agent, opStr: grantOp, rule: reason)
+                    }
                     #endif
                     dlog("BLOCK \(eventOp) \(agent) pid \(pid(proc)) \(p) (\(reason))")
-                    audit(decision: "block", agent: agent, op: eventOp, path: p, why: reason)
+                    audit(decision: "block", agent: agent, op: eventOp, path: p, why: reason, proc: proc)
                     return false
                 }
                 dlog("would-block \(eventOp) \(agent) pid \(pid(proc)) \(p) (\(reason)) [mode=\(modeName)]")
@@ -1567,7 +1571,7 @@ final class StorageClient {
                     kai_sw_fingerprint(0, "security " + (service ?? "-i"), &fp, fp.count)
                     let fps = "keychain-item:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
                     let item = owner.isEmpty ? "a Keychain item" : "\(owner)'s login"
-                    sliceRecord(who: who, identity: String(cString: identity), op: "exec", fingerprint: fps,
+                    sliceRecord(proc, who: who, identity: String(cString: identity), op: "exec", fingerprint: fps,
                                 text: "\(procName) let security use \(item) (\(String(cString: kcWhy))). Recorded, not stopped.",
                                 notify: false, decision: "log")
                     return true
@@ -1595,11 +1599,11 @@ final class StorageClient {
             let fpStr = fpKind + ":" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
             let id = String(cString: identity)
             if eff != Int32(KAI_STORAGE_BLOCK.rawValue) || paused {
-                sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr,
+                sliceRecord(proc, who: who, identity: id, op: "exec", fingerprint: fpStr,
                             text: text + (paused ? " (Kai paused)" : ""), notify: false, decision: "would-block")
                 return true
             }
-            sliceRecord(who: who, identity: id, op: "exec", fingerprint: fpStr, text: text, notify: true, decision: "block")
+            sliceRecord(proc, who: who, identity: id, op: "exec", fingerprint: fpStr, text: text, notify: true, decision: "block")
             return false
         }
     }
@@ -1774,6 +1778,12 @@ final class StorageClient {
             if owner < 0 && (cls.category == Int32(KAI_SW_AI_LOGIN) || cls.category == Int32(KAI_SW_AGENT_SETTINGS)) {
                 owner = kai_sw_login_owner_pid(home, pid(proc), exe, sid, team, csValid)
             }
+            // preview.4: Codex's updater runs sh, mkdir, ... in ~/.codex/packages
+            var chain: Int32 = 0
+            if cls.helpers != 0 && swOp != Int32(KAI_SW_OP_READ) {
+                lock.lock(); let pol = policy; lock.unlock()
+                chain = kai_sw_chain_agent_pid(pol, pid(proc))
+            }
             let subjAttr = attr, subjSystem = system, subjOwner = max(owner, 0)
             let allowed = kai_sw_identity_listed(allowList, identity)
             let pssh = kai_sw_platform_ssh(sid, platform, exe)
@@ -1789,6 +1799,7 @@ final class StorageClient {
                 subj.exe = ex; subj.signing_id = sg; subj.team = tm; subj.script = scr.isEmpty ? nil : sc
                 subj.cs_valid = csValid; subj.platform = platform; subj.groups_off = groupsOff
                 subj.file_key_material = keyMaterial
+                subj.chain_agent = chain
                 subj.via_mask = viaMask
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
@@ -1813,7 +1824,7 @@ final class StorageClient {
                 continue
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {
-                sliceRecord(who: who, identity: identity, op: op, fingerprint: fp, text: text,
+                sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp, text: text,
                             notify: decision.notify != 0, decision: "log")
                 continue
             }
@@ -1825,12 +1836,12 @@ final class StorageClient {
             let softened = ro && kai_valve_critical(decision.category) == 0
             if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) || softened {
                 let why = pausedStorage ? " (Kai paused)" : softened ? " (recording only for now)" : ""
-                sliceRecord(who: who, identity: identity, op: op, fingerprint: fp,
+                sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp,
                             text: text + why, notify: false, decision: "would-block")
                 continue
             }
             dlog("SLICE-BLOCK \(op) \(who) pid \(pid(proc)) \(fp)")
-            sliceRecord(who: who, identity: identity, op: op, fingerprint: fp, text: text,
+            sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp, text: text,
                         notify: decision.notify != 0, decision: "block")
             return false
         }
@@ -1839,19 +1850,82 @@ final class StorageClient {
 
     /// One structured record per slice decision: the fingerprint (category +
     /// SHA-256 prefix), never the path or the file's contents. Allowed-and-
-    /// recorded events are deduped per identity + fingerprint for 10 minutes.
-    private func sliceRecord(who: String, identity: String, op: String, fingerprint: String, text: String,
-                             notify: Bool, decision: String) {
+    /// recorded events are deduped per identity + fingerprint for 10 minutes;
+    /// a repeated stop is counted (recordStop).
+    private func sliceRecord(_ proc: UnsafeMutablePointer<es_process_t>, who: String, identity: String, op: String,
+                             fingerprint: String, text: String, notify: Bool, decision: String) {
+        let reasonCode = who.hasPrefix("unattributed") ? KAI_REASON_UNATTRIBUTED : KAI_REASON_PROTECTED
+        if decision == "block" {
+            recordStop(proc, who: who, op: op, target: fingerprint, rule: fingerprint, reason: reasonCode,
+                       text: notify ? text : text + " (recorded)", identity: identity)
+            return
+        }
         let k = decision + "|" + identity + "|" + fingerprint
         lock.lock()
-        if decision != "block", let t = sliceRecordSeen[k], Date().timeIntervalSince(t) < 600 { lock.unlock(); return }
+        if let t = sliceRecordSeen[k], Date().timeIntervalSince(t) < 600 { lock.unlock(); return }
         if sliceRecordSeen.count > 4096 { sliceRecordSeen.removeAll() }
         sliceRecordSeen[k] = Date()
         lock.unlock()
-        let reasonCode = who.hasPrefix("unattributed") ? KAI_REASON_UNATTRIBUTED : KAI_REASON_PROTECTED
         kai_denial_audit_ex("storage", who, decision, fingerprint, op, reasonCode, fingerprint,
                             notify ? text : text + " (recorded)", nil, identity)
         giveAuditToUser()
+    }
+
+    /// preview.4: one record per distinct stop (agent, session, file, op), then
+    /// a count after a minute and every 10 minutes (kai_repeat_note).
+    private var repeats = kai_repeats()
+    private var repeatWriters: [String: (Int32) -> Void] = [:]   // id -> writes its count
+    private func recordStop(_ proc: UnsafeMutablePointer<es_process_t>, who: String, op: String, target: String,
+                            rule: String, reason: String, text: String, identity: String) {
+        let sid = stopSession(proc)
+        let key = [who, sid, op, target].joined(separator: "|")
+        var more: Int32 = 0
+        lock.lock()
+        let turn = kai_repeat_note(&repeats, key, Int64(Date().timeIntervalSince1970), &more)
+        lock.unlock()
+        guard turn != 0 else { return }
+        let background = isBackgroundStop(proc, sid: sid)
+        let write: (Int32) -> Void = { [weak self] n in
+            kai_denial_audit_repeat("storage", who, "block", target, op, reason, rule, text,
+                                    sid.isEmpty ? nil : sid, identity.isEmpty ? nil : identity, n, background ? 1 : 0)
+            self?.giveAuditToUser()
+        }
+        var id = [CChar](repeating: 0, count: 40)
+        kai_repeat_id(key, &id, id.count)
+        lock.lock()
+        if repeatWriters.count > 1024 { repeatWriters.removeAll() }
+        repeatWriters[String(cString: id)] = write
+        lock.unlock()
+        write(more)
+    }
+
+    /// Counted repeats whose turn has come (once per health tick).
+    private func flushRepeats(now: Int64) {
+        var id = [CChar](repeating: 0, count: 40)
+        var more: Int32 = 0
+        while true {
+            lock.lock()
+            let due = kai_repeat_due(&repeats, now, &id, id.count, &more) == 1
+            let write = due ? repeatWriters[String(cString: id)] : nil
+            lock.unlock()
+            guard due else { return }
+            write?(more)
+        }
+    }
+
+    private func stopSession(_ proc: UnsafeMutablePointer<es_process_t>) -> String {
+        #if KAI_STORAGE_ENFORCE
+        return sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7)).sid
+        #else
+        return ""
+        #endif
+    }
+
+    /// An agent's background process, with no tool call waiting for it.
+    private func isBackgroundStop(_ proc: UnsafeMutablePointer<es_process_t>, sid: String) -> Bool {
+        if !sid.isEmpty && kai_session_busy(sid, Int64(Date().timeIntervalSince1970)) != 0 { return false }
+        lock.lock(); let pol = policy; lock.unlock()
+        return kai_pid_in_background(pol, pid(proc)) == 1
     }
 
     /// Root writes the audit log; hand it back to the console user (as audit() does).
@@ -1980,7 +2054,13 @@ final class StorageClient {
         if let pwent = getpwuid(uid), let home = pwent.pointee.pw_dir { setenv("HOME", home, 1) }
     }
 
-    private func audit(decision: String, agent: String, op: String, path: String, why: String) {
+    private func audit(decision: String, agent: String, op: String, path: String, why: String,
+                       proc: UnsafeMutablePointer<es_process_t>? = nil) {
+        if decision == "block", let proc {
+            recordStop(proc, who: agent, op: op, target: path, rule: why, reason: KAI_REASON_PROTECTED,
+                       text: "agent \(op) of a protected file", identity: "")
+            return
+        }
         // Structured denial record: reason code "protected_resource" in `rule`,
         // the matched protect rule in `match`, and the actual path in `target` --
         // so the Activity view and `kai why` show WHICH file and WHY, and the

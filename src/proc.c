@@ -484,6 +484,39 @@ static int lineage_collect_raw(const kai_policy *p, int pid, kai_lineage_node *o
     return n;
 }
 
+int kai_sw_chain_agent_pid(const kai_policy *p, int pid) {
+    kai_lineage_node nodes[32];
+    int complete = 0;
+    int n = kai_lineage_collect(p, pid, nodes, 32, &complete);
+    for (int i = 0; i < n; i++) {
+        if (!nodes[i].is_agent) continue;
+        char ident[200];
+        if (!nodes[i].cs_valid && kai_pid_code_identity(nodes[i].pid, ident, sizeof ident)) {
+            char *sp = strstr(ident, " ("), *e = sp ? strchr(sp, ')') : NULL;
+            if (sp && e) {
+                *sp = '\0'; *e = '\0';
+                kai_strlcpy(nodes[i].signing_id, ident, sizeof nodes[i].signing_id);
+                kai_strlcpy(nodes[i].team, sp + 2, sizeof nodes[i].team);
+                nodes[i].cs_valid = 1;
+            }
+        }
+        return kai_sw_chain_agent(nodes, i + 1);
+    }
+    return KAI_AI_NONE;
+}
+
+int kai_pid_in_background(const kai_policy *p, int pid) {
+    kai_lineage_node nodes[32];
+    int complete = 0, tty = 0;
+    int n = kai_lineage_collect(p, pid, nodes, 32, &complete);
+#ifdef __APPLE__
+    struct proc_bsdinfo bi;
+    if (n > 0 && proc_pidinfo(nodes[n - 1].pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) == (int)sizeof bi)
+        tty = bi.e_tdev != (uint32_t)-1 && bi.e_tdev != 0;
+#endif
+    return kai_stop_in_background(nodes, n, complete, tty);
+}
+
 /* The AI agent whose login file pid owns (kai_sw_login_owner), reading its
  * argv only when exe is a node and resolving the script argument, so a symlink
  * like /usr/local/bin/gemini counts as the package's entry script. */

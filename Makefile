@@ -101,6 +101,9 @@ tests/cli/kai-test: $(CORE) $(APP) include/kai.h src/internal.h src/kai_commit.h
 # The slow or environment-bound suites (escape, coverage, corpus, gateway, TLS,
 # cli, regress, postinstall) run nightly and on demand: `make test`.
 test-gate: kai tests/cli/kai-test
+	$(CC) $(CFLAGS) -o tests/preview4_tests tests/preview4_tests.c $(CORE) $(LDLIBS)
+	./tests/preview4_tests
+	sh tests/hooks/run_stop_note_tests.sh ./kai
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests
 	$(CC) $(CFLAGS) -DKAI_RELEASE -o tests/network/release_egress tests/network/release_egress.c $(CORE) $(LDLIBS)
@@ -119,6 +122,9 @@ test-app: kai tests/cli/kai-test
 	sh tests/release/run_release_guard_tests.sh
 
 test: kai tests/cli/kai-test
+	$(CC) $(CFLAGS) -o tests/preview4_tests tests/preview4_tests.c $(CORE) $(LDLIBS)
+	./tests/preview4_tests
+	sh tests/hooks/run_stop_note_tests.sh ./kai
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests
 	$(CC) $(CFLAGS) -DKAI_RELEASE -o tests/network/release_egress tests/network/release_egress.c $(CORE) $(LDLIBS)

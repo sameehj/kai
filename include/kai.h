@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "2.0.0-preview.3"
+#define KAI_VERSION "2.0.0-preview.4"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -1107,6 +1107,8 @@ typedef struct {
     const char *cwd;
     const char *identity; /* the agent's verified signing identity, if known */
     const char *decision_id; /* Nov 1: "k-1a2b3c4d" on a denial or ask, also sent to the agent */
+    int repeats;         /* preview.4: > 0: the same stop again, this many more times */
+    int background;      /* preview.4: an agent's background process; nobody was waiting */
 } kai_audit_entry;
 /* A new decision ID ("k-" + 8 hex). */
 void kai_decision_id_new(char *out, size_t n);
@@ -1153,6 +1155,11 @@ void kai_denial_audit_ex(const char *source, const char *agent, const char *deci
                          const char *resource, const char *op, const char *reason_code,
                          const char *matched_rule, const char *detail,
                          const char *session, const char *identity);
+/* preview.4: the same with a repeat count and the background mark. */
+void kai_denial_audit_repeat(const char *source, const char *agent, const char *decision,
+                             const char *resource, const char *op, const char *reason_code,
+                             const char *matched_rule, const char *detail,
+                             const char *session, const char *identity, int repeats, int background);
 void kai_denial_audit(const char *source, const char *agent, const char *decision,
                       const char *resource, const char *op, const char *reason_code,
                       const char *matched_rule, const char *detail);
@@ -1259,6 +1266,8 @@ typedef struct {
     int needs_content;      /* 2.0: *.key / *.pem: protected only if the file holds a private
                              * key. The client reads it, runs kai_pem_private_key_present and
                              * passes the answer in kai_sw_subject.file_key_material. */
+    int signed_only;        /* preview.4: only ai_agent's signed program (Claude Code's session keys) */
+    int helpers;            /* preview.4: also what ai_agent's own updater runs (kai_sw_subject.chain_agent) */
 } kai_sw_class;
 
 /* Is path in the built-in protected set for this op? Matched without letter
@@ -1324,7 +1333,38 @@ typedef struct {
      * run and the path is that file or its own temp file
      * (kai_mask_env_add_target): kai env add's one write. */
     int mask_env_write_ok;
+    /* preview.4: kai_sw_chain_agent() for a kai_sw_class.helpers path, else 0. */
+    int chain_agent;
 } kai_sw_subject;
+/* preview.4: the nearest agent above (or at) nodes[0], by verified signature
+ * (KAI_AI_*); 0 when a nearer agent is another one or can't be verified. */
+int kai_sw_chain_agent(const kai_lineage_node *nodes, int n);
+/* The same for a live pid: checks the nearest agent's signature. */
+int kai_sw_chain_agent_pid(const kai_policy *p, int pid);
+/* "claude" -> "Claude Code"; unknown: the word, capitalised. */
+void kai_agent_display_name(const char *slug, char *out, size_t n);
+/* preview.4: 1 when the stopped process belongs to an agent's background
+ * process (launchd is its parent, no terminal, not an app): nobody waits. */
+int kai_stop_in_background(const kai_lineage_node *nodes, int n, int complete, int has_tty);
+int kai_pid_in_background(const kai_policy *p, int pid);
+
+/* preview.4: the same stop again and again is one record, then a count after
+ * 1 minute, then one every 10 minutes. */
+#define KAI_REPEAT_SLOTS 256
+#define KAI_REPEAT_FIRST_S 60
+#define KAI_REPEAT_NEXT_S 600
+#define KAI_REPEAT_FORGET_S 3600
+typedef struct {
+    struct { char key[33]; long long written, last_try; int pending, writes; } e[KAI_REPEAT_SLOTS];
+} kai_repeats;
+void kai_repeats_init(kai_repeats *r);
+/* 1 = first time (write it), 2 = write it with *more tries since the last
+ * record, 0 = only counted. */
+int kai_repeat_note(kai_repeats *r, const char *key, long long now, int *more);
+/* The next counted stop whose turn to be written has come: its id
+ * (kai_repeat_id of the key) and *more tries. 1 = one, 0 = none left. */
+int kai_repeat_due(kai_repeats *r, long long now, char *id, size_t n, int *more);
+void kai_repeat_id(const char *key, char *out, size_t n);
 /* preview.3: path is target (resolved) or target.kai-tmp.<pid>. */
 int kai_mask_env_add_target(const char *target, const char *path, int pid);
 /* A .env by name (case-insensitive base), anywhere. */

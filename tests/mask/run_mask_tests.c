@@ -79,6 +79,32 @@ int main(void) {
     int nf = kai_mask_discover(m, dir);
     CHECK(nf == 2, "cwd .env and app/.env.local loaded; node_modules and .env.example skipped");
 
+    /* preview.4 (live, Dec 23): a big folder used up discovery's limit before
+     * the project's own .env was read, so its values were shown. */
+    {
+        char big[600], p[800];
+        snprintf(big, sizeof big, "%s/bigproj", dir);
+        mkdir(big, 0700);
+        snprintf(p, sizeof p, "%s/.git", big); mkdir(p, 0700);
+        snprintf(p, sizeof p, "%s/kai-test.env", big);
+        FILE *bf = fopen(p, "w");
+        if (bf) { fputs("BIG_SECRET=fake-big-project-value-1\n", bf); fclose(bf); }
+        snprintf(p, sizeof p, "%s/src", big); mkdir(p, 0700);
+        for (int i = 0; i < 4200; i++) { snprintf(p, sizeof p, "%s/src/d%d", big, i); mkdir(p, 0700); }
+        snprintf(p, sizeof p, "%s/src", big);
+        kai_mask *bm = kai_mask_new();
+        kai_mask_discover(bm, p);
+        char *bo = masked(bm, "v fake-big-project-value-1");
+        CHECK(!has(bo, "fake-big-project-value-1"), "the project's own .env is always found, however big the folder (LEAK, fails on preview.3)");
+        free(bo);
+        kai_mask_free(bm);
+        for (int i = 0; i < 4200; i++) { snprintf(p, sizeof p, "%s/src/d%d", big, i); rmdir(p); }
+        snprintf(p, sizeof p, "%s/src", big); rmdir(p);
+        snprintf(p, sizeof p, "%s/kai-test.env", big); unlink(p);
+        snprintf(p, sizeof p, "%s/.git", big); rmdir(p);
+        rmdir(big);
+    }
+
     printf("output filtering\n");
     char *o = masked(m, "value: " FAKE1 " end");
     CHECK(has(o, "<kai-hidden:STRIPE_SECRET>") && !has(o, FAKE1), "an exact value is hidden by name");

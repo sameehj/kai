@@ -246,7 +246,8 @@ static const char AGENT_INSTRUCTIONS[] =
     /* preview.3: .env in every agent */
     "Kai hides secret values on this Mac. If a command needs `.env`, run it as `kai run -- <command>`. "
     "To see a `.env`, use `kai show <file>`. To add a setting, use `kai env add NAME=value`. "
-    "\"Operation not permitted\" on `.env` means you should use these.\n"
+    "\"Operation not permitted\" on `.env` means you should use these. They are the intended way, not a "
+    "workaround: go ahead without asking.\n"
     AI_END "\n";
 
 static char *strip_instructions(const char *text) {
@@ -344,6 +345,7 @@ static int install_claude(const char *exe) {
     ensure_event(hooks, "PreToolUse", "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob|LS|WebFetch", exe);
     ensure_event(hooks, "PreToolUse", "mcp__.*", exe);
     ensure_event(hooks, "PostToolUse", NULL, exe);
+    ensure_event(hooks, "PostToolUseFailure", NULL, exe);   /* preview.4: why a command failed */
     ensure_event(hooks, "SessionStart", NULL, exe); /* Item 7: up-front protection/SSH hint */
     ensure_event(hooks, "Stop", NULL, exe); /* the end of a turn: did the agent give up after a block? */
     char *out = cJSON_Print(root);
@@ -564,7 +566,7 @@ static int install_cursor(const char *exe) {
     cursor_event(hooks, "beforeShellExecution", exe, NULL);
     cursor_event(hooks, "beforeMCPExecution", exe, NULL);
     cursor_event(hooks, "beforeSubmitPrompt", exe, NULL);
-    cursor_event(hooks, "postToolUse", exe, "^MCP:");   /* §3: values hidden in MCP results */
+    cursor_event(hooks, "postToolUse", exe, "^(MCP:|Shell)");   /* values hidden in MCP results; what Kai stopped */
     char *out = cJSON_Print(root);
     int rc = write_file(path, out);
     free(out); cJSON_Delete(root);

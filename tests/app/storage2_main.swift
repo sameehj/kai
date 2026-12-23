@@ -18,7 +18,7 @@ print("== app: 2.0 storage wall ==")
 typealias M = StorageReadiness.Measured
 let all = M(extensionApproved: true, fullDiskAccess: true, networkFilter: true, engineRunning: true,
             policyLoaded: true, integrationsChecked: true, storageActive: true, health: "Protected")
-check(StorageReadiness.evaluate(all).header == "Your keys, logins and agent settings are protected", "all verified: exact header")
+check(StorageReadiness.evaluate(all).header == "Your keys, logins and agents' configuration are protected", "all verified: exact header")
 let paths: [WritableKeyPath<M, Bool?>] = [\.extensionApproved, \.fullDiskAccess, \.networkFilter, \.engineRunning,
                                           \.policyLoaded, \.storageActive]
 for (i, kp) in paths.enumerated() {

@@ -113,7 +113,7 @@ enum StopReason: String, CaseIterable, Equatable {
     case cloudCredential = "cloud credential"
     case envFile = ".env file"
     case aiLogin = "AI login"
-    case agentSettings = "agent settings"
+    case agentSettings = "agent configuration"
     case kaiSettings = "Kai settings"
     /// Persistence: a login item, launch agent or startup job.
     case loginItem = "login item or startup job"

@@ -54,7 +54,7 @@ enum StorageReadiness {
         static let networkFilter = "x-apple.systempreferences:com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension"
     }
 
-    static let protectedHeader = "Your keys, logins and agent settings are protected"
+    static let protectedHeader = "Your keys, logins and agents' configuration are protected"
     /// The safety valve fired (or the app was missing): amber, and the critical files are still denied.
     static let degradedHeader = "Storage protection paused itself to keep your Mac fast. Your keys and AI logins are still protected."
     static let stuckHeader = degradedHeader + " It paused three times today: open Repair."

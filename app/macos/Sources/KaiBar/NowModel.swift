@@ -627,7 +627,7 @@ extension Timeline {
         var stopTimes: [(agent: String, ts: Double)] = []
         let cal = Calendar.current
         let auditStops = events.filter { e in
-            e.isBlock && !e.isNote && !e.isSilent && !e.isGrant && !e.isNetwork && !e.isKaiSelfBlock
+            e.isBlock && !e.isNote && !e.isSilent && !e.isGrant && !e.isNetwork && !e.isKaiSelfBlock && (e.repeats ?? 0) == 0
                 && (e.date.map { cal.isDate($0, inSameDayAs: now) } ?? false)
         }
         for r in records {

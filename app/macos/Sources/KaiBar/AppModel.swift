@@ -382,7 +382,7 @@ final class AppModel: ObservableObject {
                 userDisabledAgents = AutoConnect.disabled(userDisabledAgents, agent: k, enabled: false)
             }
         }
-        let blocks = fresh.filter { $0.isBlock && !$0.isSilent }
+        let blocks = fresh.filter { $0.interrupts }
         if !blocks.isEmpty {
             lastBlockAt = Date()
             if notifyOnBlock { notify(blocks) }
@@ -390,10 +390,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// C4: one notification per incident (agent, reason, target). Repeats
-    /// within 10 minutes update that notification with a count instead of
-    /// posting another; the sound plays only for a new incident.
-    private var incidents = IncidentPlan(window: 600)
+    /// C4, preview.4: one notification at most per distinct stop (agent,
+    /// reason, target) a day. Repeats only count, in the menu and Activity.
+    private var incidents = IncidentPlan(window: 24 * 3600)
     private func notify(_ blocks: [AuditEvent]) {
         var groups: [String: [AuditEvent]] = [:]
         var order: [String] = []
@@ -406,8 +405,8 @@ final class AppModel: ObservableObject {
         for key in order {
             let g = groups[key]!
             let p = incidents.add(key: key, n: g.count)
-            Notifier.post(g.last!, count: p.count, id: p.id,
-                          sound: p.isNew && KaiSounds.blockedEnabled ? .blocked : nil)
+            guard p.isNew else { continue }
+            Notifier.post(g.last!, count: p.count, id: p.id, sound: KaiSounds.blockedEnabled ? .blocked : nil)
         }
     }
 
@@ -710,9 +709,9 @@ enum Notifier {
     static func post(_ e: AuditEvent, count: Int = 1, id: String? = nil, sound: KaiSound.Cue? = nil) {
         guard available else { return }
         let c = UNMutableNotificationContent()
-        c.title = StopWords.line(e) + (count > 1 ? " · \(count) times" : "")
-        var body = e.detail.isEmpty ? e.rule : e.detail
-        if let t = e.excerpt { body += "\n" + (t.split(separator: "\n").first.map(String.init) ?? t) }
+        c.title = (e.stopSentence ?? StopWords.line(e)) + (count > 1 ? " · \(count) times" : "")
+        var body = e.stopSentence != nil ? "See it in Kai, under Activity." : e.detail.isEmpty ? e.rule : e.detail
+        if e.stopSentence == nil, let t = e.excerpt { body += "\n" + (t.split(separator: "\n").first.map(String.init) ?? t) }
         c.body = body
         if let sound { c.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: sound.fileName)) }
         let req = UNNotificationRequest(identifier: id ?? e.id, content: c, trigger: nil)

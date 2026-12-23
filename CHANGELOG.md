@@ -1,6 +1,16 @@
 # Changelog
 
-## 2.0.0-preview.3 (unreleased)
+## 2.0.0-preview.4 (unreleased)
+
+Notes: [docs/release/2.0.0-preview.4.md](docs/release/2.0.0-preview.4.md). Includes preview.2 and preview.3 (neither was published). Storage extension build 51.
+
+- **`.env` values stay hidden on a busy Mac.** `.env` stays denied when the safety valve switches to recording only, and `kai-mask` always reads the project's own `.env` files first.
+- **No more false stops:** Kai's hook never opens a `.env`; signed Claude Code keeps its session keys; `~/.codex` is protected by a precise list, and Codex's updater works.
+- **Calm stops:** one row with a count, one notification at most, distinct stops counted, repeats logged after 1 minute and then every 10. Background stops are in Activity only.
+- **The agent is told once** what was stopped and what to do instead (Claude Code's failed commands, Codex, Cursor, `kai run`).
+- **Plain wording:** "Codex tried to change its own configuration. Kai stopped it."
+
+## 2.0.0-preview.3 (not published; it ships in 2.0.0-preview.4)
 
 Notes: [docs/release/2.0.0-preview.3.md](docs/release/2.0.0-preview.3.md). Includes 2.0.0-preview.2's fixes (preview.2 wasn't published).
 

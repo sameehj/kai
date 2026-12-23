@@ -124,6 +124,8 @@ static int append_record(int fd, const kai_audit_entry *e) {
     opt_field(&body, "cwd", e->cwd, 512);
     opt_field(&body, "identity", e->identity, 160);
     opt_field(&body, "decision_id", e->decision_id, 16);
+    if (e->repeats > 0) sb_addf(&body, ",\"repeats\":%d", e->repeats);
+    if (e->background) sb_adds(&body, ",\"background\":true");
     sb_adds(&body, ",\"prev\":"); esc(&body, prev);
     char *bodystr = sb_take(&body);
 
@@ -189,6 +191,14 @@ void kai_denial_audit_ex(const char *source, const char *agent, const char *deci
                          const char *resource, const char *op, const char *reason_code,
                          const char *matched_rule, const char *detail,
                          const char *session, const char *identity) {
+    kai_denial_audit_repeat(source, agent, decision, resource, op, reason_code, matched_rule, detail,
+                            session, identity, 0, 0);
+}
+
+void kai_denial_audit_repeat(const char *source, const char *agent, const char *decision,
+                             const char *resource, const char *op, const char *reason_code,
+                             const char *matched_rule, const char *detail,
+                             const char *session, const char *identity, int repeats, int background) {
     kai_audit_entry e;
     memset(&e, 0, sizeof e);
     e.source = source;
@@ -201,6 +211,8 @@ void kai_denial_audit_ex(const char *source, const char *agent, const char *deci
     e.match = (matched_rule && *matched_rule) ? matched_rule : NULL; /* only when a rule matched */
     e.session = (session && *session) ? session : NULL;
     e.identity = (identity && *identity) ? identity : NULL;
+    e.repeats = repeats;
+    e.background = background;
     kai_audit_write(&e);
 }
 
@@ -254,8 +266,6 @@ int kai_audit_is_self_block(const kai_audit_entry *e) {
     return !strncmp(t, reg, strlen(reg)) && !strcmp(det, "agent open of a protected file");
 }
 
-static int self_blocks_today(const char *log);
-
 static char daily_kind(const kai_audit_entry *e) {
     const char *d = e->decision ? e->decision : "", *det = e->detail ? e->detail : "";
     const char *src = e->source ? e->source : "", *rule = e->rule ? e->rule : "";
@@ -283,12 +293,39 @@ static void daily_path(const char *date, char *out, size_t n) {
     snprintf(out, n, "%s/daily/%s", kai_home(), date);
 }
 
+/* preview.4: "Stopped today" counts distinct stops (agent, rule, target), not
+ * attempts. 1 when this one was already counted today. The day's keys are
+ * hashes, in daily/<date>.keys. */
+static int counted_today(const kai_audit_entry *e) {
+    char raw[1400], hex[65], fp[1300], dp[1200];
+    int wall = e->source && (!strcmp(e->source, "storage") || !strcmp(e->source, "network"));
+    snprintf(raw, sizeof raw, "%s|%s|%s", wall ? (e->event ? e->event : "") : (e->source ? e->source : ""),
+             e->rule ? e->rule : "", e->target ? e->target : "");
+    kai_sha256_hex(raw, strlen(raw), hex);
+    memcpy(hex + 16, "\n", 2);
+    daily_path(NULL, dp, sizeof dp);
+    snprintf(fp, sizeof fp, "%s.keys", dp);
+    size_t n = 0;
+    char *t = kai_read_file(fp, 4u << 20, &n);
+    int seen = t && strstr(t, hex) != NULL;
+    free(t);
+    if (seen) return 1;
+    int fd = open(fp, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    if (fd < 0) return 0;
+    if (write(fd, hex, 17) != 17) { /* best effort */ }
+    struct stat hs;
+    if (geteuid() == 0 && stat(kai_home(), &hs) == 0 && fchown(fd, hs.st_uid, hs.st_gid) != 0) {}
+    close(fd);
+    return 0;
+}
+
 static void daily_count(const kai_audit_entry *e) {
     char k = daily_kind(e);
     if (!k) return;
     char dir[1100], fp[1200];
     snprintf(dir, sizeof dir, "%s/daily", kai_home());
     mkdir(dir, 0700);
+    if ((k == 's' || k == 'b') && counted_today(e)) return;
     daily_path(NULL, fp, sizeof fp);
     int fd = open(fp, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
     if (fd < 0) return;
@@ -314,55 +351,7 @@ int kai_daily_counts(const char *date, int *secrets, int *other) {
         else if (t[i] == 'b' && other) (*other)++;
     }
     free(t);
-    /* preview.2: today's earlier self-blocks were counted as 's' before Kai
-     * stopped counting them: take them out (today only; the log has them). */
-    if (!date && secrets) {
-        int sb = self_blocks_today(kai_audit_path());
-        *secrets = *secrets > sb ? *secrets - sb : 0;
-    }
     return 1;
-}
-
-/* Self-blocks in the log whose local date is today; cached on the log's
- * size and time, so the menu's count doesn't reread the log each time. */
-static int self_blocks_today(const char *log) {
-    static long long c_size = -1, c_mtime = -1;
-    static char c_day[16];
-    static int c_count = 0;
-    struct stat st;
-    if (!log || stat(log, &st) != 0) return 0;
-    char today[16]; time_t now = time(NULL); struct tm tmv; localtime_r(&now, &tmv);
-    strftime(today, sizeof today, "%Y-%m-%d", &tmv);
-    if ((long long)st.st_size == c_size && (long long)st.st_mtime == c_mtime && !strcmp(c_day, today)) return c_count;
-    size_t n = 0;
-    char *t = kai_read_file(log, 64u << 20, &n);
-    int count = 0;
-    for (char *line = t ? strtok(t, "\n") : NULL; line; line = strtok(NULL, "\n")) {
-        if (strncmp(line, "{\"ts\":\"", 7) || !strstr(line, "\"storage\"")) continue;
-        cJSON *o = cJSON_Parse(line);
-        if (!o) continue;
-        kai_audit_entry e;
-        memset(&e, 0, sizeof e);
-        e.source = cJSON_GetStringValue(cJSON_GetObjectItem(o, "source"));
-        e.decision = cJSON_GetStringValue(cJSON_GetObjectItem(o, "decision"));
-        e.detail = cJSON_GetStringValue(cJSON_GetObjectItem(o, "detail"));
-        e.target = cJSON_GetStringValue(cJSON_GetObjectItem(o, "target"));
-        const char *ts = cJSON_GetStringValue(cJSON_GetObjectItem(o, "ts"));
-        if (ts && kai_audit_is_self_block(&e)) {
-            struct tm u; memset(&u, 0, sizeof u);
-            if (strptime(ts, "%Y-%m-%dT%H:%M:%S", &u)) {
-                time_t when = timegm(&u);
-                struct tm l; localtime_r(&when, &l);
-                char day[16]; strftime(day, sizeof day, "%Y-%m-%d", &l);
-                if (!strcmp(day, today)) count++;
-            }
-        }
-        cJSON_Delete(o);
-    }
-    free(t);
-    c_size = (long long)st.st_size; c_mtime = (long long)st.st_mtime; kai_strlcpy(c_day, today, sizeof c_day);
-    c_count = count;
-    return count;
 }
 
 /* Spec: "Most: registry.npmjs.org, 16 times". Today's (UTC date of the
@@ -391,9 +380,10 @@ int kai_daily_top_in(const char *log, char *top, size_t tn, int *count) {
         e.target = cJSON_GetStringValue(cJSON_GetObjectItem(o, "target"));
         char k = daily_kind(&e);
         if (k && e.decision && !strcmp(e.decision, "block") && e.target && *e.target) {
-            int i;
-            for (i = 0; i < nt; i++) if (!strcmp(tally[i].k, e.target)) { tally[i].c++; break; }
-            if (i == nt && nt < 512) { kai_strlcpy(tally[nt].k, e.target, sizeof tally[nt].k); tally[nt++].c = 1; }
+            const cJSON *rp = cJSON_GetObjectItem(o, "repeats");
+            int i, again = cJSON_IsNumber(rp) && rp->valueint > 0 ? rp->valueint : 1;
+            for (i = 0; i < nt; i++) if (!strcmp(tally[i].k, e.target)) { tally[i].c += again; break; }
+            if (i == nt && nt < 512) { kai_strlcpy(tally[nt].k, e.target, sizeof tally[nt].k); tally[nt++].c = again; }
         }
         cJSON_Delete(o);
     }
@@ -413,7 +403,7 @@ int kai_daily_top(char *top, size_t tn, int *count) { return kai_daily_top_in(ka
  * per masked command: rule "env_values", decision "redact", detail
  * "<N> values hidden: NAME1, NAME2" (only names, never values). Sums N and
  * counts the records whose local date is today. Cached on the log's path,
- * size and time and the day, like self_blocks_today. */
+ * size and time and the day, so the menu doesn't reread it. */
 int kai_masked_today_in(const char *log, int *values, int *commands) {
     static char c_log[1100], c_day[16];
     static long long c_size = -1, c_mtime = -1;
