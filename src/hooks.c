@@ -950,9 +950,25 @@ static int skip_exempt(const char *rule, void *ud) {
  * shell command reading .env isn't stopped here (kai-mask hides the values;
  * the storage extension still blocks it without kai-mask). */
 static const char *g_envmask_source = NULL;
+static const char *g_envmask_cmd = NULL;   /* preview.3: the command being checked */
 static int skip_exempt_or_envmask(const char *rule, void *ud) {
     if (kai_envmask_skips_rule(g_envmask_source, rule)) return 1;
+    /* preview.3: `kai run`, `kai show`, `kai env add` are Kai's own way to a
+     * .env in any agent (only the verified kai-mask opens the file) */
+    if (g_envmask_cmd && kai_envmask_is_env_rule(rule) && kai_envmask_kai_command(g_envmask_cmd)) return 1;
     return skip_exempt(rule, ud);
+}
+
+/* preview.3: Codex and Cursor stopped on a .env: say how to use it instead. */
+static int env_agent_reason(const char *source, const char *rule, const char *cmd, const char *path,
+                            const char *cwd, char *reason, size_t n) {
+    if (!source || (strcmp(source, "codex") && strcmp(source, "cursor"))) return 0;
+    if (rule && !kai_envmask_is_env_rule(rule) && !(path && kai_mask_is_env_file(path))) return 0;
+    char tok[1024] = "";
+    if (!path && cmd && kai_envmask_env_token(cmd, tok, sizeof tok)) path = tok;
+    if (!path && !(rule && kai_envmask_is_env_rule(rule))) return 0;
+    kai_envmask_agent_deny(path, cwd, reason, n);
+    return 1;
 }
 
 /* ---------- Claude Code and Codex ----------
@@ -1450,7 +1466,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
 
     kai_action decision = KAI_ACT_NONE;
     int ask = 0; /* a block the user decides in the agent's own approval prompt */
-    char reason[512] = "", rhost[256] = "";
+    char reason[3072] = "", rhost[256] = "";
     char rule[KAI_NAME_MAX] = "";
     char exempted[KAI_NAME_MAX] = "";
     const char *event_label = ev ? ev : "unknown";
@@ -1726,13 +1742,15 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 decision = KAI_ACT_BLOCK;
                 kai_strlcpy(rule, "screen_app_control", sizeof rule);
                 kai_strlcpy(match, capapp, sizeof match);
-            } else if (kai_command_touches_protected_as(p, source, cmd, cwd, why, sizeof why,
+            } else if ((g_envmask_cmd = cmd) && kai_command_touches_protected_as(p, source, cmd, cwd, why, sizeof why,
                                                         skip_exempt_or_envmask, &ex)) {
                 decision = KAI_ACT_BLOCK;
                 kai_strlcpy(rule, why, sizeof rule);
-                say_protected(reason, sizeof reason, NULL, why, why, source, cwd);
+                if (!env_agent_reason(source, why, cmd, NULL, cwd, reason, sizeof reason))
+                    say_protected(reason, sizeof reason, NULL, why, why, source, cwd);
             } else if ((strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match, why, sizeof why)) &&
                        !(kai_envmask_active(source) && kai_mask_is_env_file(match)) &&
+                       !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
                        !skip_exempt("file_contents", &ex)) {
                 decision = strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK
                                ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1741,6 +1759,10 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 snprintf(reason, sizeof reason,
                          "Kai stopped sending `%s` to the model: it holds %s. Ask the user to share only the "
                          "part you need.", match, why);
+                if (kai_mask_is_env_file(match)) {   /* preview.3: Codex: the way that works */
+                    decision = KAI_ACT_BLOCK; ask = 0;
+                    env_agent_reason(source, NULL, cmd, match, cwd, reason, sizeof reason);
+                }
             } else if (kai_upload_match(p, cmd, why, sizeof why, match, sizeof match,
                                         skip_exempt, &ex) &&
                        1) {
@@ -2004,7 +2026,7 @@ static int hook_cursor(const char *json) {
     kai_policy *p = kai_policy_load(NULL, err, sizeof err);
     if (!p) { cursor_deny("policy error, failing closed"); cJSON_Delete(root); return 0; }
 
-    char why[256] = "", reason[512] = "", match[160] = "", rhost[256] = "";
+    char why[256] = "", reason[3072] = "", match[160] = "", rhost[256] = "";
     int deny = 0, cursor_ask = 0; /* ask: Cursor shows its own approval prompt (shell only) */
     int strength = 0;             /* what a read file holds (file_holds_sensitive) */
     char held[256] = "";
@@ -2021,7 +2043,9 @@ static int hook_cursor(const char *json) {
             /* the user's kai allow-file for exactly this file */
         } else if (fp && kai_path_protected_as(p, "cursor", fp, cwd, why, sizeof why) &&
                    !kai_rule_is_kai_program(why)) {   /* reading Kai's program files is fine */
-            deny = 1; say_protected(reason, sizeof reason, "read", fp, why, "cursor", cwd);
+            deny = 1;
+            if (!env_agent_reason("cursor", why, NULL, fp, cwd, reason, sizeof reason))   /* preview.3 */
+                say_protected(reason, sizeof reason, "read", fp, why, "cursor", cwd);
         } else if (fp && (strength = file_holds_sensitive(p, fp, cwd, held, sizeof held)) &&
                    (strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK) &&
                    !skip_exempt("file_contents", &(exempt_ctx){p, fp, ""})) {
@@ -2068,11 +2092,14 @@ static int hook_cursor(const char *json) {
             deny = 1;
             kai_strlcpy(why, "screen_app_control", sizeof why);
             kai_strlcpy(match, capapp, sizeof match);
-        } else if (cmd && kai_command_touches_protected_as(p, "cursor", cmd, cwd, why, sizeof why,
-                                                           skip_exempt, &ex)) {
-            deny = 1; say_protected(reason, sizeof reason, NULL, why, why, "cursor", cwd);
+        } else if (cmd && (g_envmask_cmd = cmd) && kai_command_touches_protected_as(p, "cursor", cmd, cwd, why, sizeof why,
+                                                           skip_exempt_or_envmask, &ex)) {
+            deny = 1;
+            if (!env_agent_reason("cursor", why, cmd, NULL, cwd, reason, sizeof reason))   /* preview.3 */
+                say_protected(reason, sizeof reason, NULL, why, why, "cursor", cwd);
         } else if (cmd && (strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match,
                                                               held, sizeof held)) &&
+                   !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
                    (strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK) &&
                    !skip_exempt("file_contents", &ex)) {
             deny = 1;

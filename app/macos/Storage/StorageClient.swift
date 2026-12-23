@@ -76,6 +76,13 @@ final class StorageClient {
     /// preview.2: per kai-mask root, each .env it opened -> (mtime ns, size) of
     /// the version it read. Its commands may read only those, unchanged.
     private var maskFiles: [pid_t: [String: (mtime: Int64, size: Int64)]] = [:]
+    /// preview.3: running kai-mask copies (the root and the copies it forks to
+    /// keep filtering a background app's output) -> their root. A root's
+    /// .env permission lasts while any of its copies runs; when the last one
+    /// ends (kai-mask died or finished), the permission ends.
+    private var maskImages: [pid_t: pid_t] = [:]
+    /// preview.3: a verified kai-mask `--env-add <file>` run -> that file.
+    private var envAddTarget: [pid_t: String] = [:]
     private var pidSid: [pid_t: String] = [:]        // pid -> signing id (parents of new processes)
 
     // Mirror of enum kai_prof_stage (kai.h), as Int32 so we don't depend on how
@@ -931,7 +938,7 @@ final class StorageClient {
             let p = pid(target)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
             noteTaintExec(target)
-            noteMaskExec(target)
+            noteMaskExec(msg)
             if !isKaiOwnProcess(target) {
                 let v = classify(target)                      // agent name, "" non-agent, nil unknown
                 // Mute only a VERIFIED non-agent: an Indeterminate process
@@ -975,7 +982,9 @@ final class StorageClient {
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil
-            maskedPids[p] = nil; maskFiles[p] = nil; lock.unlock()
+            maskedPids[p] = nil; envAddTarget[p] = nil
+            if let r = maskImages.removeValue(forKey: p) { endMaskIfDone(r) }
+            lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
             #endif
@@ -1329,26 +1338,46 @@ final class StorageClient {
     /// a target app, or launchd for apps LaunchServices starts).
     /// kai-mask started (verified by signature only): its pid and everything it
     /// runs carry the mark. Any other exec keeps the mark it inherited.
-    private func noteMaskExec(_ target: UnsafeMutablePointer<es_process_t>) {
+    private func noteMaskExec(_ msg: UnsafePointer<es_message_t>) {
+        let target = msg.pointee.event.exec.target
         let flags = target.pointee.codesigning_flags
         let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
         let p = pid(target)
         guard kai_is_mask_identity(esString(target.pointee.signing_id), esString(target.pointee.team_id), valid) == 1
         else {
-            // preview.2: a kai-mask that execs something else (its pass-through,
-            // or a failure path) no longer filters anything: that process and
-            // what it starts lose the mark.
+            // A kai-mask copy that execs something else no longer filters:
+            // preview.2 its pass-through (the root itself) loses the mark;
+            // preview.3 the copy leaves the running set.
             lock.lock()
-            if maskedPids[p] == p { maskedPids[p] = nil; maskFiles[p] = nil }
+            if maskedPids[p] == p { maskedPids[p] = nil }
+            envAddTarget[p] = nil
+            if let r = maskImages.removeValue(forKey: p) { endMaskIfDone(r) }
             lock.unlock()
             return
         }
-        lock.lock(); maskedPids[p] = p; maskFiles[p] = [:]; lock.unlock()
+        // preview.3: `kai-mask --env-add <file> NAME=value` (kai env add): its
+        // one file. The argument is read to know the file, never logged.
+        var exec = msg.pointee.event.exec
+        var addTarget: String? = nil
+        if es_exec_arg_count(&exec) >= 4, esString(es_exec_arg(&exec, 1)) == "--env-add" {
+            addTarget = esString(es_exec_arg(&exec, 2))
+        }
+        lock.lock()
+        maskedPids[p] = p; maskFiles[p] = [:]; maskImages[p] = p
+        envAddTarget[p] = addTarget
+        lock.unlock()
+    }
+
+    /// Call with lock held: the root's last kai-mask copy is gone: its .env
+    /// permission ends (its commands are denied from now on).
+    private func endMaskIfDone(_ root: pid_t) {
+        if !maskImages.values.contains(root) { maskFiles[root] = nil }
     }
 
     private func noteTaintFork(_ msg: UnsafePointer<es_message_t>, parent: pid_t, child: pid_t) {
         lock.lock()
         if let r = maskedPids[parent] { maskedPids[child] = r }   // 2.0: the kai-mask mark (its root)
+        if let r = maskImages[parent] { maskImages[child] = r }   // preview.3: a kai-mask copy (not exec'd yet)
         if let t = taintedPids[parent] { taintedPids[child] = t; lock.unlock(); return }
         let active = taint.n > 0
         lock.unlock()
@@ -1643,6 +1672,7 @@ final class StorageClient {
         let maskRoot = maskedPids[pid(proc)]
         let viaMask: Int32 = maskRoot != nil ? 1 : 0
         let isMaskRoot = maskRoot != nil && maskRoot == pid(proc)
+        let addTarget = envAddTarget[pid(proc)]
         lock.unlock()
         for (i, p) in paths.enumerated() where !p.isEmpty {
             // rename: the source is checked as a rename (G14), the destination as a write
@@ -1666,7 +1696,10 @@ final class StorageClient {
             // preview.2: under kai-mask, every .env read is decided (the /tmp
             // and cache exceptions don't apply), classified or not.
             let maskEnv = viaMask == 1 && swOp == Int32(KAI_SW_OP_READ) && kai_sw_is_dotenv_path(p) == 1
-            if hit == 0 && !maskEnv { continue }
+            // preview.3: kai env add's one write (verified kai-mask --env-add, its file only)
+            let envWrite = isMaskRoot && swOp != Int32(KAI_SW_OP_READ) && addTarget != nil &&
+                           kai_mask_env_add_target(addTarget, p, pid(proc)) == 1
+            if hit == 0 && !maskEnv && !envWrite { continue }
             if attr < 0 {
                 (attr, system) = attribution(proc, agentName: agentName)
                 var key = [CChar](repeating: 0, count: 160)
@@ -1694,6 +1727,7 @@ final class StorageClient {
                 subj.via_mask = viaMask
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
+                subj.mask_env_write_ok = envWrite ? 1 : 0
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
@@ -1710,7 +1744,7 @@ final class StorageClient {
             if decision.verdict == Int32(KAI_SW_ALLOW) {
                 if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
                 if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" ||
-                   reason == "kai-mask reads it" { cleared.insert(p) }
+                   reason == "kai-mask reads it" || reason == "kai-mask adds a setting" { cleared.insert(p) }
                 continue
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {

@@ -1289,7 +1289,13 @@ typedef struct {
     /* preview.2: 1 when this exact file (path, modification time, size) is one
      * this process's kai-mask opened and the file hasn't changed since. */
     int mask_file_ok;
+    /* preview.3: 1 when this is the verified kai-mask's `--env-add <file>`
+     * run and the path is that file or its own temp file
+     * (kai_mask_env_add_target): kai env add's one write. */
+    int mask_env_write_ok;
 } kai_sw_subject;
+/* preview.3: path is target (resolved) or target.kai-tmp.<pid>. */
+int kai_mask_env_add_target(const char *target, const char *path, int pid);
 /* A .env by name (case-insensitive base), anywhere. */
 int kai_sw_is_dotenv_path(const char *path);
 #define KAI_MASK_SIGNING_ID "io.github.sameehj.kai.mask"

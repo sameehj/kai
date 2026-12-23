@@ -211,6 +211,12 @@ int kai_envmask_pretool(const struct cJSON *root, const char *source, const char
 void kai_envmask_posttool(const struct cJSON *root);
 void kai_envmask_cleanup(const char *path);
 int kai_cmd_env(int argc, char **argv);       /* kai env add NAME=value */
+int kai_cmd_run(int argc, char **argv);       /* preview.3: kai run -- <command> */
+int kai_cmd_show(int argc, char **argv);      /* preview.3: kai show <file> */
+int kai_envmask_kai_command(const char *cmd);  /* kai run / show / env add: Kai's own way to .env */
+int kai_envmask_is_env_rule(const char *rule);
+int kai_envmask_env_token(const char *cmd, char *out, size_t n);
+void kai_envmask_agent_deny(const char *path, const char *cwd, char *out, size_t n);
 int kai_hook_recheck_command(const kai_policy *p, const char *agent, const char *cmd, const char *cwd,
                              char *rule, size_t n);
 /* Phase 5: kai not-right / kai stats (stats.c). */

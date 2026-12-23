@@ -33,6 +33,7 @@
 #include "internal.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <fnmatch.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1514,6 +1515,10 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
      * (kai-mask hides exactly those values). kai-mask itself (its normal run
      * and --view) may open any: it masks what it reads, and the extension
      * remembers each one. Every other .env read under kai-mask is denied. */
+    /* preview.3: kai env add, done by the verified kai-mask --env-add for
+     * exactly one .env (and its temp file): the one write allowed. */
+    if (op != KAI_SW_OP_READ && s->mask_env_write_ok && s->attribution == KAI_ATTR_AGENT && kai_sw_is_dotenv_path(path))
+        return owner_allow(d, "kai-mask adds a setting");
     if (op == KAI_SW_OP_READ && s->via_mask && s->attribution == KAI_ATTR_AGENT && kai_sw_is_dotenv_path(path)) {
         int g = kai_sw_group_of(KAI_SW_DOTENV);
         if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
@@ -1851,4 +1856,21 @@ void kai_lat_reset(void) {
 
 int kai_is_mask_identity(const char *signing_id, const char *team, int cs_valid) {
     return cs_valid && signing_id && team && !strcmp(team, "KD446VDTM2") && !strcmp(signing_id, KAI_MASK_SIGNING_ID);
+}
+
+/* preview.3: is path the --env-add target (its folder resolved) or that
+ * file's temp file "<target>.kai-tmp.<pid>" (kai_env_add's atomic write)? */
+int kai_mask_env_add_target(const char *target, const char *path, int pid) {
+    if (!target || !path || target[0] != '/' || path[0] != '/') return 0;
+    const char *tb = strrchr(target, '/');
+    if (!tb || !tb[1] || strstr(target, "/../")) return 0;
+    char tdir[PATH_MAX], treal[PATH_MAX], want[PATH_MAX + 64];
+    snprintf(tdir, sizeof tdir, "%.*s", (int)(tb - target), target);
+    if (!tdir[0]) kai_strlcpy(tdir, "/", sizeof tdir);
+    if (!realpath(tdir, treal)) return 0;
+    snprintf(want, sizeof want, "%s/%s", strcmp(treal, "/") ? treal : "", tb + 1);
+    if (!strcmp(path, want)) return 1;
+    char tmp[PATH_MAX + 96];
+    snprintf(tmp, sizeof tmp, "%s.kai-tmp.%d", want, pid);
+    return !strcmp(path, tmp);
 }

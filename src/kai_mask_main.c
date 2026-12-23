@@ -171,8 +171,28 @@ static int filter_mode(void) {
     return rc;
 }
 
+/* preview.3: kai env add's file work, here because only the verified kai-mask
+ * may open a .env under an agent. The storage extension lets this one run
+ * write exactly <path> (and its own temp file). Adds a name or changes a value
+ * that isn't hidden; never replaces a hidden value; never prints a value. */
+static int env_add_mode(const char *path, const char *assign) {
+    const char *eq = assign ? strchr(assign, '=') : NULL;
+    if (!path || path[0] != '/' || !kai_mask_is_env_file(path) || !eq || eq == assign) {
+        fprintf(stderr, "kai env add: usage: kai env add NAME=value\n");
+        return 2;
+    }
+    char name[128];
+    snprintf(name, sizeof name, "%.*s", (int)(eq - assign), assign);
+    char msg[256];
+    int rc = kai_env_add(path, name, eq + 1, msg, sizeof msg);
+    if (rc == 0) printf("Kai %s in %s.\n", msg, path);
+    else fprintf(stderr, "kai env add: %s\n", msg);
+    return rc == 0 ? 0 : rc == 1 ? 3 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "--view")) return view_mode(argv[2]);
+    if (argc > 3 && !strcmp(argv[1], "--env-add")) return env_add_mode(argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "--filter")) return filter_mode();
     const char *cmd = argc > 1 ? argv[1] : NULL;
     if (!cmd || passthrough()) run_bash(cmd);

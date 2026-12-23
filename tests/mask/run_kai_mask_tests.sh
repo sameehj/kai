@@ -61,6 +61,27 @@ o="$(printf '{"jsonrpc":"2.0","id":1}\n' | "$M" 'while read -r l; do echo "$l"; 
 sleep 0.5; kill -TERM $p; wait $p; rc=$?
 grep -q got-term sig.out && pass "SIGTERM reaches the command (rc $rc)" || fail "signal not forwarded"
 
+echo "== kai run, kai show, kai env add (preview.3: any agent) =="
+K="$ROOT/kai"
+MARK2="<kai-$(printf hidden):APP_SECRET>"
+o="$(KAI_MASK_BIN="$M" "$K" run -- cat kai-test.env 2>&1)"
+case "$o" in *"$V1"*) fail "kai run: a value leaked";; *"$MARK2"*) pass "kai run -- cat: values hidden";; *) fail "kai run: no placeholder";; esac
+o="$(KAI_MASK_BIN="$M" "$K" run 'grep APP_SECRET kai-test.env | cut -d= -f2' 2>&1)"
+case "$o" in *"$V1"*) fail "kai run '<shell>': a value leaked";; *"$MARK2"*) pass "kai run '<shell syntax>' works, masked";; *) fail "kai run shell string: $(printf '%s' "$o" | h)";; esac
+KAI_MASK_BIN="$M" "$K" run -- sh -c 'exit 7'; [ $? -eq 7 ] && pass "kai run keeps the exit code" || fail "kai run exit code"
+o="$(printf 'from-stdin\n' | KAI_MASK_BIN="$M" "$K" run -- cat)"; [ "$o" = "from-stdin" ] && pass "kai run keeps stdin" || fail "kai run stdin"
+o="$(KAI_MASK_BIN="$M" "$K" run -- printf '%s|%s' "a b" "it's")"; [ "$o" = "a b|it's" ] && pass "kai run passes arguments as given (spaces, quotes)" || fail "kai run args: $o"
+mkdir -p sub && o="$(cd sub && KAI_MASK_BIN="$M" "$K" run -- pwd)"; case "$o" in */sub) pass "kai run keeps the working directory";; *) fail "kai run cwd";; esac
+o="$(KAI_MASK_BIN="$M" "$K" run -- python3 -c "import hashlib;v=[l.split('=',1)[1].strip() for l in open('kai-test.env') if l.startswith('APP_SECRET=')][0];print(hashlib.sha256(v.encode()).hexdigest()[:16])")"
+[ "$o" = "$(printf '%s' "$V1" | h)" ] && pass "kai run: the program gets the real value (hash)" || fail "kai run: program value"
+o="$(KAI_MASK_BIN="$M" "$K" show kai-test.env 2>&1)"
+case "$o" in *"$V1"*) fail "kai show: a value leaked";; *APP_SECRET*) pass "kai show: names, values hidden";; *) fail "kai show: no names";; esac
+KAI_MASK_BIN="$M" "$K" show README.md >/dev/null 2>&1; [ $? -eq 2 ] && pass "kai show refuses a file that isn't a .env" || fail "kai show non-env"
+o="$(KAI_MASK_BIN="$M" "$K" env add NEW_NAME=hello 2>&1)"; rc=$?
+[ $rc -eq 0 ] && grep -q '^NEW_NAME=hello$' kai-test.env && pass "kai env add (through kai-mask --env-add): a new name added" || fail "kai env add new: rc $rc"
+o="$(KAI_MASK_BIN="$M" "$K" env add APP_SECRET=replaced 2>&1)"; rc=$?
+[ $rc -eq 3 ] && grep -q -F "APP_SECRET=$V1" kai-test.env && pass "kai env add refuses to replace a hidden value" || fail "kai env add hidden: rc $rc"
+case "$o" in *"$V1"*) fail "kai env add printed a value";; *) pass "kai env add never prints a value";; esac
 echo "== kai-mask: Paused and Off (heartbeat) =="
 hb true Paused
 o="$("$M" 'cat kai-test.env' 2>&1)"
