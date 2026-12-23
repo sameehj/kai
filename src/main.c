@@ -246,6 +246,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "env") == 0) return kai_cmd_env(rest, restv);
     if (strcmp(cmd, "run") == 0) return kai_cmd_run(rest, restv);
     if (strcmp(cmd, "show") == 0) return kai_cmd_show(rest, restv);
+    if (strcmp(cmd, "mask-record") == 0) return kai_cmd_mask_record(rest, restv);
     if (strcmp(cmd, "envmask-settings") == 0 && rest > 0) {   /* the app does this when it opens; for tests */
         if (!strcmp(restv[0], "install")) return kai_envmask_settings_install();
         if (!strcmp(restv[0], "remove")) return kai_envmask_settings_remove();

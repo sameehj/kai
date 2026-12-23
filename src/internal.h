@@ -213,6 +213,7 @@ void kai_envmask_cleanup(const char *path);
 int kai_cmd_env(int argc, char **argv);       /* kai env add NAME=value */
 int kai_cmd_run(int argc, char **argv);       /* preview.3: kai run -- <command> */
 int kai_cmd_show(int argc, char **argv);      /* preview.3: kai show <file> */
+int kai_cmd_mask_record(int argc, char **argv);   /* preview.3: kai-mask's record of what it hid */
 int kai_envmask_kai_command(const char *cmd);  /* kai run / show / env add: Kai's own way to .env */
 int kai_envmask_is_env_rule(const char *rule);
 int kai_envmask_env_token(const char *cmd, char *out, size_t n);

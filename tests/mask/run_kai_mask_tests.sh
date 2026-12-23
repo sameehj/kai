@@ -82,6 +82,19 @@ o="$(KAI_MASK_BIN="$M" "$K" env add NEW_NAME=hello 2>&1)"; rc=$?
 o="$(KAI_MASK_BIN="$M" "$K" env add APP_SECRET=replaced 2>&1)"; rc=$?
 [ $rc -eq 3 ] && grep -q -F "APP_SECRET=$V1" kai-test.env && pass "kai env add refuses to replace a hidden value" || fail "kai env add hidden: rc $rc"
 case "$o" in *"$V1"*) fail "kai env add printed a value";; *) pass "kai env add never prints a value";; esac
+echo "== kai-mask records what it hid (preview.3) =="
+KH="$W/kaihome"; mkdir -p "$KH"
+KAI_HOME="$KH" KAI_BIN="$K" "$M" 'cat kai-test.env' >/dev/null 2>&1
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$KH/audit.log" ] && break; sleep 0.3; done
+if grep -q '"rule":"env_values"' "$KH/audit.log" 2>/dev/null && grep -q 'APP_SECRET' "$KH/audit.log"; then pass "one record: names and a count"
+else fail "no record"; fi
+grep -q -F "$V1" "$KH/audit.log" 2>/dev/null && fail "the record holds a value" || pass "the record holds no value"
+grep -q 'cat kai-test.env' "$KH/audit.log" 2>/dev/null && fail "the record holds the command" || pass "the record holds no command"
+n0=$(grep -c env_values "$KH/audit.log" 2>/dev/null)
+KAI_HOME="$KH" KAI_BIN="$K" "$M" 'echo nothing secret' >/dev/null 2>&1; sleep 1
+[ "$(grep -c env_values "$KH/audit.log" 2>/dev/null)" = "$n0" ] && pass "nothing hidden: no record" || fail "record without a hidden value"
+KAI_HOME="$KH" KAI_BIN=/nonexistent/kai "$M" 'cat kai-test.env; exit 4' >/dev/null 2>&1; [ $? -eq 4 ] && pass "a failed record changes nothing for the command" || fail "record failure broke the command"
+
 echo "== kai-mask: Paused and Off (heartbeat) =="
 hb true Paused
 o="$("$M" 'cat kai-test.env' 2>&1)"

@@ -1462,6 +1462,10 @@ int kai_mask_changed(const kai_mask *m);               /* a loaded file changed 
 size_t kai_mask_count(const kai_mask *m);
 size_t kai_mask_longest(const kai_mask *m);
 int kai_mask_hits(const kai_mask *m);
+/* preview.3: names (variables, then formats) it replaced, appended to out
+ * comma-separated, each once; never a value. out must start NUL-terminated. */
+void kai_mask_hit_names(const kai_mask *m, char *out, size_t n);
+void kai_mask_hit_formats(const kai_mask *m, char *out, size_t n);
 /* in -> a new buffer (caller frees) with known values and high-confidence
  * token formats replaced. */
 char *kai_mask_apply(kai_mask *m, const char *in, size_t n, size_t *outn);

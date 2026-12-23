@@ -283,6 +283,38 @@ int kai_cmd_show(int argc, char **argv) {
     return 127;
 }
 
+/* preview.3: `kai mask-record <project> <count> <NAMES>` (kai-mask calls it
+ * after a command that hid something): one record, names and a count only.
+ * Every field is checked: a folder name, a number, NAME[,NAME] words. */
+int kai_cmd_mask_record(int argc, char **argv) {
+    if (argc != 3) return 2;
+    char proj[128];
+    kai_strlcpy(proj, argv[0], sizeof proj);
+    for (char *c = proj; *c; c++) if (*c == '/' || (unsigned char)*c < 0x20) *c = '_';
+    char *end = NULL;
+    long n = strtol(argv[1], &end, 10);
+    if (!end || *end || n <= 0 || n > 1000000) return 2;
+    char names[400] = "";
+    size_t nl = 0;
+    int count = 0;
+    for (const char *c = argv[2]; *c && nl + 3 < sizeof names; c++) {
+        char ch = *c;
+        if (ch == ',') { if (nl && names[nl - 1] != ' ') { if (++count >= 20) break; names[nl++] = ','; names[nl++] = ' '; } continue; }
+        if (!(ch == '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) return 2;
+        names[nl++] = ch;
+    }
+    names[nl] = '\0';
+    if (!nl) return 2;
+    char agent[64] = "";
+    kai_policy *p = kai_policy_load(NULL, NULL, 0);
+    if (!p || kai_process_agent(p, (int)getpid(), agent, sizeof agent, NULL) != 1) kai_strlcpy(agent, "agent", sizeof agent);
+    if (p) kai_policy_free(p);
+    char detail[600];
+    snprintf(detail, sizeof detail, "%ld value%s hidden: %s", n, n == 1 ? "" : "s", names);
+    kai_audit_entry e = {agent, "masked", "redact", "env_values", detail, "Bash", proj, NULL, NULL, NULL, NULL, NULL};
+    return kai_audit_write(&e) == 0 ? 0 : 1;
+}
+
 /* preview.3: a command that is Kai's own way to use .env (kai run, kai show,
  * kai env, kai-mask): the hook's .env path check doesn't stop it (the
  * storage extension lets only the verified kai-mask read the file). */

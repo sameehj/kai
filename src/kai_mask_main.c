@@ -190,6 +190,45 @@ static int env_add_mode(const char *path, const char *assign) {
     return rc == 0 ? 0 : rc == 1 ? 3 : 1;
 }
 
+/* preview.3 (show what Kai did): after a command that hid something, one
+ * record: the project folder's name, the variable names and the count, never
+ * a value, length, hash or the command. Written by the signed kai CLI (the
+ * same way the hooks record), started detached so the command never waits,
+ * and a failure changes nothing for the command. */
+static char g_names[512];
+static int g_hidden;
+static void note_hits(const kai_mask *m) {
+    if (!m) return;
+    g_hidden += kai_mask_hits(m);
+    kai_mask_hit_names(m, g_names, sizeof g_names);
+    kai_mask_hit_formats(m, g_names, sizeof g_names);
+}
+static const char *kai_bin(void) {
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_BIN") : NULL;
+    return t && *t == '/' ? t : "/Library/Application Support/Kai/bin/kai";
+}
+static void record_hidden(void) {
+    if (g_hidden <= 0 || !g_names[0]) return;
+    char cwd[1024] = "";
+    if (!getcwd(cwd, sizeof cwd)) return;
+    const char *proj = strrchr(cwd, '/');
+    proj = proj && proj[1] ? proj + 1 : cwd;
+    char count[16];
+    snprintf(count, sizeof count, "%d", g_hidden);
+    fflush(NULL);
+    pid_t c = fork();
+    if (c == 0) {
+        setsid();
+        if (fork() == 0) {
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); if (dn > 2) close(dn); }
+            execl(kai_bin(), "kai", "mask-record", proj, count, g_names, (char *)NULL);
+        }
+        _exit(0);
+    }
+    if (c > 0) { int st; while (waitpid(c, &st, 0) < 0 && errno == EINTR) {} }
+}
+
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "--view")) return view_mode(argv[2]);
     if (argc > 3 && !strcmp(argv[1], "--env-add")) return env_add_mode(argv[2], argv[3]);
@@ -242,6 +281,7 @@ int main(int argc, char **argv) {
                 if (n2) {
                     if (getcwd(cwd, sizeof cwd)) kai_mask_discover(n2, cwd);
                     kai_mask_add_environ(n2, environ);
+                    note_hits(m);
                     kai_mask_free(m);
                     m = n2;
                 }
@@ -259,6 +299,8 @@ int main(int argc, char **argv) {
         if (c == 0) {
             setsid();
             while (pump(m, st, 2, 200) > 0) {}
+            note_hits(m);
+            record_hidden();
             kai_mask_free(m);
             _exit(0);
         }
@@ -270,6 +312,8 @@ int main(int argc, char **argv) {
         }
     }
     for (int i = 0; i < 2; i++) if (st[i].b) { memset(st[i].b, 0, st[i].cap); free(st[i].b); }
+    /* the background copy (if any) records what it hides later; this one now */
+    if (!st[0].open && !st[1].open) { note_hits(m); record_hidden(); }
     kai_mask_free(m);
     if (WIFSIGNALED(status)) {
         signal(WTERMSIG(status), SIG_DFL);

@@ -33,6 +33,7 @@ typedef struct {
     char *pat;     /* bytes to find */
     size_t n;
     char name[64]; /* the variable's name (never secret) */
+    int hit;       /* preview.3: replaced at least once (for the record) */
 } mpat;
 
 typedef struct {
@@ -48,6 +49,7 @@ struct kai_mask {
     mfile files[KAI_MASK_MAX_FILES];
     int nfiles;
     int hits;                   /* replacements made by kai_mask_apply */
+    unsigned fmt_hit;           /* preview.3: which known formats were replaced (bit per FORMATS entry) */
 };
 
 /* ------------------------------------------------------------ names, files */
@@ -263,6 +265,22 @@ void kai_mask_free(kai_mask *m) {
 size_t kai_mask_count(const kai_mask *m) { return m ? m->np : 0; }
 size_t kai_mask_longest(const kai_mask *m) { return m ? m->longest : 0; }
 int kai_mask_hits(const kai_mask *m) { return m ? m->hits : 0; }
+
+/* preview.3 (the record of what kai-mask hid): the names of the variables and
+ * formats it replaced, comma-separated, each once. Names only, never a value. */
+static void name_add(char *out, size_t n, const char *name) {
+    size_t l = strlen(out), nl = strlen(name);
+    for (const char *s = out; (s = strstr(s, name)); s += nl)
+        if ((s == out || s[-1] == ',') && (s[nl] == ',' || s[nl] == '\0')) return;   /* already listed */
+    if (l + nl + 2 > n) return;
+    if (l) out[l++] = ',';
+    memcpy(out + l, name, nl + 1);
+}
+void kai_mask_hit_names(const kai_mask *m, char *out, size_t n) {
+    if (!m || !out || !n) return;
+    for (size_t k = 0; k < m->np; k++) if (m->p[k].hit) name_add(out, n, m->p[k].name);
+}
+void kai_mask_hit_formats(const kai_mask *m, char *out, size_t n);
 
 /* -------------------------------------------------------- .env parsing */
 
@@ -564,6 +582,7 @@ static char *apply_exact(kai_mask *m, const char *in, size_t n, size_t *outn) {
             if (i > run) sb_put(&o, in + run, i - run);
             sb_hidden(&o, best->name);
             m->hits++;
+            ((mpat *)best)->hit = 1;
             i += best->n;
             run = i;
         } else i++;
@@ -592,6 +611,7 @@ static char *apply_formats(kai_mask *m, char *in, size_t n, size_t *outn) {
             sb_put(&o, s, (size_t)mt.rm_so);
             sb_hidden(&o, FORMATS[f].name);
             m->hits++;
+            m->fmt_hit |= 1u << f;
             any = 1;
             s += mt.rm_eo;
         }
@@ -759,4 +779,10 @@ int kai_env_add(const char *path, const char *name, const char *value, char *msg
     MSG("%s %s", done ? "changed" : "added", name);
     return 0;
 #undef MSG
+}
+
+void kai_mask_hit_formats(const kai_mask *m, char *out, size_t n) {
+    if (!m || !out || !n) return;
+    for (size_t f = 0; f < sizeof FORMATS / sizeof FORMATS[0]; f++)
+        if (m->fmt_hit & (1u << f)) name_add(out, n, FORMATS[f].name);
 }
