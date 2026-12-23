@@ -178,17 +178,19 @@ enum AppLifecycle {
     }
 }
 
-/// The menu-bar icon's glance at the storage extension's heartbeat: the safety
-/// valve paused itself (or saw no app heartbeat). Read at most every 5 s.
+/// The menu-bar icon's glance at both extensions' heartbeats: an old build is
+/// running, the safety valve limited Files, or Full Disk Access is missing.
+/// Read at most every 5 s.
 enum StorageValveGlance {
     private static var at = Date.distantPast
     private static var cached = false
     static var needsAttention: Bool {
         if Date().timeIntervalSince(at) < 5 { return cached }
         at = Date()
-        let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
-        let m = StorageReadiness.measure(storageHealth: hb, networkLevel: -1, hooksOK: nil)
-        cached = m.valve != "protect"
+        cached = ["storage", "network"].contains { w in
+            let t = kai_wall_truth(w)
+            return t != Int32(KAI_WALL_TRUE_OK) && t != Int32(KAI_WALL_TRUE_NONE)
+        }
         return cached
     }
 }

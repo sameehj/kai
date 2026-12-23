@@ -11,7 +11,7 @@
 
   **Designed for Zero Trust · Zero Friction · Zero Exposure**
 
-  **2.0.0-preview.4 · macOS 13+ · Open source**
+  **2.0.0-preview.5 · macOS 13+ · Open source**
 </div>
 
 Kai runs on your Mac. Its Files protection (a macOS Endpoint Security extension) stops agents from opening your keys, logins and `.env` files; the agent's commands still get the real `.env` values through `kai-mask`, which hides them in what the agent sees. In Claude Code that happens by itself; in any other agent, `kai run -- <command>` and `kai show <file>` do the same, and Kai tells each agent so.

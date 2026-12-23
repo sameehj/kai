@@ -117,7 +117,8 @@ enum Lifecycle {
         guard StorageWall.included else { return [] }
         let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
         let m = StorageReadiness.measure(storageHealth: hb, networkLevel: Int(kai_wall_observed_level("network")),
-                                         hooksOK: hooksOK)
+                                         hooksOK: hooksOK,
+                                        bundledBuild: Int(kai_bundled_extension_build(Bundle.main.bundlePath, KAI_FILES_EXTENSION_ID)))
         return StorageReadiness.lines(StorageReadiness.evaluate(m), m)
     }
 }

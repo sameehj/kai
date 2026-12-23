@@ -37,6 +37,7 @@
 #include <fnmatch.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -51,7 +52,10 @@ void kai_sha256_hex(const void *data, size_t n, char out[65]);
 
 static void lower_copy(char *dst, size_t n, const char *src) {
     size_t i = 0;
-    for (; src && src[i] && i + 1 < n; i++) dst[i] = (char)tolower((unsigned char)src[i]);
+    for (; src && src[i] && i + 1 < n; i++) {   /* ASCII only, as tolower in the C locale */
+        char ch = src[i];
+        dst[i] = ch >= 'A' && ch <= 'Z' ? (char)(ch + 32) : ch;
+    }
     if (n) dst[i] = '\0';
 }
 
@@ -727,26 +731,45 @@ unsigned kai_sw_groups_off_mask(const char *const *keys, int n) {
 
 /* ------------------------------------------------------------- the tables */
 
-typedef struct { const char *pat; int cat; const char *label; int ai; } sw_rule;
+/* kind and len are worked out once (rules_ready), not for every file event. */
+enum { RULE_EXACT = 1, RULE_INSIDE, RULE_GLOB, RULE_GLOB_DEEP };
+typedef struct { const char *pat; int cat; const char *label; int ai; int kind; size_t len; } sw_rule;
 
 /* A pattern relative to home (or absolute), lower-case. A pattern ending in a
  * slash and two stars = anything strictly inside that folder; two stars
  * elsewhere match across folders; other globs match within one folder; no
  * glob = the exact path. */
-static int rule_match(const char *pat, const char *rel) {
+static void rule_prepare(sw_rule *r) {
+    const char *pat = r->pat;
     size_t pl = strlen(pat);
     if (pl > 3 && !strcmp(pat + pl - 3, "/**") && !strpbrk(pat, "?[") && strstr(pat, "*") == pat + pl - 2) {
-        char d[512];
-        kai_strlcpy(d, pat, sizeof d);
-        d[pl - 3] = '\0';
-        return inside(rel, d);
+        r->kind = RULE_INSIDE;
+        r->len = pl - 3;                       /* the folder, without its slash */
+    } else if (strpbrk(pat, "*?[")) {
+        r->kind = strstr(pat, "**") ? RULE_GLOB_DEEP : RULE_GLOB;
+        r->len = strcspn(pat, "*?[\\");        /* the literal start every match shares */
+    } else {
+        r->kind = RULE_EXACT;
+        r->len = pl;
     }
-    if (strpbrk(pat, "*?[")) return fnmatch(pat, rel, strstr(pat, "**") ? 0 : FNM_PATHNAME) == 0;
-    return strcmp(pat, rel) == 0;
 }
 
+/* rel (length n) against one prepared rule. */
+static int rule_match(const sw_rule *r, const char *rel, size_t n) {
+    if (n < r->len || memcmp(rel, r->pat, r->len) != 0) return 0;
+    switch (r->kind) {
+    case RULE_EXACT: return n == r->len;
+    case RULE_INSIDE: return rel[r->len] == '/' && rel[r->len + 1] != '\0';
+    default: return fnmatch(r->pat, rel, r->kind == RULE_GLOB_DEEP ? 0 : FNM_PATHNAME) == 0;
+    }
+}
+
+#if defined(__clang__)   /* kind and len are filled in by rules_ready */
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#endif
+
 /* §3A: read- and write-protected, relative to home. */
-static const sw_rule HOME_RW[] = {
+static sw_rule HOME_RW[] = {
     {".gnupg/private-keys-v1.d/**", KAI_SW_GPG, "GPG private key", 0},
     {".gnupg/secring.gpg", KAI_SW_GPG, "GPG private key", 0},
     {".aws/credentials", KAI_SW_CLOUD, "AWS credentials", 0},
@@ -802,7 +825,7 @@ static const sw_rule HOME_RW[] = {
 };
 
 /* §3B: write-protected (reads are fine), relative to home. */
-static const sw_rule HOME_W[] = {
+static sw_rule HOME_W[] = {
     {".claude/settings*.json", KAI_SW_AGENT_SETTINGS, "Claude Code's configuration", KAI_AI_CLAUDE},
     /* preview.4: only what changes how Codex behaves, or what it runs. The rest
      * of ~/.codex (sessions, logs, caches, databases) is its working state. */
@@ -869,7 +892,7 @@ static const sw_rule HOME_W[] = {
 };
 
 /* §3B: write-protected absolute paths (any home). */
-static const sw_rule ABS_W[] = {
+static sw_rule ABS_W[] = {
     {"/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {"/etc/codex/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {"/private/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
@@ -924,8 +947,16 @@ static int classify_browser(const char *rel, kai_sw_class *c) {
     return 0;
 }
 
+static pthread_once_t rules_once = PTHREAD_ONCE_INIT;
+static void rules_ready(void) {
+    for (size_t i = 0; i < sizeof HOME_RW / sizeof HOME_RW[0]; i++) rule_prepare(&HOME_RW[i]);
+    for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++) rule_prepare(&HOME_W[i]);
+    for (size_t i = 0; i < sizeof ABS_W / sizeof ABS_W[0]; i++) rule_prepare(&ABS_W[i]);
+}
+
 static int classify_rel(const char *rel, int write, kai_sw_class *c) {
     const char *b = base_of(rel);
+    size_t reln = strlen(rel);
     /* AI logins first: they live inside agent folders that are write-protected. */
     for (size_t i = 0; i < sizeof AI_LOGINS / sizeof AI_LOGINS[0]; i++) {
         int hit = AI_LOGINS[i].prefix ? (strncmp(rel, AI_LOGINS[i].rel, strlen(AI_LOGINS[i].rel)) == 0 &&
@@ -960,11 +991,11 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
         return 1;
     }
     for (size_t i = 0; i < sizeof HOME_RW / sizeof HOME_RW[0]; i++)
-        if (rule_match(HOME_RW[i].pat, rel)) return set_class(c, HOME_RW[i].cat, HOME_RW[i].label, HOME_RW[i].ai);
+        if (rule_match(&HOME_RW[i], rel, reln)) return set_class(c, HOME_RW[i].cat, HOME_RW[i].label, HOME_RW[i].ai);
     if (classify_browser(rel, c)) return 1;
     if (!write) return -1;   /* the write-only set below: reads are fine; the anywhere rules are the caller's */
     for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++)
-        if (rule_match(HOME_W[i].pat, rel)) {
+        if (rule_match(&HOME_W[i], rel, reln)) {
             c->helpers = under(rel, ".codex/packages");   /* Codex's updater runs sh, mkdir, ... */
             return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
         }
@@ -994,9 +1025,11 @@ int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class 
     lower_copy(lp, sizeof lp, path);
     lower_copy(lh, sizeof lh, home ? home : "");
     /* System-wide write-protected paths (any home). */
+    pthread_once(&rules_once, rules_ready);
+    size_t lpn = strlen(lp);
     if (write)
         for (size_t i = 0; i < sizeof ABS_W / sizeof ABS_W[0]; i++)
-            if (rule_match(ABS_W[i].pat, lp)) return set_class(c, ABS_W[i].cat, ABS_W[i].label, ABS_W[i].ai);
+            if (rule_match(&ABS_W[i], lp, lpn)) return set_class(c, ABS_W[i].cat, ABS_W[i].label, ABS_W[i].ai);
     if (lh[0] && under(lp, lh) && lp[strlen(lh)] == '/') {
         int r = classify_rel(lp + strlen(lh) + 1, write, c);
         if (r >= 0) return r;
@@ -1798,6 +1831,7 @@ const char *kai_sw_health_text(const kai_sw_health_in *h, int *tone) {
     else if (h->gap_open) { w = "Incomplete: Kai missed file events"; t = KAI_TONE_AMBER; }
     else if (h->paused) { w = "Paused"; t = KAI_TONE_AMBER; }
     else if (h->mode == KAI_STORAGE_LOG) { w = "Watching"; t = KAI_TONE_GREY; }
+    else if (h->limited) { w = "Limited"; t = KAI_TONE_AMBER; }
     else { w = "Protected"; t = KAI_TONE_GREEN; }
     if (tone) *tone = t;
     return w;
@@ -1843,9 +1877,15 @@ void kai_valve_init(kai_valve *v) { memset(v, 0, sizeof *v); v->mode = KAI_VALVE
 int kai_valve_protecting(const kai_valve *v) { return v && v->mode == KAI_VALVE_PROTECT; }
 
 int kai_valve_critical(int c) {
-    return c == KAI_SW_SSH_KEY || c == KAI_SW_KEYSTORE || c == KAI_SW_GPG || c == KAI_SW_AI_LOGIN ||
-           c == KAI_SW_KAI_STATE || c == KAI_SW_AGENT_SETTINGS ||
-           c == KAI_SW_DOTENV;   /* preview.4: a busy Mac must not show .env values */
+    /* preview.5: every secret, and what guards Kai and the agents. Only checks
+     * on files that hold no secret may turn into a record on a busy Mac: login
+     * items, shell startup files, tool and MCP settings, editor extensions, git
+     * hooks. A category added later is blocked unless it is listed here. */
+    switch (c) {
+    case KAI_SW_NONE: case KAI_SW_AUTH_KEYS: case KAI_SW_LAUNCH_AGENTS: case KAI_SW_PERSISTENCE: case KAI_SW_SHELL_RC:
+    case KAI_SW_TOOL_CONFIG: case KAI_SW_MCP: case KAI_SW_EDITOR_EXT: case KAI_SW_GIT_HOOK: return 0;
+    default: return 1;   /* includes KAI_SW_ANCESTOR: a folder moved away takes its secrets along */
+    }
 }
 
 /* ------------------------------------------------- repeated stops (preview.4) */

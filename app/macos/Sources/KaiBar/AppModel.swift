@@ -360,7 +360,7 @@ final class AppModel: ObservableObject {
     }
 
     private func tick() {
-        AuditEvent.filesEnforcing = kai_wall_observed_level("storage") == 2   // verified block, not the policy
+        AuditEvent.filesEnforcing = kai_wall_observed_level("storage") == 2 && kai_wall_truth("storage") == Int32(KAI_WALL_TRUE_OK)   // verified block, not the policy
         pollAudit()
         ticks += 1
         // The CLI is cheap but not free: check full status every 10 seconds.

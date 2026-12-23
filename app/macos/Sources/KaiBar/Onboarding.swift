@@ -165,7 +165,7 @@ enum SetupSteps {
         case .off, .failed, .running: return files ? .turnOnFiles : .turnOnInternet
         case .needsApproval: return files ? .approveFiles : .approveInternet
         case .needsFullDiskAccess: return .fullDiskAccess
-        case .allowFilter, .starting, .notIncluded: return nil
+        case .allowFilter, .starting, .notIncluded, .updating, .restartToUpdate, .oldBuild, .limited: return nil
         }
     }
 }

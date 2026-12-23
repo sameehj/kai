@@ -64,6 +64,8 @@ final class StorageClient {
     private var attrCache: [pid_t: (pidv: UInt32, attr: Int32, system: Bool)] = [:]
     private var identityAllowList = ""            // ~/.kai/storage-allow, refreshed off the hot path
     private var sliceRecordSeen: [String: Date] = [:]   // dedupe allow+record events
+    /// This extension's own build, so Kai can tell an update really arrived.
+    private static let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
     private static let runMarker = "/var/run/kai-storage.run"   // cleared by a reboot
     // 2.0 §2 taint window: an agent's osascript/open/automator/shortcuts/launchctl
     // makes the target app's new children Agent for 5 s (kai_taint_*).
@@ -132,6 +134,10 @@ final class StorageClient {
 
     var modeName: String { mode == KAI_STORAGE_BLOCK ? "block" : "log" }
 
+    /// The console user's home. getenv, not ProcessInfo.environment: that copies
+    /// the whole environment into a dictionary on every call.
+    private func homeDir() -> String { getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory() }
+
     // MARK: diagnostics (dev build only; root has no readable logs here)
     private func dlog(_ s: String) {
         let line = ISO8601DateFormatter().string(from: Date()) + " " + s + "\n"
@@ -169,7 +175,7 @@ final class StorageClient {
         // A launchd system extension inherits no shell env, so the dev/benchmark
         // selector is read from a file the user controls: ~/.kai/storage_filter
         // containing one word (none | process | path). Default: none.
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         let sel = (try? String(contentsOfFile: home + "/.kai/storage_filter", encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         switch sel {
@@ -218,7 +224,7 @@ final class StorageClient {
     private var appMissing = false         // no app heartbeat for 30 s while a user is logged in
     private var appMissingSince: Int64 = 0
     private var valve: kai_valve = { var v = kai_valve(); kai_valve_init(&v); return v }()
-    private var recordOnly = false         // valve degraded or app missing: only critical files denied
+    private var recordOnly = false         // valve degraded or app missing: checks on files with no secret only record
     private var lastCPU: (wall: Double, cpu: Double)? = nil
     private var lastP50 = 0.0, lastP99 = 0.0, lastCPUPct = 0.0
 
@@ -237,7 +243,7 @@ final class StorageClient {
             if missing {
                 appMissingSince = now
                 _ = kai_audit("storage", "lifecycle", "note", "app_missing",
-                              "Kai's app isn't running. Private keys and AI logins stay protected; everything else is recorded only until Kai opens.")
+                              "Kai's app isn't running. Every secret stays blocked; changes to startup items and tool settings are only recorded until Kai opens.")
             } else {
                 _ = kai_audit("storage", "lifecycle", "note", "app_back",
                               "Kai's app is back after \(max(0, now - appMissingSince)) s. Full protection again.")
@@ -269,10 +275,10 @@ final class StorageClient {
                 _ = kai_audit("storage", "lifecycle", "note", "valve_protect", "Storage protection is back to Protect.")
             case Int32(KAI_VALVE_STUCK):
                 _ = kai_audit("storage", "lifecycle", "note", "valve_stuck",
-                              "Storage protection paused itself a third time today (\(reason): \(nums)). It records only until tomorrow; keys and AI logins stay protected. Open Repair.")
+                              "Kai used too much CPU a third time today (\(reason): \(nums)). Until tomorrow, changes to startup items and tool settings are only recorded. Every secret stays blocked.")
             default:
                 _ = kai_audit("storage", "lifecycle", "note", "valve_degraded",
-                              "Storage protection paused itself to keep your Mac fast (\(reason): \(nums)). Records only for 10 minutes; keys and AI logins stay protected.")
+                              "Kai used too much CPU (\(reason): \(nums)). For 10 minutes, changes to startup items and tool settings are only recorded. Every secret stays blocked.")
             }
             giveAuditToUser()
         }
@@ -326,7 +332,7 @@ final class StorageClient {
         // refresh the identity allows, and clear a sequence gap the person
         // acknowledged (touch ~/.kai/storage-gap-ack; Repair will do it).
         if !policyLoaded { reloadPolicy(force: true) }
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         let allow = (try? String(contentsOfFile: home + "/.kai/storage-allow", encoding: .utf8)) ?? ""
         lock.lock(); identityAllowList = allow; lock.unlock()
         if let at = (try? FileManager.default.attributesOfItem(atPath: home + "/.kai/storage-gap-ack"))?[.modificationDate] as? Date {
@@ -341,7 +347,7 @@ final class StorageClient {
         var hin = kai_sw_health_in(es_connected: esState == "connected" ? 1 : 0,
                                    not_permitted: esState == "not_permitted" ? 1 : 0,
                                    policy_loaded: policyLoaded ? 1 : 0, mode: Int32(mode.rawValue),
-                                   gap_open: seqState.gap_open, paused: pausedStorage ? 1 : 0)
+                                   gap_open: seqState.gap_open, paused: pausedStorage ? 1 : 0, limited: recordOnly ? 1 : 0)
         let gaps = seqState.gaps, missed = seqState.missed_total, gapOpen = seqState.gap_open != 0
         let incomplete = incompleteSessions.sorted().map { "\"\($0)\"" }.joined(separator: ",")
         let dmiss = deadlineMisses
@@ -349,7 +355,7 @@ final class StorageClient {
         lock.unlock()
         var tone: Int32 = 0
         let healthWord = String(cString: kai_sw_health_text(&hin, &tone))
-        let json = "{\"wall\":\"storage\",\"mode\":\"\(modeName)\",\"enforcing\":\(enforcing)," +
+        let json = "{\"wall\":\"storage\",\"build\":\"\(Self.build)\",\"mode\":\"\(modeName)\",\"enforcing\":\(enforcing)," +
                    "\"health\":\"\(healthWord)\",\"tone\":\(tone),\"policy_loaded\":\(policyLoaded)," +
                    "\"es\":\"\(esState)\",\"seq_gaps\":\(gaps),\"missed_events\":\(missed)," +
                    "\"gap_open\":\(gapOpen),\"incomplete_sessions\":[\(incomplete)]," +
@@ -378,7 +384,7 @@ final class StorageClient {
         // self.policy/grant-policy divergence, and a protect rule added after
         // start IS enforced. Without a key, grants simply can't be honored
         // (HMAC can't verify), so the store is policy-only.
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         let gdir = home + "/.kai/grants"
         let key = FileManager.default.contents(atPath: home + "/.kai/approval.key") ?? Data()
         if key.count != 32 {
@@ -406,7 +412,7 @@ final class StorageClient {
             // may have started policy-only; install that key off the AUTH path
             // so the first approved retry works without restarting the wall.
             if !self.approvalKeyInstalled {
-                let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+                let home = homeDir()
                 if let key = FileManager.default.contents(atPath: home + "/.kai/approval.key"), key.count == 32 {
                     let installed = key.withUnsafeBytes { raw -> Bool in
                         guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
@@ -458,7 +464,7 @@ final class StorageClient {
         if !seen { if pendingSeen.count > 4096 { pendingSeen.removeAll() }; pendingSeen.insert(dkey) }
         lock.unlock()
         if seen { return }
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         let dir = home + "/.kai/pending"
         mkdir(dir, 0o700)
         let token = proc.pointee.audit_token
@@ -528,12 +534,12 @@ final class StorageClient {
     }
 
     private func sessionPath(_ p: pid_t) -> String {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         return home + "/.kai/sessions/\(p).json"
     }
 
     private func writeSessionFile(pid p: pid_t, pidv: UInt32, sid: String, project: String) {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         let dir = home + "/.kai/sessions"
         mkdir(dir, 0o700)
         func esc(_ s: String) -> String {
@@ -692,7 +698,7 @@ final class StorageClient {
         let rootSid = sessionRoots[p]      // non-nil only when the ROOT exits
         if rootSid != nil { sessionRoots[p] = nil }
         lock.unlock()
-        try? FileManager.default.removeItem(atPath: sessionPath(p))
+        unlink(sessionPath(p))
         if let sid = rootSid {             // end the session at root exit (S1)
             let now = Int64(Date().timeIntervalSince1970)
             _ = sid.withCString { kai_session_end($0, now) }
@@ -782,7 +788,7 @@ final class StorageClient {
     /// concrete protected directory. Glob protects (.env / *.pem anywhere)
     /// have no fixed prefix and are therefore NOT covered in this mode.
     private func setupPathMuting(_ c: OpaquePointer) {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let home = homeDir()
         let prefixes = ["/.ssh", "/.aws", "/.kai", "/.config/gcloud", "/.claude", "/.cursor", "/.codex",
                         "/.kube", "/.azure", "/.gemini", "/Library/LaunchAgents", "/.zshrc", "/.zprofile",
                         "/.bashrc", "/.bash_profile", "/.profile"]
@@ -1139,6 +1145,15 @@ final class StorageClient {
         }
     }
 
+    /// An open of an existing file or folder, not a symlink: ES's path is the
+    /// kernel's own resolved name, so there is nothing for realpath to find.
+    private func opensResolvedFile(_ msg: UnsafePointer<es_message_t>) -> Bool {
+        guard msg.pointee.event_type == ES_EVENT_TYPE_AUTH_OPEN else { return false }
+        let f = msg.pointee.event.open.file.pointee
+        let kind = f.stat.st_mode & S_IFMT
+        return !f.path_truncated && (kind == S_IFREG || kind == S_IFDIR)
+    }
+
     private func authorize(_ msg: UnsafePointer<es_message_t>, paths: [String], op: String,
                            enforce: Bool, write: Bool = true, creating: Bool = false,
                            timed: Bool = false, t0: UInt64 = 0, tPaths: UInt64 = 0) -> Bool {
@@ -1239,9 +1254,12 @@ final class StorageClient {
             // Protect check over the ONE coherent snapshot: the grant store's
             // reloaded policy when it is open (enforce builds), else self.policy.
             var hit = false
+            let resolved = opensResolvedFile(msg)
             #if KAI_STORAGE_ENFORCE
-            if let gs = grantStore { hit = kai_approval_store_protected(gs, p, nil, &why, why.count) == 1 }
-            else { hit = kai_path_protected(pol, p, nil, &why, why.count) == 1 }
+            if let gs = grantStore {
+                hit = (resolved ? kai_approval_store_protected_open(gs, p, &why, why.count)
+                                : kai_approval_store_protected(gs, p, nil, &why, why.count)) == 1
+            } else { hit = kai_path_protected(pol, p, nil, &why, why.count) == 1 }
             #else
             hit = kai_path_protected(pol, p, nil, &why, why.count) == 1
             #endif
@@ -1287,7 +1305,7 @@ final class StorageClient {
                 // (Kai's home, the hook settings) still blocks, as the hooks
                 // and a session pause do.
                 lock.lock(); let ro = recordOnly; lock.unlock()
-                if (pausedStorage || ro) && kai_rule_is_builtin(why) == 0 {
+                if (pausedStorage || (ro && kai_valve_may_soften_rule(why) == 1)) && kai_rule_is_builtin(why) == 0 {
                     audit(decision: "would-block", agent: agent, op: eventOp, path: p,
                           why: reason + (pausedStorage ? " (Kai paused)" : " (recording only for now)"))
                     return true
@@ -1548,7 +1566,7 @@ final class StorageClient {
                 let cexe = path(proc.pointee.executable)
                 let cflags = proc.pointee.codesigning_flags
                 let cValid: Int32 = ((cflags & 0x1) != 0 && (cflags & 0x2) == 0) ? 1 : 0
-                let home = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+                let home = homeDir()
                 let callerAgent = kai_sw_login_owner(home, cexe, esString(proc.pointee.signing_id),
                                                      esString(proc.pointee.team_id), cValid,
                                                      scriptOf(proc, exe: cexe))
@@ -1611,7 +1629,7 @@ final class StorageClient {
     /// The process is gh, an owning tool of GitHub logins (kai_sw_tool_owner).
     private func callerIsGitHostTool(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
         let exe = path(proc.pointee.executable)
-        let home = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+        let home = homeDir()
         let flags = proc.pointee.codesigning_flags
         let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
         return kai_sw_tool_owner(Int32(KAI_SW_GIT_HOST), home, home + "/.config/gh/hosts.yml", exe,
@@ -1722,9 +1740,7 @@ final class StorageClient {
         if eff == Int32(KAI_STORAGE_OFF.rawValue) { return true }
         // The console user's home, plus (dev builds only, for the live gates)
         // a test home whose synthetic login files are protected the same way.
-        // getenv, not ProcessInfo.environment: that copies the whole environment
-        // into a dictionary on every call, and this runs for every file event.
-        let realHome = getenv("HOME").map { String(cString: $0) } ?? NSHomeDirectory()
+        let realHome = homeDir()
         let homes = [realHome] + (kai_sw_test_home().map { [String(cString: $0)] } ?? [])
         let exe = path(proc.pointee.executable)
         let procName = (exe as NSString).lastPathComponent
@@ -1732,7 +1748,8 @@ final class StorageClient {
         let flags = proc.pointee.codesigning_flags
         let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
         let platform: Int32 = proc.pointee.is_platform_binary ? 1 : 0
-        let agentLabel = (agentName ?? "").replacingOccurrences(of: " (delegated)", with: "")
+        var agentLabel = agentName ?? ""
+        if agentLabel.utf8.last == UInt8(ascii: ")") { agentLabel = agentLabel.replacingOccurrences(of: " (delegated)", with: "") }
         var attr: Int32 = -1, system = false          // lineage only when a path is protected
         var identity = ""
         var owner: Int32 = -1                         // only a login or ~/.codex path needs it
@@ -1830,8 +1847,8 @@ final class StorageClient {
             }
             // DENY. Kai's own state and agent settings stay denied while paused.
             let neverTier = decision.category == Int32(KAI_SW_KAI_STATE) || decision.category == Int32(KAI_SW_AGENT_SETTINGS)
-            // Safety valve / app missing: Record only, except the critical files
-            // (private keys, AI logins, Kai's state, agent settings).
+            // Safety valve / app missing: only checks on files that hold no
+            // secret turn into a record (kai_valve_critical).
             lock.lock(); let ro = recordOnly; lock.unlock()
             let softened = ro && kai_valve_critical(decision.category) == 0
             if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) || softened {
@@ -2083,4 +2100,12 @@ final class StorageClient {
         if let gs = grantStore { kai_approval_store_close(gs) }
         #endif
     }
+
+    #if KAI_BENCH
+    /// tests/storage/bench: made-up events through the real handler, with no
+    /// Endpoint Security client. Never compiled into the extension.
+    func benchStart() { reloadPolicy(force: true); mode = KAI_STORAGE_BLOCK; openGrantStore() }
+    func benchHandle(_ msg: UnsafePointer<es_message_t>) { handle(msg) }
+    func benchHealth() { writeHealth() }
+    #endif
 }

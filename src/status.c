@@ -191,7 +191,8 @@ static void print_state_line(void) {
     long long age = kai_app_heartbeat_age(now);
     const char *appw = !app_installed() ? "not installed"
                      : age < 0 ? "not running" : age > KAI_APP_MISSING_AFTER_S ? "not responding" : "running";
-    char storage[96] = "not reporting";
+    char storage[160] = "not reporting";
+    int files = kai_wall_truth("storage"), inet = kai_wall_truth("network");
     cJSON *sh = fresh_json("/tmp/kai-storage-health.json", 30);
     if (sh) {
         cJSON *v = cJSON_GetObjectItemCaseSensitive(sh, "valve");
@@ -200,17 +201,23 @@ static void print_state_line(void) {
         cJSON *missing = cJSON_GetObjectItemCaseSensitive(sh, "app_missing");
         const char *m = cJSON_IsString(mode) ? mode->valuestring : "?";
         const char *val = cJSON_IsString(vm) ? vm->valuestring : "protect";
-        snprintf(storage, sizeof storage, "%s%s%s", !strcmp(m, "block") ? "Protect" : "Record only",
-                 strcmp(val, "protect") ? " (paused itself to keep your Mac fast)" : "",
-                 cJSON_IsTrue(missing) ? " (app missing: keys and AI logins only)" : "");
+        if (files == KAI_WALL_TRUE_NO_ACCESS) snprintf(storage, sizeof storage, "needs Full Disk Access");
+        else if (files == KAI_WALL_TRUE_OLD)
+            snprintf(storage, sizeof storage, "an old build is running (build %d is installed): open Kai to finish updating",
+                     kai_bundled_extension_build("/Applications/Kai.app", KAI_FILES_EXTENSION_ID));
+        else if (strcmp(val, "protect") != 0)
+            snprintf(storage, sizeof storage, "limited, Kai used too much CPU (secrets still blocked)");
+        else if (cJSON_IsTrue(missing)) snprintf(storage, sizeof storage, "limited, Kai's app isn't running (secrets still blocked)");
+        else snprintf(storage, sizeof storage, "%s", !strcmp(m, "block") ? "Protect" : "Record only");
         cJSON *sst = cJSON_GetObjectItemCaseSensitive(sh, "state");
         if (cJSON_IsString(sst) && !strcmp(sst->valuestring, "Off")) snprintf(storage, sizeof storage, "allowing everything (Off)");
         cJSON_Delete(sh);
     }
     cJSON *nh = fresh_json(kai_network_heartbeat_path(), 30);
-    const char *net = nh ? "reporting" : "not reporting";
+    const char *net = nh && inet == KAI_WALL_TRUE_OLD ? "an old build is running: open Kai to finish updating"
+                    : nh ? "reporting" : "not reporting";
     if (nh) cJSON_Delete(nh);
-    printf("Kai is %s · app: %s · storage: %s · network: %s\n", kai_state_word(st), appw, storage, net);
+    printf("Kai is %s · app: %s · storage: %s · network: %s\n", kai_state_word_shown(st), appw, storage, net);
 }
 
 int kai_cmd_status_text(void) {
@@ -508,9 +515,11 @@ int kai_cmd_doctor(void) {
             long long age = kai_heartbeat_field(walls[i][0], "ts", ts, sizeof ts)
                           ? (long long)time(NULL) - atoll(ts) : -1;
             int have = kai_heartbeat_field(walls[i][0], "policy", fp, sizeof fp);
-            int stale = have && strcmp(fp, cur) != 0;
-            printf("  %s %s: running, %s, heartbeat %llds old, policy %s\n", stale ? "!" : "✓", walls[i][1],
-                   wall_word(lvl, 1), age, !have ? "version not reported (older extension)"
+            int stale = have && strcmp(fp, cur) != 0, truth = kai_wall_truth(walls[i][0]);
+            printf("  %s %s: running, %s, heartbeat %llds old, policy %s\n", stale || truth != KAI_WALL_TRUE_OK ? "!" : "✓", walls[i][1],
+                   truth == KAI_WALL_TRUE_OLD ? "an OLD BUILD (open Kai to finish updating)"
+                   : truth == KAI_WALL_TRUE_NO_ACCESS ? "without Full Disk Access"
+                   : truth == KAI_WALL_TRUE_LIMITED ? "limited (secrets still blocked, some other checks only record)" : wall_word(lvl, 1), age, !have ? "version not reported (older extension)"
                    : stale ? "not the current file yet (reloads within seconds)" : "current");
         }
         printf("Enforcement coverage\n");

@@ -1601,7 +1601,7 @@ static void test_sw_failsafe_and_health(void) {
     CHECK(kai_seq_observe(&s, 2, 105) == 0 && !s.gap_open, "numbering restarted (new client): no gap");
     CHECK(kai_seq_observe(&s, 3, 106) == 0, "then consecutive again");
     int tone = -1;
-    kai_sw_health_in h = {1, 0, 0, KAI_STORAGE_BLOCK, 0, 0};
+    kai_sw_health_in h = {1, 0, 0, KAI_STORAGE_BLOCK, 0, 0, 0};
     CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Starting"), "no policy: Starting, never Protected");
     h.policy_loaded = 1; h.es_connected = 0;
     CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Starting"), "not connected: Starting");
@@ -1905,8 +1905,15 @@ static void test_safety_valve(void) {
           kai_valve_critical(KAI_SW_GPG), "private keys and AI logins stay denied while degraded");
     CHECK(kai_valve_critical(KAI_SW_KAI_STATE) && kai_valve_critical(KAI_SW_AGENT_SETTINGS), "Kai's state and agent settings too");
     CHECK(kai_valve_critical(KAI_SW_DOTENV), "preview.4: .env stays denied on a busy Mac (values were shown)");
-    CHECK(!kai_valve_critical(KAI_SW_CLOUD) && !kai_valve_critical(KAI_SW_BROWSER),
-          "cloud keys, browser data: Record only while degraded");
+    static const int SECRETS[] = {KAI_SW_SSH_KEY, KAI_SW_CLOUD, KAI_SW_KUBE, KAI_SW_DOTENV, KAI_SW_AI_LOGIN, KAI_SW_GPG, KAI_SW_GIT_HOST,
+                                  KAI_SW_PKG_REGISTRY, KAI_SW_DEPLOY, KAI_SW_KEYSTORE, KAI_SW_BROWSER, KAI_SW_KEYCHAIN, KAI_SW_SHELL_HISTORY,
+                                  KAI_SW_ANCESTOR};
+    for (size_t i = 0; i < sizeof SECRETS / sizeof SECRETS[0]; i++)
+        CHECK(kai_valve_critical(SECRETS[i]), kai_sw_category_word(SECRETS[i]));
+    CHECK(!kai_valve_critical(KAI_SW_SHELL_RC) && !kai_valve_critical(KAI_SW_TOOL_CONFIG) && !kai_valve_critical(KAI_SW_LAUNCH_AGENTS),
+          "startup files and tool settings: Record only while degraded");
+    CHECK(kai_valve_may_soften_rule("persistence") && kai_valve_may_soften_rule("trust-store") && !kai_valve_may_soften_rule("~/my-file"),
+          "a file named by the person's rules stays blocked");
     /* latency window */
     kai_lat_reset();
     long long n = 5000000;

@@ -10,6 +10,9 @@
 #include "internal.h"
 #include "cJSON.h"
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
@@ -652,7 +655,9 @@ int kai_heartbeat_field(const char *wall, const char *key, char *out, size_t n) 
     char *txt = kai_read_file(path, 1 << 16, &len);
     cJSON *o = txt ? cJSON_Parse(txt) : NULL;
     free(txt);
-    const cJSON *v = o ? cJSON_GetObjectItem(o, key) : NULL;
+    const cJSON *v = NULL;
+    if (o && !strncmp(key, "valve.", 6)) v = cJSON_GetObjectItem(cJSON_GetObjectItem(o, "valve"), key + 6);
+    else if (o) v = cJSON_GetObjectItem(o, key);
     int ok = 1;
     if (cJSON_IsString(v)) kai_strlcpy(out, v->valuestring, n);
     else if (cJSON_IsNumber(v)) snprintf(out, n, "%lld", (long long)v->valuedouble);
@@ -660,6 +665,59 @@ int kai_heartbeat_field(const char *wall, const char *key, char *out, size_t n) 
     else ok = 0;
     cJSON_Delete(o);
     return ok;
+}
+
+int kai_wall_truth_of(int level, const char *running, int bundled, const char *es, const char *valve, int app_missing) {
+    if (level < 0) return KAI_WALL_TRUE_NONE;
+    if (es && !strcmp(es, "not_permitted")) return KAI_WALL_TRUE_NO_ACCESS;
+    if (bundled > 0 && (!running || atoi(running) < bundled)) return KAI_WALL_TRUE_OLD;
+    if ((valve && *valve && strcmp(valve, "protect") != 0) || app_missing) return KAI_WALL_TRUE_LIMITED;
+    return KAI_WALL_TRUE_OK;
+}
+
+int kai_wall_running_build(const char *wall) {
+    char b[32];
+    if (kai_wall_observed_level(wall) < 0) return -1;
+    return kai_heartbeat_field(wall, "build", b, sizeof b) && atoi(b) > 0 ? atoi(b) : 0;
+}
+
+int kai_bundled_extension_build(const char *app, const char *id) {
+    int build = 0;
+#ifdef __APPLE__
+    char p[1200];
+    if (!app || !id || snprintf(p, sizeof p, "%s/Contents/Library/SystemExtensions/%s.systemextension/Contents/Info.plist",
+                                app, id) >= (int)sizeof p) return 0;
+    size_t len = 0;
+    char *t = kai_read_file(p, 1 << 20, &len);
+    CFDataRef d = t ? CFDataCreate(NULL, (const UInt8 *)t, (CFIndex)len) : NULL;
+    free(t);
+    CFPropertyListRef pl = d ? CFPropertyListCreateWithData(NULL, d, kCFPropertyListImmutable, NULL, NULL) : NULL;
+    if (d) CFRelease(d);
+    if (pl && CFGetTypeID(pl) == CFDictionaryGetTypeID()) {
+        CFTypeRef i = CFDictionaryGetValue(pl, CFSTR("CFBundleIdentifier")), v = CFDictionaryGetValue(pl, CFSTR("CFBundleVersion"));
+        char is[128], vs[32];
+        if (i && v && CFGetTypeID(i) == CFStringGetTypeID() && CFGetTypeID(v) == CFStringGetTypeID() &&
+            CFStringGetCString(i, is, sizeof is, kCFStringEncodingUTF8) && !strcmp(is, id) &&
+            CFStringGetCString(v, vs, sizeof vs, kCFStringEncodingUTF8)) build = atoi(vs);
+    }
+    if (pl) CFRelease(pl);
+#else
+    (void)app; (void)id;
+#endif
+    return build > 0 ? build : 0;
+}
+
+int kai_wall_truth(const char *wall) {
+    int net = wall && !strcmp(wall, "network");
+    int level = kai_wall_observed_level(wall);
+    if (level < 0) return KAI_WALL_TRUE_NONE;
+    char run[32], es[32], valve[32], missing[8];
+    kai_heartbeat_field(wall, "build", run, sizeof run);
+    kai_heartbeat_field(wall, "es", es, sizeof es);
+    kai_heartbeat_field(wall, "valve.mode", valve, sizeof valve);
+    kai_heartbeat_field(wall, "app_missing", missing, sizeof missing);
+    return kai_wall_truth_of(level, run, kai_bundled_extension_build("/Applications/Kai.app",
+                             net ? KAI_INTERNET_EXTENSION_ID : KAI_FILES_EXTENSION_ID), es, valve, !strcmp(missing, "true"));
 }
 
 /* Reject an id that could escape the registry dir or hold a path separator. */
@@ -1147,6 +1205,17 @@ int kai_state_observed(void) {
 
 const char *kai_state_word(int state) {
     return state == KAI_STATE_OFF ? "Off" : state == KAI_STATE_PAUSED ? "Paused" : "On";
+}
+
+/* preview.5: "On" only when each running extension is current and complete. */
+const char *kai_state_word_shown(int state) {
+    if (state != KAI_STATE_ON) return kai_state_word(state);
+    static const char *const W[] = {"storage", "network"};
+    for (int i = 0; i < 2; i++) {
+        int t = kai_wall_truth(W[i]);
+        if (t != KAI_WALL_TRUE_OK && t != KAI_WALL_TRUE_NONE) return "not fully on";
+    }
+    return "On";
 }
 
 const char *kai_app_heartbeat_path(void) {

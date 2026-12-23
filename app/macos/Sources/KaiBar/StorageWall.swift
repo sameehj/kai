@@ -27,6 +27,9 @@ final class StorageWall: NSObject, ObservableObject {
         case .failed: os = Int32(KAI_WALL_OS_FAILED)
         case .on: os = Int32(KAI_WALL_OS_ON)
         }
+        let truth = kai_wall_truth("storage")
+        if state == .on, truth == Int32(KAI_WALL_TRUE_OLD) { return "old version" }
+        if state == .on, truth == Int32(KAI_WALL_TRUE_LIMITED) { return "limited" }
         return String(cString: kai_wall_state_word(os, kai_wall_observed_level("storage")))
     }
 
@@ -52,10 +55,55 @@ final class StorageWall: NSObject, ObservableObject {
         case .off: return "Off"
         case .activating: return "Turning on…"
         case .needsApproval: return "Approve Kai in System Settings → Privacy & Security"
-        case .on: return "On: Kai checks which files agents open"
+        case .on:
+            switch kai_wall_truth("storage") {
+            case Int32(KAI_WALL_TRUE_OK): return "On: Kai checks which files agents open"
+            case Int32(KAI_WALL_TRUE_OLD): return "An old version is running"
+            case Int32(KAI_WALL_TRUE_LIMITED): return "Limited while your Mac is busy; your secrets are still blocked"
+            case Int32(KAI_WALL_TRUE_NO_ACCESS): return "Needs Full Disk Access"
+            default: return "Not running"
+            }
         case .failed(let m): return m
         }
     }
+
+    /// The person's own Off, kept across launches: an update never undoes it.
+    private static let turnedOffKey = "kaiFilesTurnedOff"
+    private lazy var updater = ExtensionUpdater(
+        id: Self.extensionID, wall: "storage", name: "Files",
+        wanted: { Self.isWanted() }, changed: { [weak self] in self?.objectWillChange.send() })
+    var update: ExtensionUpdate { updater.update }
+
+    /// Files is on: not switched off here, not off in the policy, Kai not Off.
+    private static func isWanted() -> Bool {
+        if UserDefaults.standard.bool(forKey: turnedOffKey) || kai_state_off() != 0 { return false }
+        guard let p = kai_policy_load(nil, nil, 0) else { return false }
+        defer { kai_policy_free(p) }
+        return kai_policy_storage_mode(p) != KAI_STORAGE_OFF
+    }
+
+    override init() {
+        super.init()
+        start()
+    }
+
+    /// At launch: finish an update macOS hasn't made yet, and learn from the
+    /// heartbeat what is running.
+    func start() {
+        #if DEBUG
+        if ScreenshotFixture.active { return }
+        #endif
+        guard Self.included, watch == nil else { return }
+        updater.start(delegate: self)
+        watch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshRuntime() }
+        }
+        refreshRuntime()
+    }
+    private var watch: Timer?
+    /// After the person turned Files on: open Full Disk Access once, only if
+    /// the new extension reports that it's missing.
+    private var checkAccessUntil = Date.distantPast
 
     func turnOn() {
         guard Bundle.main.bundlePath.hasPrefix("/Applications/") else {
@@ -63,12 +111,14 @@ final class StorageWall: NSObject, ObservableObject {
             return
         }
         turningOff = false
+        UserDefaults.standard.set(false, forKey: Self.turnedOffKey)
         state = .activating
         submit(activate: true)
     }
 
     func turnOff() {
         turningOff = true
+        UserDefaults.standard.set(true, forKey: Self.turnedOffKey)
         submit(activate: false)
     }
 
@@ -84,28 +134,20 @@ final class StorageWall: NSObject, ObservableObject {
 
     // MARK: making the two required approvals one-click
 
-    /// The extension can't start until the user grants Full Disk Access
-    /// (es_new_client returns NOT_PERMITTED). It records that in its status
-    /// file; read the latest state so the UI can show exactly what's left and
-    /// flip to "on" by itself once the grant lands.
+    /// The extension can't check files until the person grants Full Disk
+    /// Access. It says so in its heartbeat ("es": "not_permitted").
     @Published private(set) var needsFullDiskAccess = false
-    @Published private(set) var runtimeNote = ""
 
     func refreshRuntime() {
-        guard let text = try? String(contentsOfFile: "/tmp/kai-storage.log", encoding: .utf8) else {
-            needsFullDiskAccess = false; runtimeNote = ""; return
+        let truth = kai_wall_truth("storage")
+        let missing = truth == Int32(KAI_WALL_TRUE_NO_ACCESS)
+        if needsFullDiskAccess != missing { needsFullDiskAccess = missing }
+        // Running since before this launch: that's On, whatever we asked macOS.
+        if truth != Int32(KAI_WALL_TRUE_NONE), state == .off, !UserDefaults.standard.bool(forKey: Self.turnedOffKey) { state = .on }
+        if checkAccessUntil > Date(), truth != Int32(KAI_WALL_TRUE_NONE) {
+            if missing { checkAccessUntil = .distantPast; openFullDiskAccessSettings() }
+            else if truth != Int32(KAI_WALL_TRUE_OLD) { checkAccessUntil = .distantPast }
         }
-        let lines = text.split(separator: "\n").suffix(40).map(String.init)
-        // The most recent of these outcomes wins.
-        var enforcing = false, notPermitted = false
-        for l in lines {
-            if l.contains("enforcing in mode") { enforcing = true; notPermitted = false }
-            else if l.contains("NOT_PERMITTED") { notPermitted = true; enforcing = false }
-        }
-        needsFullDiskAccess = notPermitted && !enforcing
-        if enforcing { runtimeNote = "Endpoint Security client running." }
-        else if notPermitted { runtimeNote = "Waiting for Full Disk Access." }
-        else { runtimeNote = "" }
     }
 
     /// Open System Settings straight to the Full Disk Access list.
@@ -140,6 +182,7 @@ extension StorageWall: OSSystemExtensionRequestDelegate {
 
     nonisolated func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
         Task { @MainActor in
+            if self.updater.isMine(request) { self.updater.needsApproval(); return }   // a Fix button, no window
             self.state = .needsApproval
             // Open the approval pane for them, like macOS's own "Open Settings".
             self.openExtensionApprovalSettings()
@@ -156,10 +199,11 @@ extension StorageWall: OSSystemExtensionRequestDelegate {
                                                      : "Files extension: removed.", true)
                 return
             }
+            if self.updater.isMine(request) { self.updater.finished(result); return }
             self.state = self.turningOff ? .off : .on
-            // Approved as an extension, but ES also needs Full Disk Access;
-            // take them straight there so the wall can actually start.
-            if !self.turningOff { self.refreshRuntime(); self.openFullDiskAccessSettings() }
+            // It also needs Full Disk Access: its first heartbeats say whether
+            // it has it (a reinstalled or updated Kai usually does).
+            if !self.turningOff { self.checkAccessUntil = Date().addingTimeInterval(30) }
         }
     }
 
@@ -167,6 +211,7 @@ extension StorageWall: OSSystemExtensionRequestDelegate {
         Task { @MainActor in
             // Code 4 = extension not found (a non-storage build); say so plainly.
             let ns = error as NSError
+            if self.updater.isMine(request) { self.updater.failed(NetworkWall.plain(error)); return }
             if let d = self.uninstallDone {
                 self.uninstallDone = nil
                 let gone = ns.domain == OSSystemExtensionErrorDomain && ns.code == 4
