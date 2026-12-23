@@ -1784,12 +1784,31 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
     } else if (ev && strcmp(ev, "PostToolUse") == 0) {
         note_activity(p, 0);   /* the call finished */
         kai_envmask_posttool(root);   /* 2.0: remove a masked .env copy after its Read */
-        const cJSON *out = cJSON_GetObjectItemCaseSensitive(root, "tool_response");
+        /* §3: a Grep, Glob, Read, WebFetch, WebSearch or MCP result holding a
+         * .env value or a known token format: Claude Code is handed a masked
+         * copy (updatedToolOutput, the result's own shape) instead. The
+         * injection check reads the masked copy, so its snippet never holds a
+         * value. Nothing is returned when nothing was hidden. */
+        cJSON *masked = kai_envmask_posttool_mask(root, source, cwd);
+        const cJSON *out = masked ? masked : cJSON_GetObjectItemCaseSensitive(root, "tool_response");
         sb_t b; sb_init(&b); gather_strings(out, &b, 0);
         char *txt = sb_take(&b);
         kai_injection_finding f;
         kai_injection_assess(p, txt, &f);
         free(txt);
+        cJSON *o = cJSON_CreateObject();
+        cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
+        cJSON_AddStringToObject(h, "hookEventName", "PostToolUse");
+        int say = 0;
+        if (masked) {
+            cJSON_AddItemToObject(h, "updatedToolOutput", masked);   /* o owns it now */
+            say = 1;
+            kai_audit_entry e = {source, "PostToolUse", "allow", "env_values_hidden",
+                                 "values hidden in a tool result", cjstr(root, "tool_name"), NULL, NULL,
+                                 session, cwd, NULL, NULL};
+            kai_audit_write(&e);
+        }
+        const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
         if (f.score >= KAI_INJECTION_WARN) {
             const char *level = f.score >= 6 || f.hidden ? "high" : "medium";
             char msg[700], detail[400];
@@ -1800,16 +1819,9 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                      level, f.hidden ? ", partly hidden from the reader" : "", f.snippet);
             snprintf(detail, sizeof detail, "possible prompt injection (score %d): %s", f.score,
                      f.snippet);
-            cJSON *o = cJSON_CreateObject();
-            cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
-            cJSON_AddStringToObject(h, "hookEventName", "PostToolUse");
             cJSON_AddStringToObject(h, "additionalContext", msg);
-            char *s = cJSON_PrintUnformatted(o);
-            if (s) printf("%s\n", s);
-            free(s);
-            cJSON_Delete(o);
+            say = 1;
             /* where the text came from: the file read, the command run, the URL fetched */
-            const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
             const char *from = cjstr(ti, "file_path");
             if (!from) from = cjstr(ti, "url");
             char *cmd = from ? NULL : command_text(ti);
@@ -1819,30 +1831,27 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             kai_audit_entry e = {source, "PostToolUse", "warn", f.rule, detail,
                                  cjstr(root, "tool_name"), ctx, NULL, session, cwd, NULL};
             kai_audit_write(&e);
-            kai_policy_free(p);
-            cJSON_Delete(root);
-            return 0;
+        } else {
+            /* Item 7: if a git/ssh/gh command just failed because the storage wall
+             * blocked it for THIS session (a denial in the last 10 s), attach the
+             * matching catalog hint so the agent tells the user the right next step
+             * instead of "no internet". Only when such a denial actually exists. */
+            char *cmd = command_text(ti);
+            const char *hk = kai_hint_key_for_command(cmd);
+            if (hk && recent_storage_denial_for(session, 10)) {
+                char msg[900];
+                snprintf(msg, sizeof msg, "%s (Kai blocked a protected path for this command; run "
+                         "`kai denials --mine` to see what.)", kai_hint_text(hk));
+                cJSON_AddStringToObject(h, "additionalContext", msg);
+                say = 1;
+            }
+            free(cmd);
         }
-        /* Item 7: if a git/ssh/gh command just failed because the storage wall
-         * blocked it for THIS session (a denial in the last 10 s), attach the
-         * matching catalog hint so the agent tells the user the right next step
-         * instead of "no internet". Only when such a denial actually exists. */
-        const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
-        char *cmd = command_text(ti);
-        const char *hk = kai_hint_key_for_command(cmd);
-        if (hk && recent_storage_denial_for(session, 10)) {
-            char msg[900];
-            snprintf(msg, sizeof msg, "%s (Kai blocked a protected path for this command; run "
-                     "`kai denials --mine` to see what.)", kai_hint_text(hk));
-            cJSON *o = cJSON_CreateObject();
-            cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
-            cJSON_AddStringToObject(h, "hookEventName", "PostToolUse");
-            cJSON_AddStringToObject(h, "additionalContext", msg);
+        if (say) {
             char *s = cJSON_PrintUnformatted(o);
             if (s) { printf("%s\n", s); free(s); }
-            cJSON_Delete(o);
         }
-        free(cmd);
+        cJSON_Delete(o);
         kai_policy_free(p);
         cJSON_Delete(root);
         return 0;
@@ -1999,6 +2008,31 @@ static int hook_cursor(const char *json) {
         cwd = roots->child->valuestring;
     const char *session = session_of(root);
     g_asid = session;
+
+    /* §3: an MCP result holding a .env value or a known token format. Cursor's
+     * postToolUse can replace an MCP tool's output (updated_mcp_tool_output,
+     * an object; MCP tools only per Cursor's hooks docs). tool_output is the
+     * result as a JSON string: its strings are masked, the shape kept. */
+    if (ev && strcmp(ev, "postToolUse") == 0) {
+        const char *tn = cjstr(root, "tool_name");
+        const char *tout = cjstr(root, "tool_output");
+        cJSON *res = NULL, *o = cJSON_CreateObject();
+        if (tn && !strncmp(tn, "MCP:", 4) && tout && cwd &&
+            (res = cJSON_Parse(tout)) && cJSON_IsObject(res) && kai_envmask_mask_json(res, cwd) > 0) {
+            cJSON_AddItemToObject(o, "updated_mcp_tool_output", res);
+            res = NULL;
+            kai_audit_entry e = {"cursor", ev, "allow", "env_values_hidden", "values hidden in a tool result",
+                                 tn, NULL, NULL, session, cwd, NULL, NULL};
+            kai_audit_write(&e);
+        }
+        char *s = cJSON_PrintUnformatted(o);
+        printf("%s\n", s ? s : "{}");
+        free(s);
+        cJSON_Delete(res);
+        cJSON_Delete(o);
+        cJSON_Delete(root);
+        return 0;
+    }
 
     char err[256];
     kai_policy *p = kai_policy_load(NULL, err, sizeof err);

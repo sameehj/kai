@@ -230,7 +230,9 @@ META = {
 }
 
 NOT_CHECKED = [
-    ("Tool results (what a tool returns to the agent)", "No hook receives them", "Not checked"),
+    ("Tool results (what a tool returns to the agent) beyond the rows in \"Secrets hidden in tool results\"",
+     "Checked only for prompt injection (Claude Code PostToolUse); Codex and Cursor can't have them replaced",
+     "Not hidden"),
     ("Other model traffic (the agent's own requests to its model)", "No hook receives it", "Not checked"),
     ("A direct `curl` to a model endpoint", "Parsed as a command; its content isn't checked as a prompt", "Not checked as a prompt"),
     ("A program the agent writes and runs, and its children", "The hook sees only the command that starts it", "Not checked"),
@@ -240,6 +242,55 @@ NOT_CHECKED = [
     ("macOS privacy prompts (Screen Recording, Microphone, Camera, Accessibility)",
      "macOS grants them per app; Kai can't change them. `kai doctor` lists what agent host apps hold", "Not changed"),
 ]
+
+# §3 (2.0): a .env value or a known token format in a tool's result, replaced
+# by the placeholder before the model sees it. Shapes and the replacement were
+# checked live on Claude Code 2.1.357 (2026-12-23: a PostToolUse hook that
+# saved its input, then one returning updatedToolOutput, then the real
+# `kai hook claude`); tests/hooks/run_posttool_mask_tests.sh checks each shape.
+PLACEHOLDER = "<kai-" + "hidden:NAME>"   # built: Kai's own hooks stop a write holding it
+RESULT_MASK_ROWS = [
+    ("Claude Code", "Bash", "`{stdout, stderr, interrupted, isImage}`",
+     "Yes, by kai-mask (CLAUDE_CODE_SHELL_PREFIX), not the hook", "tests/mask (kai-mask)"),
+    ("Claude Code", "Grep", "`{mode, numFiles, filenames[], content, numLines, ...}`",
+     "Yes (PostToolUse updatedToolOutput, same shape)", "live 2026-12-23, 2.1.357: replaced in what the model saw"),
+    ("Claude Code", "Glob", "`{filenames[], durationMs, numFiles, truncated, ...}`",
+     "Yes (file names)", "live 2026-12-23, 2.1.357: replaced"),
+    ("Claude Code", "Read (text)", "`{type:\"text\", file:{filePath, content, numLines, startLine, totalLines}}`",
+     "Yes; a .env Read already shows a masked copy (PreToolUse)", "live 2026-12-23, 2.1.357: replaced"),
+    ("Claude Code", "Read (image, PDF, notebook)", "`{type:\"image\", file:{base64, ...}}` and others",
+     "No: left alone (base64; a notebook's shape wasn't checked)", "not covered"),
+    ("Claude Code", "WebFetch", "`{bytes, code, codeText, result, durationMs, url}`",
+     "Yes", "live 2026-12-23, 2.1.357: replaced"),
+    ("Claude Code", "WebSearch", "`{query, results:[{tool_use_id, content:[{title, url}]}, \"text\"], ...}`",
+     "Yes (titles and summary text)", "live 2026-12-23, 2.1.357: replaced"),
+    ("Claude Code", "MCP (`mcp__*`)", "a list of content blocks `[{type:\"text\", text}]` (or a string)",
+     "Yes (text blocks; other block types' strings too)", "live 2026-12-23, 2.1.357: replaced"),
+    ("Claude Code", "Other tools (Task, LS, NotebookEdit, ...)", "per tool", "No", "not covered"),
+    ("Codex", "any tool", "`tool_response` (MCP: the call result)",
+     "No: Codex's PostToolUse can't replace a result (updatedMCPToolOutput is \"parsed but not supported yet\"; "
+     "decision:block swaps the result for the hook's reason, a failure, not a masked copy)", "not covered (Codex hooks docs)"),
+    ("Cursor", "MCP (`MCP:<tool>`)", "`tool_output`: the result as a JSON string",
+     "Yes, per Cursor's docs: postToolUse `updated_mcp_tool_output` (an object; MCP tools only; not for HTTP MCP "
+     "servers on cloud agents)", "synthetic only (no Cursor on the test Mac)"),
+    ("Cursor", "Read, Grep, Shell and other tools", "n/a",
+     "No: Cursor's hooks can replace only MCP output (beforeReadFile can only allow or deny)", "not covered (Cursor hooks docs)"),
+]
+
+
+def result_mask_lines():
+    out = ["## Secrets hidden in tool results (2.0)", "",
+           "A value from the project's `.env` files (read by `kai-mask`, never by the hook) or a high-confidence "
+           "token format (GitHub, GitLab, Slack, Stripe live, Google API, Anthropic, OpenRouter, OpenAI, AWS access "
+           "key IDs) in a tool's result is replaced by `" + PLACEHOLDER + "` before the model sees it; no generic "
+           "guesses. Kai returns a replacement only when it hid something, in the tool's own result shape. Only when "
+           "Claude Code runs its commands through kai-shell, and not while Kai is paused. The tool has already run: "
+           "the value still reached the tool and Claude Code's own telemetry.", "",
+           "| Agent | Tool | Result shape (as the hook gets it) | Hidden? | Evidence |", "|---|---|---|---|---|"]
+    for agent, tool, shape, hidden, ev in RESULT_MASK_ROWS:
+        out.append("| %s | %s | %s | %s | %s |" % (agent, tool, shape, hidden, ev))
+    return out + [""]
+
 
 OPS = [
     ("file_tool", "Read a protected file with the agent's file tool"),
@@ -386,6 +437,7 @@ def main():
               "MCP arguments (0.4): a value that names where a secret lives (`os.environ[...]`, `process.env.X`, "
               "`ENV[...]`, `getenv(...)`, `${X}`, `{{x}}`, `$X`, a file path such as `certs/server.pem`) isn't "
               "taken for the secret; a real-shaped token still stops the call.", ""]
+    lines += result_mask_lines()
     lines += storage_slice_lines()
     lines += ["## Not checked by any agent's hooks", "", "| What | Why | Status |", "|---|---|---|"]
     for what, why, st in NOT_CHECKED:
