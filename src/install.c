@@ -564,6 +564,7 @@ static int install_cursor(const char *exe) {
     cursor_event(hooks, "beforeShellExecution", exe, NULL);
     cursor_event(hooks, "beforeMCPExecution", exe, NULL);
     cursor_event(hooks, "beforeSubmitPrompt", exe, NULL);
+    cursor_event(hooks, "postToolUse", exe, "^MCP:");   /* §3: values hidden in MCP results */
     char *out = cJSON_Print(root);
     int rc = write_file(path, out);
     free(out); cJSON_Delete(root);

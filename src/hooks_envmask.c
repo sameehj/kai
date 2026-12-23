@@ -7,6 +7,9 @@
  *  - A Write, Edit or Bash call holding a <kai-hidden: placeholder: denied,
  *    so a placeholder never overwrites a real value.
  *  - Bash reading .env: left to kai-mask (the hook's path check skips .env).
+ *  - §3, PostToolUse: Grep, Glob, Read, WebFetch, WebSearch and MCP results
+ *    with a value hidden (updatedToolOutput); Cursor's MCP results too
+ *    (updated_mcp_tool_output, kai_envmask_mask_json). See the end of file.
  * Only when Claude Code runs its commands through Kai's kai-shell
  * (CLAUDE_CODE_SHELL_PREFIX). Only kai-mask reads .env: the hook never opens
  * one. No value reaches a record, a message or this process's output.
@@ -16,6 +19,7 @@
 #include "cJSON.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -390,4 +394,194 @@ void kai_envmask_posttool(const cJSON *root) {
     const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
     const cJSON *fp = cJSON_GetObjectItemCaseSensitive(ti, "file_path");
     if (cJSON_IsString(fp)) kai_envmask_cleanup(fp->valuestring);
+}
+
+/* ---- §3: values hidden in other tool results (PostToolUse) ----
+ * Every string of a tool result goes through kai-mask --filter in one batch,
+ * joined by a record separator (0x1e: in no value and no token format), so
+ * the result keeps its shape. kai-mask, not the hook, reads the .env files
+ * (the storage extension lets only a verified kai-mask read them for an
+ * agent's tree). It gets no environment but the test-only file name: the
+ * values hidden here are the project's .env values and the high-confidence
+ * token formats, nothing guessed. If kai-mask can't run, the formats alone
+ * are applied in-process. Nothing here prints, logs or records a value. */
+
+#define MASK_SEP '\x1e'
+#define MASK_MAX (16u << 20)
+
+typedef struct { char *b; size_t n, cap; int ok, count; } mbuf;
+
+static void mb_put(mbuf *s, const char *p, size_t n) {
+    if (!s->ok) return;
+    if (s->n + n + 1 > s->cap) {
+        size_t c = s->cap ? s->cap : 4096;
+        while (c < s->n + n + 1) c *= 2;
+        if (c > MASK_MAX) { s->ok = 0; return; }
+        char *nb = realloc(s->b, c);
+        if (!nb) { s->ok = 0; return; }
+        s->b = nb;
+        s->cap = c;
+    }
+    memcpy(s->b + s->n, p, n);
+    s->n += n;
+    s->b[s->n] = '\0';
+}
+
+static void wipe(char *p, size_t n) {
+    if (p) { memset(p, 0, n); free(p); }
+}
+
+/* the strings of v, in order (values only, not keys) */
+static void collect(const cJSON *v, mbuf *s, int depth) {
+    if (!v || depth > 64) { if (v) s->ok = 0; return; }
+    if (cJSON_IsString(v) && v->valuestring) {
+        if (strchr(v->valuestring, MASK_SEP)) { s->ok = 0; return; }
+        if (s->count++) { char c = MASK_SEP; mb_put(s, &c, 1); }
+        mb_put(s, v->valuestring, strlen(v->valuestring));
+        return;
+    }
+    for (const cJSON *c = v->child; c; c = c->next) collect(c, s, depth + 1);
+}
+
+/* the masked strings back, in the same order; the number changed */
+static int put_back(cJSON *v, char **cur, char *end, int depth) {
+    int changed = 0;
+    if (!v || depth > 64) return 0;
+    if (cJSON_IsString(v) && v->valuestring) {
+        char *sep = memchr(*cur, MASK_SEP, (size_t)(end - *cur));
+        char *stop = sep ? sep : end;
+        size_t n = (size_t)(stop - *cur);
+        if (strlen(v->valuestring) != n || memcmp(v->valuestring, *cur, n) != 0) {
+            char save = *stop;
+            *stop = '\0';
+            char *old = v->valuestring;
+            size_t on = strlen(old);
+            /* cJSON_SetValuestring may reuse the buffer; a new one is made here
+             * so the old value can be wiped */
+            char *nv = strdup(*cur);
+            *stop = save;
+            if (nv) {
+                v->valuestring = nv;
+                memset(old, 0, on);
+                cJSON_free(old);
+                changed = 1;
+            }
+        }
+        *cur = sep ? sep + 1 : end;
+        return changed;
+    }
+    for (cJSON *c = v->child; c; c = c->next) changed += put_back(c, cur, end, depth + 1);
+    return changed;
+}
+
+/* kai-mask --filter in cwd: in -> *out (caller wipes). 0 ok. */
+static int run_filter(const char *cwd, const char *in, size_t n, char **out, size_t *outn) {
+    int pi[2], po[2];
+    if (pipe(pi) != 0) return -1;
+    if (pipe(po) != 0) { close(pi[0]); close(pi[1]); return -1; }
+    char envname[300] = "";
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_ENV_NAME") : NULL;
+    if (t && *t && strlen(t) < 200) snprintf(envname, sizeof envname, "KAI_TEST_ENV_NAME=%s", t);
+    char *envp[] = {envname[0] ? envname : NULL, NULL};
+    fflush(NULL);
+    pid_t c = fork();
+    if (c < 0) { close(pi[0]); close(pi[1]); close(po[0]); close(po[1]); return -1; }
+    if (c == 0) {
+        dup2(pi[0], 0);
+        dup2(po[1], 1);
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) { dup2(dn, 2); close(dn); }
+        close(pi[0]); close(pi[1]); close(po[0]); close(po[1]);
+        if (!cwd || chdir(cwd) != 0) _exit(126);
+        execle(mask_bin(), "kai-mask", "--filter", (char *)NULL, envp);
+        _exit(127);
+    }
+    close(pi[0]);
+    close(po[1]);
+    void (*old)(int) = signal(SIGPIPE, SIG_IGN);
+    /* kai-mask reads all of its input before it writes: no deadlock */
+    size_t w = 0;
+    while (w < n) {
+        ssize_t k = write(pi[1], in + w, n - w);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) break;
+        w += (size_t)k;
+    }
+    close(pi[1]);
+    mbuf r = {NULL, 0, 0, 1, 0};
+    char tmp[16384];
+    for (;;) {
+        ssize_t k = read(po[0], tmp, sizeof tmp);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) break;
+        mb_put(&r, tmp, (size_t)k);
+    }
+    memset(tmp, 0, sizeof tmp);
+    close(po[0]);
+    int st = 0;
+    while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
+    signal(SIGPIPE, old);
+    if (w != n || !r.ok || !WIFEXITED(st) || WEXITSTATUS(st) != 0) { wipe(r.b, r.cap); return -1; }
+    if (!r.b) { r.b = strdup(""); r.cap = 1; if (!r.b) return -1; }
+    *out = r.b;
+    *outn = r.n;
+    return 0;
+}
+
+int kai_envmask_mask_json(cJSON *v, const char *cwd) {
+    if (!v) return 0;
+    int st = kai_state_observed();   /* paused or off: shown as is, like kai-mask's commands */
+    if (st == KAI_STATE_PAUSED || st == KAI_STATE_OFF) return 0;
+    mbuf s = {NULL, 0, 0, 1, 0};
+    collect(v, &s, 0);
+    if (!s.ok || !s.count || !s.b) { wipe(s.b, s.cap); return 0; }
+    char *o = NULL;
+    size_t on = 0;
+    if (run_filter(cwd, s.b, s.n, &o, &on) != 0) {
+        kai_mask *m = kai_mask_new();   /* formats only: this process reads no .env */
+        o = m ? kai_mask_apply(m, s.b, s.n, &on) : NULL;
+        kai_mask_free(m);
+    }
+    int changed = 0;
+    if (o && (on != s.n || memcmp(o, s.b, on) != 0)) {
+        /* as many strings back as went out, or nothing is changed */
+        int parts = 1;
+        for (size_t i = 0; i < on; i++) if (o[i] == MASK_SEP) parts++;
+        if (parts == s.count && !memchr(o, '\0', on)) {
+            char *cur = o;
+            changed = put_back(v, &cur, o + on, 0);
+        }
+    }
+    if (o) wipe(o, on);
+    wipe(s.b, s.cap);
+    return changed;
+}
+
+static int masks_tool(const char *tool, const cJSON *ti, const cJSON *resp) {
+    if (!tool) return 0;
+    if (!strncmp(tool, "mcp__", 5)) return 1;
+    if (!strcmp(tool, "Grep") || !strcmp(tool, "Glob") || !strcmp(tool, "WebFetch") ||
+        !strcmp(tool, "WebSearch"))
+        return 1;
+    if (!strcmp(tool, "Read")) {
+        const cJSON *fp = cJSON_GetObjectItemCaseSensitive(ti, "file_path");
+        if (cJSON_IsString(fp) && kai_mask_is_env_file(fp->valuestring)) return 0;   /* a masked copy already */
+        /* text results only (the shape checked live): images, PDFs and notebooks are left alone */
+        const cJSON *ty = cJSON_GetObjectItemCaseSensitive(resp, "type");
+        return cJSON_IsString(ty) && !strcmp(ty->valuestring, "text");
+    }
+    return 0;
+}
+
+cJSON *kai_envmask_posttool_mask(const cJSON *root, const char *source, const char *cwd) {
+    if (!kai_envmask_active(source) || !cwd) return NULL;
+    const cJSON *tv = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+    const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
+    const cJSON *resp = cJSON_GetObjectItemCaseSensitive(root, "tool_response");
+    if (!resp || !masks_tool(cJSON_IsString(tv) ? tv->valuestring : NULL, ti, resp)) return NULL;
+    cJSON *copy = cJSON_Duplicate(resp, 1);
+    if (!copy) return NULL;
+    if (kai_envmask_mask_json(copy, cwd) > 0) return copy;
+    cJSON_Delete(copy);
+    return NULL;
 }
