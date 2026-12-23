@@ -70,6 +70,7 @@ src/kai_commit.h: FORCE
 	 [ -f $@ ] && [ "$$(cat $@)" = "$$l" ] || echo "$$l" > $@
 FORCE:
 src/main.o src/manage.o: src/kai_commit.h
+src/policy.o: src/agent_list_gen.h
 
 %.o: %.c include/kai.h src/internal.h
 	$(CC) $(CFLAGS) -c -o $@ $<

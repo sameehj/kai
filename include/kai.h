@@ -1040,6 +1040,11 @@ void   kai_prof_reset(void);
  * buflen the output was truncated, so retry with a larger buffer. */
 size_t kai_prof_export_json(char *buf, size_t buflen);
 
+/* Agent env-var tag (from the bundled detect-agent list): the agent name for
+ * VAR ("claude" for CLAUDECODE), "" for a tag that only says "some agent"
+ * (AI_AGENT), NULL if VAR is not a known tag. */
+const char *kai_agent_env_tag(const char *var);
+
 /* ---- Agent identity ----
  * An agent is matched by executable path, any argv element, or code-signing
  * Team ID, using the policy's `agent` lines. */
