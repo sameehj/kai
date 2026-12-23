@@ -70,8 +70,12 @@ final class StorageClient {
     private var taint: kai_taint_table = { var t = kai_taint_table(); kai_taint_init(&t); return t }()
     private var taintedPids: [pid_t: String] = [:]   // pid -> agent, inherited at fork, kept across exec
     /// 2.0 ".env: use, not see": processes running under a verified kai-mask
-    /// (Team ID + exact signing id), inherited at fork, kept across exec.
-    private var maskedPids = Set<pid_t>()
+    /// (Team ID + exact signing id) -> that kai-mask's pid (the root), inherited
+    /// at fork, kept across exec. The root itself maps to itself.
+    private var maskedPids: [pid_t: pid_t] = [:]
+    /// preview.2: per kai-mask root, each .env it opened -> (mtime ns, size) of
+    /// the version it read. Its commands may read only those, unchanged.
+    private var maskFiles: [pid_t: [String: (mtime: Int64, size: Int64)]] = [:]
     private var pidSid: [pid_t: String] = [:]        // pid -> signing id (parents of new processes)
 
     // Mirror of enum kai_prof_stage (kai.h), as Int32 so we don't depend on how
@@ -327,6 +331,7 @@ final class StorageClient {
         let gaps = seqState.gaps, missed = seqState.missed_total, gapOpen = seqState.gap_open != 0
         let incomplete = incompleteSessions.sorted().map { "\"\($0)\"" }.joined(separator: ",")
         let dmiss = deadlineMisses
+        let selfB = routineSelfBlocks
         lock.unlock()
         var tone: Int32 = 0
         let healthWord = String(cString: kai_sw_health_text(&hin, &tone))
@@ -334,7 +339,7 @@ final class StorageClient {
                    "\"health\":\"\(healthWord)\",\"tone\":\(tone),\"policy_loaded\":\(policyLoaded)," +
                    "\"es\":\"\(esState)\",\"seq_gaps\":\(gaps),\"missed_events\":\(missed)," +
                    "\"gap_open\":\(gapOpen),\"incomplete_sessions\":[\(incomplete)]," +
-                   "\"deadline_misses\":\(dmiss),\"default_on\":\(kai_sw_default_on() != 0)," +
+                   "\"deadline_misses\":\(dmiss),\"routine_self_blocks\":\(selfB),\"default_on\":\(kai_sw_default_on() != 0)," +
                    "\"test_home\":\(kai_sw_test_home() != nil)," +
                    "\"policy\":\"\(String(cString: fp))\"," +
                    "\"filter\":\"\(filter)\",\"grant_generation\":\(gen)," +
@@ -970,7 +975,7 @@ final class StorageClient {
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil
-            maskedPids.remove(p); lock.unlock()
+            maskedPids[p] = nil; maskFiles[p] = nil; lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
             #endif
@@ -1125,7 +1130,9 @@ final class StorageClient {
                                               why: "policy-store-app-only")
                             return false
                         }
-                    } else if kai_path_is_control_store(p) == 1, let under, !under.isEmpty {
+                    } else if let under, !under.isEmpty, kai_component_write_allowed(kaiComponent(proc), 1, p) == 0 {
+                        // preview.2: the signed kai CLI may write only its session
+                        // activity records under an agent (resolved path).
                         dlog("BLOCK \(op) kai-signed-under-agent \(under) pid \(pid(proc)) \(p)")
                         auditKaiComponent(signer: signer, exe: exe, pid: pid(proc), op: op, path: p,
                                           why: "kai-control-store", under: under)
@@ -1325,15 +1332,23 @@ final class StorageClient {
     private func noteMaskExec(_ target: UnsafeMutablePointer<es_process_t>) {
         let flags = target.pointee.codesigning_flags
         let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
-        guard kai_is_mask_identity(esString(target.pointee.signing_id), esString(target.pointee.team_id), valid) == 1
-        else { return }
         let p = pid(target)
-        lock.lock(); maskedPids.insert(p); lock.unlock()
+        guard kai_is_mask_identity(esString(target.pointee.signing_id), esString(target.pointee.team_id), valid) == 1
+        else {
+            // preview.2: a kai-mask that execs something else (its pass-through,
+            // or a failure path) no longer filters anything: that process and
+            // what it starts lose the mark.
+            lock.lock()
+            if maskedPids[p] == p { maskedPids[p] = nil; maskFiles[p] = nil }
+            lock.unlock()
+            return
+        }
+        lock.lock(); maskedPids[p] = p; maskFiles[p] = [:]; lock.unlock()
     }
 
     private func noteTaintFork(_ msg: UnsafePointer<es_message_t>, parent: pid_t, child: pid_t) {
         lock.lock()
-        if maskedPids.contains(parent) { maskedPids.insert(child) }   // 2.0: the kai-mask mark
+        if let r = maskedPids[parent] { maskedPids[child] = r }   // 2.0: the kai-mask mark (its root)
         if let t = taintedPids[parent] { taintedPids[child] = t; lock.unlock(); return }
         let active = taint.n > 0
         lock.unlock()
@@ -1569,6 +1584,33 @@ final class StorageClient {
         }
     }
 
+    /// preview.2: the file's version (mtime ns, size): from the open event's
+    /// own stat when it is an open, else stat(2) (never following a symlink).
+    private func fileVersion(_ path: String, msg: UnsafePointer<es_message_t>) -> (mtime: Int64, size: Int64)? {
+        if msg.pointee.event_type == ES_EVENT_TYPE_AUTH_OPEN, path == self.path(msg.pointee.event.open.file) {
+            let st = msg.pointee.event.open.file.pointee.stat
+            return (Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec), Int64(st.st_size))
+        }
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return (Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec), Int64(st.st_size))
+    }
+
+    /// kai-mask (the root) opened this .env: remember the version it read.
+    private func rememberMaskFile(root: pid_t, path: String, msg: UnsafePointer<es_message_t>) {
+        guard let v = fileVersion(path, msg: msg) else { return }
+        lock.lock()
+        if maskFiles[root] != nil, (maskFiles[root]?.count ?? 0) < 512 { maskFiles[root]?[path] = v }
+        lock.unlock()
+    }
+
+    /// 1 when this exact file, unchanged, is one the process's kai-mask opened.
+    private func maskFileMatches(root: pid_t, path: String, msg: UnsafePointer<es_message_t>) -> Int32 {
+        lock.lock(); let known = maskFiles[root]?[path]; lock.unlock()
+        guard let k = known, let v = fileVersion(path, msg: msg) else { return 0 }
+        return k.mtime == v.mtime && k.size == v.size ? 1 : 0
+    }
+
     /// The slice's decision for each path (kai_sw_decide). Returns false to
     /// deny. Paths the slice explicitly cleared (an agent's own login, Apple's
     /// ssh tools) are added to `cleared` so the older rules don't re-deny them.
@@ -1598,7 +1640,10 @@ final class StorageClient {
         var owner: Int32 = -1                         // only a login or ~/.codex path needs it
         var script: String? = nil                     // node/python/java script (tool owners), read once
         lock.lock(); let groupsOff = storageGroupsOff
-        let viaMask: Int32 = maskedPids.contains(pid(proc)) ? 1 : 0; lock.unlock()
+        let maskRoot = maskedPids[pid(proc)]
+        let viaMask: Int32 = maskRoot != nil ? 1 : 0
+        let isMaskRoot = maskRoot != nil && maskRoot == pid(proc)
+        lock.unlock()
         for (i, p) in paths.enumerated() where !p.isEmpty {
             // rename: the source is checked as a rename (G14), the destination as a write
             let isRename = op == "rename" && i == 0
@@ -1618,7 +1663,10 @@ final class StorageClient {
                 if FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue,
                    access(p + "/.env", F_OK) == 0 { dotenv = 1; hit = 1 }
             }
-            if hit == 0 { continue }
+            // preview.2: under kai-mask, every .env read is decided (the /tmp
+            // and cache exceptions don't apply), classified or not.
+            let maskEnv = viaMask == 1 && swOp == Int32(KAI_SW_OP_READ) && kai_sw_is_dotenv_path(p) == 1
+            if hit == 0 && !maskEnv { continue }
             if attr < 0 {
                 (attr, system) = attribution(proc, agentName: agentName)
                 var key = [CChar](repeating: 0, count: 160)
@@ -1644,6 +1692,8 @@ final class StorageClient {
                 subj.cs_valid = csValid; subj.platform = platform; subj.groups_off = groupsOff
                 subj.file_key_material = keyMaterial
                 subj.via_mask = viaMask
+                subj.mask_root = isMaskRoot ? 1 : 0
+                subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
@@ -1658,7 +1708,9 @@ final class StorageClient {
             default: who = "unattributed process (\(procName))"
             }
             if decision.verdict == Int32(KAI_SW_ALLOW) {
-                if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" { cleared.insert(p) }
+                if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
+                if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" ||
+                   reason == "kai-mask reads it" { cleared.insert(p) }
                 continue
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {
@@ -1776,8 +1828,29 @@ final class StorageClient {
     /// once per component + file every 10 minutes so a retry loop can't flood
     /// Activity.
     private var componentBlocksSeen: [String: Date] = [:]
-    private func auditKaiComponent(signer: String, exe: String, pid: pid_t, op: String, path p: String,
+    private var routineSelfBlocks: UInt64 = 0   // preview.2: diagnostics only
+    private func auditKaiComponent(signer: String, exe: String, pid: pid_t, op: String, path rawPath: String,
                                    why: String, under: String = "") {
+        // preview.2: an atomic write's temp file is its file: "x.json.tmp.<pid>"
+        // records (and combines) as "x.json", so one stop, not one per process.
+        var sp = [CChar](repeating: 0, count: 1100)
+        kai_path_strip_tmp(rawPath, &sp, sp.count)
+        let p = String(cString: sp)
+        var kindC = [CChar](repeating: 0, count: 96), ruleC = [CChar](repeating: 0, count: 320)
+        let routine = kai_component_block_words(p, why, &kindC, kindC.count, &ruleC, ruleC.count) == 1
+        let kind = String(cString: kindC), rule = String(cString: ruleC)
+        let comp = kai_component_of(signer, "KD446VDTM2", 1)
+        var name = String(cString: kai_component_name(comp))
+        if comp == Int32(KAI_COMP_APP) && exe != "/Applications/Kai.app/Contents/MacOS/Kai" { name = "Kai app copy" }
+        if name.isEmpty { name = "Kai component" }
+        let verb = op == "open" || op == "readdir" ? "reading" : "changing"
+        // Routine (a Kai tool and Kai's own session records): diagnostics only,
+        // never Activity or a notification (Copy diagnostics shows the count).
+        if routine {
+            lock.lock(); routineSelfBlocks += 1; lock.unlock()
+            dlog("SELF-BLOCK (diagnostics) \(name) \(verb) \(kind) pid \(pid)")
+            return
+        }
         let key = signer + "|" + exe + "|" + p + "|" + why + "|" + under
         lock.lock()
         if let t = componentBlocksSeen[key], Date().timeIntervalSince(t) < 600 { lock.unlock(); return }
@@ -1785,24 +1858,15 @@ final class StorageClient {
         componentBlocksSeen[key] = Date()
         lock.unlock()
         // One record shape (Dec 22, B): who by signing identity, what kind of
-        // file (never its contents or path), the evidence label, Kai's version.
-        let comp = kai_component_of(signer, "KD446VDTM2", 1)
-        var name = String(cString: kai_component_name(comp))
-        if comp == Int32(KAI_COMP_APP) && exe != "/Applications/Kai.app/Contents/MacOS/Kai" { name = "Kai app copy" }
-        if name.isEmpty { name = "Kai component" }
-        let rule = why.replacingOccurrences(of: "kai-component-own-state-only: ", with: "")
-        let kind = kai_rule_is_trust_store(rule) == 1 ? "a system trust settings file"
-            : rule.hasPrefix("policy") || why.hasPrefix("policy-store") ? "Kai's policy store"
-            : why.hasPrefix("approval-key") ? "Kai's approval key" : "a file your rules protect"
-        let verb = op == "open" || op == "readdir" ? "reading" : "changing"
+        // file and why (never its contents or path), the evidence, Kai's version.
         var fp = [CChar](repeating: 0, count: 64)
         kai_sw_fingerprint(0, p, &fp, fp.count)
         let fps = "kai-component:" + (String(cString: fp).split(separator: ":").last.map(String.init) ?? "")
         let info = Bundle.main.infoDictionary ?? [:]
         let version = "\(info["CFBundleShortVersionString"] as? String ?? "?") (storage build \(info["CFBundleVersion"] as? String ?? "?"))"
-        let text = "Kai stopped \(name)\(under.isEmpty ? "" : " run by \(under)") \(verb) \(kind). " +
+        let text = "Kai stopped \(name)\(under.isEmpty ? "" : " run by \(under)") \(verb) \(kind): \(rule). " +
                    "Evidence: Confirmed (signed KD446VDTM2 \(signer)). Kai \(version)."
-        kai_denial_audit_ex("storage", "\(name) (pid \(pid))", "block", fps, op, KAI_REASON_PROTECTED, fps,
+        kai_denial_audit_ex("storage", name, "block", fps, op, KAI_REASON_PROTECTED, fps,
                             text, nil, "sig:KD446VDTM2:\(signer)")
         giveAuditToUser()
     }

@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "2.0.0-preview.1"
+#define KAI_VERSION "2.0.0-preview.2"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -309,6 +309,13 @@ int kai_path_is_control_store(const char *path);
 int kai_path_is_policy_store(const char *path);
 /* The approval key: only the app may read it (never agent-tree kai). */
 int kai_path_is_approval_key(const char *path);
+/* preview.2 (Kai blocks itself): an atomic write's temp file names its file. */
+void kai_path_strip_tmp(const char *path, char *out, size_t n);
+/* A session activity record (resolved, directly in <home>/registry/activity/):
+ * the only Kai-home files the signed kai CLI writes under an agent. */
+int kai_path_is_activity_record(const char *path);
+/* Words for a stopped Kai component; 1 = routine (diagnostics only). */
+int kai_component_block_words(const char *path, const char *why, char *kind, size_t kn, char *rule, size_t rn);
 
 /* ---- policy and permission changes (v1) ----
  * The Kai app is the only writer, in-process (kai_policy_dispatch). The CLI
@@ -520,6 +527,11 @@ int kai_state_off_verify(const char *text, const unsigned char *key, size_t keyl
 int kai_state_off_write(int off);
 int kai_state_off(void);                          /* 1: a valid signed Off marker exists */
 int kai_state_current(long long now);             /* OFF > PAUSED > ON */
+/* preview.2: Kai's state as the storage extension publishes it in its
+ * verified (root-owned, fresh) heartbeat, for processes an agent runs (kai-mask,
+ * kai hook): they never open Kai's home for it (the pause markers, the signed
+ * Off marker, the approval key). -1 = no verified heartbeat. */
+int kai_state_observed(void);
 const char *kai_state_word(int state);            /* "On", "Paused", "Off" */
 
 /* The app's heartbeat (<home>/registry/app-alive: an epoch, every 5 s). The
@@ -955,6 +967,7 @@ const char *kai_component_name(int comp);
  * system trust settings (every TLS connection reads them; writing still
  * needs the person). */
 int kai_component_access(int comp, int under_agent, const char *rule, int write);
+int kai_component_write_allowed(int comp, int under_agent, const char *path);   /* preview.2 */
 kai_approval_store *kai_approval_store_open(const char *policy_path, const char *grants_dir,
                                             const unsigned char *key, size_t keylen,
                                             long long debounce_sec);
@@ -1091,6 +1104,7 @@ int kai_audit_write(const kai_audit_entry *e);
  * meaningful records: secrets kept private and other blocks. Written with each
  * record, so it survives rotation and isn't limited to the app's buffer.
  * Returns 1 if the day has a counter file, else 0 (both counts 0). */
+int kai_audit_is_self_block(const kai_audit_entry *e);   /* preview.2: Kai stopping Kai (never counted) */
 int kai_daily_counts(const char *date, int *secrets, int *other);
 /* One kind on a day: 's' secret kept (agents), 'c' kept out of an AI chat,
  * 'b' other block, 'p' you paused Kai. Secrets in kai_daily_counts = s + c. */
@@ -1270,7 +1284,14 @@ typedef struct {
      * (the mark is inherited through fork and exec). Such a process may READ a
      * .env: its output reaches the agent only through kai-mask. 0 = not. */
     int via_mask;
+    /* preview.2: 1 when this process IS the verified kai-mask (not a child). */
+    int mask_root;
+    /* preview.2: 1 when this exact file (path, modification time, size) is one
+     * this process's kai-mask opened and the file hasn't changed since. */
+    int mask_file_ok;
 } kai_sw_subject;
+/* A .env by name (case-insensitive base), anywhere. */
+int kai_sw_is_dotenv_path(const char *path);
 #define KAI_MASK_SIGNING_ID "io.github.sameehj.kai.mask"
 /* 1 when (signing id, team, valid signature) is Kai's kai-mask. */
 int kai_is_mask_identity(const char *signing_id, const char *team, int cs_valid);

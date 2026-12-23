@@ -354,7 +354,13 @@ final class GrantManager: ObservableObject {
             return true
         }
         for r in pending where !live.contains(where: { $0.id == r.id }) {
-            try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")
+            // preview.2: nobody answered (or the process went away): that's
+            // not "denied by user". It stays blocked; the record says why.
+            if (try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")) != nil {
+                kai_grant_audit("unanswered", r.id, r.agent, r.resource, opCode(r), "note",
+                                now - r.ts > 600 ? "no answer in 10 minutes; it stays blocked"
+                                                 : "the program that asked has ended; it stays blocked")
+            }
         }
         // 0.3: the Internet wall only watches in this release, so per-host
         // connection cards are never shown or notified (a developer build in
@@ -784,10 +790,21 @@ final class GrantManager: ObservableObject {
         refresh()
     }
 
+    private func opCode(_ req: PendingRequest) -> Int32 {
+        req.op == "connect" ? 2 : (req.op == "open" || req.op == "readdir") ? 0 : 1
+    }
+
+    /// The person chose Keep blocked.
     func deny(_ req: PendingRequest) {
-        let opCode: Int32 = req.op == "connect" ? 2 :
-                            (req.op == "open" || req.op == "readdir") ? 0 : 1
-        kai_grant_audit("denied", req.id, req.agent, req.resource, opCode, "deny", "denied by user")
+        kai_grant_audit("denied", req.id, req.agent, req.resource, opCode(req), "deny", "denied by user")
+        clearPending(req); refresh()
+    }
+
+    /// preview.2: the person closed a card that had no choice (always
+    /// protected): not a decision, so never "denied by user".
+    func dismiss(_ req: PendingRequest) {
+        kai_grant_audit("dismissed", req.id, req.agent, req.resource, opCode(req), "note",
+                        "card closed; always protected, so it stays blocked")
         clearPending(req); refresh()
     }
 
@@ -1046,7 +1063,7 @@ struct ApprovalCard: View {
             case 4:
                 Text(AuditEvent.filesEnforcing ? "Always protected" : "Can't be allowed")
                     .font(.caption).foregroundStyle(.secondary)
-                CardActions(actions: [CardAction(title: "Dismiss") { manager.deny(req) }], why: why)
+                CardActions(actions: [CardAction(title: "Dismiss") { manager.dismiss(req) }], why: why)
             case 3:
                 // The grant matches the label: the requested op, this session, 15 min.
                 CardActions(actions: [CardAction(title: "Allow 15 minutes (Touch ID)", primary: true) { manager.approve(req, duration: .min10) },

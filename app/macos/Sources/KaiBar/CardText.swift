@@ -86,10 +86,32 @@ enum CardText {
     private static let when: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; return f }()
 
     /// The reason in plain words: what follows "...: " up to the advice to the agent.
+    /// preview.2: a stopped Kai component's record ("Kai stopped <who> changing
+    /// <kind>: <rule>. Evidence: …") as the Why line: which kind of file and
+    /// why. Older records without a rule keep their kind ("a file your rules
+    /// protect") and say what the rule is for. nil when it isn't one.
+    static func componentWhy(_ detail: String) -> String? {
+        guard detail.hasPrefix("Kai stopped "), detail.contains(" Evidence: ") else { return nil }
+        var d = detail
+        if let r = d.range(of: " Evidence: ") { d = String(d[..<r.lowerBound]) }
+        var rest: Substring? = nil
+        for verb in [" changing ", " reading "] {
+            if let r = d.range(of: verb) { rest = d[r.upperBound...]; break }
+        }
+        guard var body = rest.map(String.init) else { return nil }
+        if body.hasSuffix(".") { body.removeLast() }
+        if let c = body.range(of: ": ") {
+            return "it touched \(body[..<c.lowerBound]). Kai's rule: \(body[c.upperBound...])."
+        }
+        return "it touched \(body). Kai's rule: a Kai tool an agent runs gets no more access than the agent."
+    }
+
     static func why(_ detail: String) -> String {
         var d = detail
         if let r = d.range(of: ": ") { d = String(d[r.upperBound...]) }
-        for cut in [" Don't retry", " (Kai decision", " If this was intended"] {
+        // preview.2: " Evidence:" ends the why (Kai-component records read
+        // "…changing <kind>: <rule>. Evidence: Confirmed …")
+        for cut in [" Don't retry", " (Kai decision", " If this was intended", " Evidence:"] {
             if let r = d.range(of: cut) { d = String(d[..<r.lowerBound]) }
         }
         d = d.trimmingCharacters(in: .whitespaces)

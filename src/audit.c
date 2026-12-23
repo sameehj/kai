@@ -239,6 +239,23 @@ long long kai_hook_last_seen(const char *agent) {
  * kept a secret (a block of a protected file or a secret), 'b' = another
  * block, 'c' = a redaction (cleaned, not stopped). Telemetry, a remembered Keep blocked, the QUIC fallback and
  * grant bookkeeping are never counted. */
+/* preview.2: a stop of Kai by Kai (routine; not a stop of an agent): the
+ * signed kai CLI writing its own session records (Dec 22-23 records read
+ * "kai-component:<hash>" + "changing a file your rules protect" or "Kai's
+ * session"), or kai-mask reading the pause markers (older-rule records on
+ * <home>/registry/pause-*). Never counted as a stop. */
+int kai_audit_is_self_block(const kai_audit_entry *e) {
+    if (!e || !e->source || strcmp(e->source, "storage") || !e->decision || strcmp(e->decision, "block")) return 0;
+    const char *t = e->target ? e->target : "", *det = e->detail ? e->detail : "";
+    if (!strncmp(t, "kai-component:", 14))
+        return strstr(det, "changing a file your rules protect") != NULL || strstr(det, "Kai's session") != NULL;
+    char reg[1200];
+    snprintf(reg, sizeof reg, "%s/registry/pause-", kai_home());
+    return !strncmp(t, reg, strlen(reg)) && !strcmp(det, "agent open of a protected file");
+}
+
+static int self_blocks_today(const char *log);
+
 static char daily_kind(const kai_audit_entry *e) {
     const char *d = e->decision ? e->decision : "", *det = e->detail ? e->detail : "";
     const char *src = e->source ? e->source : "", *rule = e->rule ? e->rule : "";
@@ -248,6 +265,7 @@ static char daily_kind(const kai_audit_entry *e) {
     if (!strcmp(src, "pause") && !strcmp(d, "paused")) return 'p';   /* you had to stop Kai */
     if (!strcmp(d, "redact") || !strcmp(d, "replace")) return 'c';
     if (strcmp(d, "block") != 0) return 0;
+    if (kai_audit_is_self_block(e)) return 0;
     if (!strcmp(src, "storage") || !strncmp(rule, "secret", 6) ||
         strstr(det, "protected")) return 's';
     return 'b';
@@ -296,7 +314,55 @@ int kai_daily_counts(const char *date, int *secrets, int *other) {
         else if (t[i] == 'b' && other) (*other)++;
     }
     free(t);
+    /* preview.2: today's earlier self-blocks were counted as 's' before Kai
+     * stopped counting them: take them out (today only; the log has them). */
+    if (!date && secrets) {
+        int sb = self_blocks_today(kai_audit_path());
+        *secrets = *secrets > sb ? *secrets - sb : 0;
+    }
     return 1;
+}
+
+/* Self-blocks in the log whose local date is today; cached on the log's
+ * size and time, so the menu's count doesn't reread the log each time. */
+static int self_blocks_today(const char *log) {
+    static long long c_size = -1, c_mtime = -1;
+    static char c_day[16];
+    static int c_count = 0;
+    struct stat st;
+    if (!log || stat(log, &st) != 0) return 0;
+    char today[16]; time_t now = time(NULL); struct tm tmv; localtime_r(&now, &tmv);
+    strftime(today, sizeof today, "%Y-%m-%d", &tmv);
+    if ((long long)st.st_size == c_size && (long long)st.st_mtime == c_mtime && !strcmp(c_day, today)) return c_count;
+    size_t n = 0;
+    char *t = kai_read_file(log, 64u << 20, &n);
+    int count = 0;
+    for (char *line = t ? strtok(t, "\n") : NULL; line; line = strtok(NULL, "\n")) {
+        if (strncmp(line, "{\"ts\":\"", 7) || !strstr(line, "\"storage\"")) continue;
+        cJSON *o = cJSON_Parse(line);
+        if (!o) continue;
+        kai_audit_entry e;
+        memset(&e, 0, sizeof e);
+        e.source = cJSON_GetStringValue(cJSON_GetObjectItem(o, "source"));
+        e.decision = cJSON_GetStringValue(cJSON_GetObjectItem(o, "decision"));
+        e.detail = cJSON_GetStringValue(cJSON_GetObjectItem(o, "detail"));
+        e.target = cJSON_GetStringValue(cJSON_GetObjectItem(o, "target"));
+        const char *ts = cJSON_GetStringValue(cJSON_GetObjectItem(o, "ts"));
+        if (ts && kai_audit_is_self_block(&e)) {
+            struct tm u; memset(&u, 0, sizeof u);
+            if (strptime(ts, "%Y-%m-%dT%H:%M:%S", &u)) {
+                time_t when = timegm(&u);
+                struct tm l; localtime_r(&when, &l);
+                char day[16]; strftime(day, sizeof day, "%Y-%m-%d", &l);
+                if (!strcmp(day, today)) count++;
+            }
+        }
+        cJSON_Delete(o);
+    }
+    free(t);
+    c_size = (long long)st.st_size; c_mtime = (long long)st.st_mtime; kai_strlcpy(c_day, today, sizeof c_day);
+    c_count = count;
+    return count;
 }
 
 /* Spec: "Most: registry.npmjs.org, 16 times". Today's (UTC date of the

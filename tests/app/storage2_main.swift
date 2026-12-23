@@ -191,5 +191,24 @@ check(diag.contains { $0.hasPrefix("Safety valve: degraded") && $0.contains("p99
       "Copy diagnostics carries the latency numbers and the degrade: \(diag)")
 check(!diag.joined().contains("/Users/"), "diagnostics hold no path")
 
+// preview.2: a stopped Kai component's Why says which kind of file and why
+let comp = ev(#"{"ts":"2026-12-23T07:01:10Z","source":"storage","event":"open","decision":"block","rule":"protected_resource","detail":"Kai stopped kai command-line tool run by claude changing Kai's pause setting: an agent may not pause Kai, even through Kai's own tools. Evidence: Confirmed (signed KD446VDTM2 kai). Kai 2.0.0 (storage build 49).","h":"c1","target":"kai-component:ad6a80904fdc"}"#)
+let cw = AskSubject.of(comp).why
+check(cw == "it touched Kai's pause setting. Kai's rule: an agent may not pause Kai, even through Kai's own tools.", "component Why names the kind and the rule: \(cw)")
+check(!cw.contains("Confirmed"), "...never \"Kai's rule: Confirmed\"")
+let oldRec = ev(#"{"ts":"2026-12-22T07:01:10Z","source":"storage","event":"create","decision":"block","rule":"protected_resource","detail":"Kai stopped kai command-line tool run by claude changing a file your rules protect. Evidence: Confirmed (signed KD446VDTM2 kai). Kai 2.0.0 (storage build 48).","h":"c2","target":"kai-component:3e95dcd55e94"}"#)
+let ow = AskSubject.of(oldRec).why
+check(ow.hasPrefix("it touched a file your rules protect. Kai's rule: ") && !ow.contains("Confirmed"), "an older record: kind and rule, not Confirmed: \(ow)")
+check(oldRec.isKaiSelfBlock && !comp.isKaiSelfBlock, "Dec 22-23 session-record stops are Kai stopping Kai; a pause write by an agent isn't")
+let pauseRead = ev(#"{"ts":"2026-12-23T07:01:11Z","source":"storage","event":"open","decision":"block","rule":"protected_resource","detail":"agent open of a protected file","h":"c3","target":"/Users/user/.kai/registry/pause-storage"}"#)
+check(pauseRead.isKaiSelfBlock, "kai-mask's pause-marker reads are Kai stopping Kai")
+let keyRec = ev(#"{"ts":"2026-12-23T07:01:11Z","source":"storage","event":"open","decision":"block","rule":"protected_resource","detail":"agent open of a protected file","h":"c4","target":"/Users/user/.ssh/id_rsa"}"#)
+check(!keyRec.isKaiSelfBlock, "an agent's stop isn't")
+// 6: a closed card or no answer is never "denied by user"
+let dismissed = ev(#"{"ts":"2026-12-23T07:01:11Z","source":"grant","event":"dismissed","decision":"note","rule":"read","detail":"grant dismissed id=1 agent=claude card closed; always protected, so it stays blocked","h":"g1","target":"/Users/user/.ssh/id_rsa"}"#)
+check(dismissed.plainSentence.contains("was closed") && !dismissed.plainSentence.contains("You kept"), "a closed card: \(dismissed.plainSentence)")
+let unanswered = ev(#"{"ts":"2026-12-23T07:01:11Z","source":"grant","event":"unanswered","decision":"note","rule":"connect","detail":"grant unanswered id=2 agent=claude no answer in 10 minutes; it stays blocked","h":"g2","target":"example.com"}"#)
+check(unanswered.plainSentence.hasPrefix("Nobody answered") && unanswered.verb == "Not answered", "no answer: \(unanswered.plainSentence)")
+
 print(fails == 0 ? "storage 2.0: all ok" : "storage 2.0: \(fails) failed")
 exit(fails == 0 ? 0 : 1)

@@ -3,6 +3,8 @@
 #include "kai.h"
 #include "../src/internal.h" /* the shell view and exception helpers */
 #include <stdio.h>
+#include <sys/time.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -1772,6 +1774,33 @@ static void test_lifecycle_state(void) {
     kai_wall_pause_write("storage", 0);
     CHECK(kai_state_current(now) == KAI_STATE_ON, "resumed: On");
     unlink(kp);
+
+    /* preview.2: kai-mask and kai hook read the state from the storage
+     * extension's verified heartbeat only (never Kai's home) */
+    {
+        char hb[1200];
+        snprintf(hb, sizeof hb, "%s/hb.json", kai_home());
+        setenv("KAI_TEST_HEARTBEAT", hb, 1);
+        unlink(hb);
+        CHECK(kai_state_observed() == -1, "no heartbeat: not known (kai-mask masks, the hook checks)");
+        const char *states[] = {"On", "Paused", "Off"};
+        int want[] = {KAI_STATE_ON, KAI_STATE_PAUSED, KAI_STATE_OFF};
+        for (int i = 0; i < 3; i++) {
+            FILE *h = fopen(hb, "w");
+            fprintf(h, "{\"wall\":\"storage\",\"mode\":\"block\",\"paused\":%s,\"state\":\"%s\"}", i == 1 ? "true" : "false", states[i]);
+            fclose(h);
+            chmod(hb, 0644);
+            CHECK(kai_state_observed() == want[i], "heartbeat state read");
+        }
+        chmod(hb, 0666);
+        CHECK(kai_state_observed() == -1, "a heartbeat others can write isn't trusted");
+        struct timeval tv[2] = {{(time_t)(now - 60), 0}, {(time_t)(now - 60), 0}};
+        chmod(hb, 0644);
+        utimes(hb, tv);
+        CHECK(kai_state_observed() == -1, "a stale heartbeat isn't trusted");
+        unlink(hb);
+        unsetenv("KAI_TEST_HEARTBEAT");
+    }
 
     /* heartbeat: a missing app is never Off, it is "missing" */
     unlink(kai_app_heartbeat_path());

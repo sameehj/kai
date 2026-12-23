@@ -46,6 +46,17 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
     var id: String { h }
     var date: Date? { AuditEvent.iso.date(from: ts) }
     var isBlock: Bool { decision == "block" }
+    /// preview.2: Kai stopping Kai (the signed kai CLI and its session
+    /// records, kai-mask reading the pause markers; Dec 22-23). Not a stop of
+    /// an agent: never in Recent or today's count (kai_audit_is_self_block).
+    var isKaiSelfBlock: Bool {
+        guard isStorage, isBlock else { return false }
+        let t = target ?? ""
+        if t.hasPrefix("kai-component:") {
+            return rawDetail.contains("changing a file your rules protect") || rawDetail.contains("Kai's session")
+        }
+        return t.contains("/.kai/registry/pause-") && rawDetail == "agent open of a protected file"
+    }
     /// "After the block, the agent ..." follow-ups belong to their block.
     var isNote: Bool { decision == "note" }
     var isExempt: Bool { decision == "exempt" }
@@ -114,6 +125,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             case "approved", "used": return "Allowed"
             case "revoked", "expired": return "Ended"
             case "denied": return "Kept blocked"
+            case "dismissed", "unanswered": return "Not answered"
             default: break
             }
         }
@@ -170,6 +182,8 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             case "approved": return "You allowed \(who) to use \(t)."
             case "used": return "\(who) used its permission for \(t)."
             case "denied": return "You kept \(t) blocked for \(who)."
+            case "dismissed": return "The card for \(t) was closed. It's always protected, so it stays blocked."
+            case "unanswered": return "Nobody answered the card for \(t). It stays blocked."
             case "revoked": return "The permission for \(t) was removed."
             case "expired": return "The permission for \(t) ended."
             case "rejected": return "Kai ignored a permission for \(t) that wasn't signed by Kai."

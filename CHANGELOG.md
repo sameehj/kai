@@ -1,6 +1,16 @@
 # Changelog
 
-## 2.0.0-preview.1 (unreleased)
+## 2.0.0-preview.2 (unreleased)
+
+Notes: [docs/release/2.0.0-preview.2.md](docs/release/2.0.0-preview.2.md). Bug fixes only; storage extension build 49.
+
+- **A masked command reads only the `.env` files `kai-mask` hides.** The storage extension remembers each `.env` the signed `kai-mask` opened (path, modification time, size); its commands may read only those, unchanged. Another project's, a new or changed one, one deeper than 4 folders: blocked. In `/tmp` too, and for `kai-mask --view`.
+- **Kai no longer stops itself.** The signed `kai` CLI may write its session activity records (`~/.kai/registry/activity/`, resolved path) under an agent; nothing else in Kai's home. `kai-mask` and `kai hook` read Kai's state from the storage extension's verified heartbeat, never the pause markers or the approval key. Routine self-stops go to diagnostics; repeats combine; past ones aren't counted today.
+- **A stop of Kai's own part says which kind of file and why**, never "Kai's rule: Confirmed".
+- **Uninstall deactivates the Files extension too**, removes the login agent, moves Kai.app to the Trash and shows one result, with Restart when macOS needs it.
+- **A closed or unanswered card isn't "denied by user"**, and reading Kai's records isn't "changing its settings".
+
+## 2.0.0-preview.1 (2026-12-22, withdrawn to draft)
 
 Notes: [docs/release/2.0.0-preview.1.md](docs/release/2.0.0-preview.1.md).
 

@@ -580,6 +580,17 @@ int kai_component_access(int comp, int under_agent, const char *rule, int write)
     return 0;
 }
 
+/* preview.2: may this Kai component write path in Kai's control store?
+ * Outside the control store: not this rule's business (1). Under an agent,
+ * only the signed kai CLI writing its session activity records
+ * (kai_path_is_activity_record); pause markers, session records, policy,
+ * grants, the Off marker and the approval key stay closed. */
+int kai_component_write_allowed(int comp, int under_agent, const char *path) {
+    if (!kai_path_is_control_store(path)) return 1;
+    if (!under_agent) return 1;
+    return comp == KAI_COMP_CLI && kai_path_is_activity_record(path);
+}
+
 int kai_pause_state(const char *sid, long long now) {
     return kai_pause_state_at("/tmp/kai-storage-health.json", 0, sid, now);
 }
@@ -1113,6 +1124,25 @@ int kai_state_current(long long now) {
     if (kai_state_off()) return KAI_STATE_OFF;
     if (kai_wall_paused("storage", now) || kai_wall_paused("network", now)) return KAI_STATE_PAUSED;
     return KAI_STATE_ON;
+}
+
+int kai_state_observed(void) {
+    const char *hb = "/tmp/kai-storage-health.json";
+    uid_t owner = 0;
+    /* dev/test builds only: a heartbeat the tests write (owned by them) */
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_HEARTBEAT") : NULL;
+    if (t && *t) { hb = t; owner = getuid(); }
+    if (kai_heartbeat_level(hb, "storage", owner) < 0) return -1;
+    size_t len = 0;
+    char *txt = kai_read_file(hb, 1 << 16, &len);
+    cJSON *o = txt ? cJSON_Parse(txt) : NULL;
+    free(txt);
+    const char *st = o ? cJSON_GetStringValue(cJSON_GetObjectItem(o, "state")) : NULL;
+    int r = KAI_STATE_ON;
+    if (st && !strcmp(st, "Off")) r = KAI_STATE_OFF;
+    else if ((st && !strcmp(st, "Paused")) || (o && cJSON_IsTrue(cJSON_GetObjectItem(o, "paused")))) r = KAI_STATE_PAUSED;
+    cJSON_Delete(o);
+    return r;
 }
 
 const char *kai_state_word(int state) {

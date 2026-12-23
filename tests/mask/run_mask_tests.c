@@ -161,8 +161,34 @@ int main(void) {
     memset(&s, 0, sizeof s);
     s.attribution = KAI_ATTR_AGENT; s.process = "cat"; s.agent = "Claude Code"; s.exe = "/bin/cat"; s.file_key_material = -1;
     s.via_mask = 1;
+    /* preview.2: only the files kai-mask itself opened, unchanged */
     kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_READ, 0, &d);
-    CHECK(d.verdict == KAI_SW_ALLOW, "an agent's command under kai-mask reads .env");
+    CHECK(d.verdict == KAI_SW_DENY && d.category == KAI_SW_DOTENV,
+          "under kai-mask, a .env kai-mask didn't open (another project, new, changed) is blocked");
+    CHECK(!has(d.text, "/Users/kaitest"), "...and the message names no path");
+    s.mask_file_ok = 1;
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW, "an agent's command under kai-mask reads a .env kai-mask opened, unchanged");
+    s.mask_file_ok = 0;
+    const char *tmpenv[] = {"/tmp/x/.env", "/private/tmp/x/.env.local", "/Users/kaitest/Library/Caches/p/.env",
+                            "/Users/kaitest/proj/a/b/c/d/e/f/.ENV"};
+    for (int i = 0; i < 4; i++) {
+        kai_sw_decide(&s, home, tmpenv[i], KAI_SW_OP_READ, 0, &d);
+        CHECK(d.verdict == KAI_SW_DENY, "under kai-mask: /tmp, cache and 6-deep .env files kai-mask didn't open are blocked");
+    }
+    kai_sw_decide(&s, home, "/tmp/x/.env.example", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW, "...a .env.example isn't a .env");
+    s.mask_root = 1;
+    kai_sw_decide(&s, home, "/tmp/x/.env", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW && !strcmp(d.reason, "kai-mask reads it"),
+          "the verified kai-mask itself (run and --view) opens a .env, /tmp included");
+    kai_sw_decide(&s, home, "/Users/kaitest/.ssh/id_ed25519", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "...and nothing else (SSH key)");
+    s.mask_root = 0;
+    s.via_mask = 0;
+    kai_sw_decide(&s, home, "/tmp/x/.env", KAI_SW_OP_READ, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW, "without kai-mask, /tmp keeps its old rule (not protected)");
+    s.via_mask = 1; s.mask_file_ok = 1;
     kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
     CHECK(d.verdict == KAI_SW_DENY, "...but never writes it");
     kai_sw_decide(&s, home, "/Users/kaitest/.ssh/id_ed25519", KAI_SW_OP_READ, 0, &d);

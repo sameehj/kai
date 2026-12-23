@@ -1491,10 +1491,44 @@ static int owner_allow(kai_sw_decision *d, const char *reason) {
     return d->verdict;
 }
 
+/* A .env file by name (case-insensitive base; .env.example and the like are
+ * not), wherever it is: projects, /tmp, caches. */
+int kai_sw_is_dotenv_path(const char *path) {
+    if (!path) return 0;
+    const char *b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    char lb[256];
+    size_t i = 0;
+    for (; b[i] && i < sizeof lb - 1; i++) lb[i] = (char)tolower((unsigned char)b[i]);
+    lb[i] = '\0';
+    return b[i] == '\0' && is_dotenv(lb);
+}
+
 int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, int op,
                   int dir_has_dotenv, kai_sw_decision *d) {
     memset(d, 0, sizeof *d);
     d->verdict = KAI_SW_ALLOW;
+    /* preview.2 ".env: use, not see", before every other .env rule (the /tmp
+     * and cache exceptions included): under a verified kai-mask, an agent's
+     * command reads only the .env files kai-mask itself opened, unchanged
+     * (kai-mask hides exactly those values). kai-mask itself (its normal run
+     * and --view) may open any: it masks what it reads, and the extension
+     * remembers each one. Every other .env read under kai-mask is denied. */
+    if (op == KAI_SW_OP_READ && s->via_mask && s->attribution == KAI_ATTR_AGENT && kai_sw_is_dotenv_path(path)) {
+        int g = kai_sw_group_of(KAI_SW_DOTENV);
+        if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
+        if (s->mask_root) return owner_allow(d, "kai-mask reads it");
+        if (s->mask_file_ok) return owner_allow(d, "read through kai-mask");
+        d->category = KAI_SW_DOTENV;
+        kai_sw_fingerprint(KAI_SW_DOTENV, path, d->fingerprint, sizeof d->fingerprint);
+        d->verdict = KAI_SW_DENY;
+        d->notify = 1;
+        snprintf(d->text, sizeof d->text,
+                 "Kai stopped %s (%s) reading a .env file: kai-mask isn't hiding its values (another project, a new or changed file).",
+                 s->process && *s->process ? s->process : "a process", s->agent && *s->agent ? s->agent : "agent");
+        kai_strlcpy(d->reason, "dotenv not masked", sizeof d->reason);
+        return d->verdict;
+    }
     kai_sw_class c;
     int hit = op == KAI_SW_OP_RENAME ? kai_sw_rename_source_protected(home, path, dir_has_dotenv, &c)
                                      : kai_sw_classify(home, path, op == KAI_SW_OP_WRITE, &c);
@@ -1514,8 +1548,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     /* 2.0 ".env: use, not see": an agent's command running under the verified
      * kai-mask reads .env (the agent sees only masked output). Reads only;
      * without the mark this is the old block. */
-    if (c.category == KAI_SW_DOTENV && op == KAI_SW_OP_READ && s->via_mask && by_agent)
-        return owner_allow(d, "read through kai-mask");
+    /* (preview.2: decided above, before classification, for every .env.) */
 
     /* The person switched this group off (locked groups can't be). */
     int g = kai_sw_group_of(c.category);

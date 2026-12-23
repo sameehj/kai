@@ -41,7 +41,7 @@ extension AppModel {
     var importantEvents: [AuditEvent] {
         // a block of a kept-blocked host shows too (with Unblock); telemetry and the QUIC fallback don't
         AuditEvent.droppingAllowedBlocks(events).filter { ($0.isBlock || $0.decision == "redact" || $0.decision == "replace")
-            && (!$0.isSilent || $0.isKeptBlocked) && !$0.isGrant }
+            && (!$0.isSilent || $0.isKeptBlocked) && !$0.isGrant && !$0.isKaiSelfBlock }
     }
 
     /// Identical incidents collapsed with a count, for the menu's Recent list.

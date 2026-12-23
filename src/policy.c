@@ -6,6 +6,7 @@
 #include <fnmatch.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -927,6 +928,95 @@ int kai_path_is_approval_key(const char *path) {
     char fp[1300];
     snprintf(fp, sizeof fp, "%s/approval.key", kai_home());
     return strcmp(path, fp) == 0;
+}
+
+/* preview.2: "<path>.tmp.<pid>" / "<path>.kai-tmp.<pid>" -> "<path>" (an
+ * atomic write's temp file is the same file for records and dedupe). */
+void kai_path_strip_tmp(const char *path, char *out, size_t n) {
+    if (!out || !n) return;
+    kai_strlcpy(out, path ? path : "", n);
+    size_t len = strlen(out), i = len;
+    while (i > 0 && isdigit((unsigned char)out[i - 1])) i--;
+    if (i == len) return;
+    if (i >= 5 && !strncmp(out + i - 5, ".tmp.", 5)) out[i - 5] = '\0';
+    else if (i >= 9 && !strncmp(out + i - 9, ".kai-tmp.", 9)) out[i - 9] = '\0';
+}
+
+/* preview.2: a file directly in <home>/registry/activity/ (or that folder
+ * itself), checked on the RESOLVED folder so ".." or a symlinked folder can't
+ * point elsewhere; the name is plain (letters, digits, - _ .), ends .json or
+ * .json.tmp.<pid>, and isn't a symlink. The signed kai CLI writes only these
+ * under an agent (its session activity); everything else in Kai's home stays
+ * closed to it. */
+int kai_path_is_activity_record(const char *path) {
+    if (!path || path[0] != '/' || strstr(path, "/../") || strstr(path, "/./")) return 0;
+    char want[PATH_MAX], wreal[PATH_MAX];
+    if (snprintf(want, sizeof want, "%s/registry/activity", kai_home()) >= (int)sizeof want) return 0;
+    if (!realpath(want, wreal)) kai_strlcpy(wreal, want, sizeof wreal);
+    char preal[PATH_MAX];
+    if (realpath(path, preal) && !strcmp(preal, wreal)) return 1;   /* the folder itself (mkdir) */
+    if (!strcmp(path, want) || !strcmp(path, wreal)) return 1;
+    const char *b = strrchr(path, '/');
+    if (!b || !b[1]) return 0;
+    char dir[PATH_MAX];
+    size_t dl = (size_t)(b - path);
+    if (dl >= sizeof dir) return 0;
+    memcpy(dir, path, dl); dir[dl] = '\0';
+    char dreal[PATH_MAX];
+    if (!realpath(dir, dreal) || strcmp(dreal, wreal)) return 0;
+    b++;
+    for (const char *c = b; *c; c++)
+        if (!isalnum((unsigned char)*c) && *c != '-' && *c != '_' && *c != '.') return 0;
+    if (b[0] == '.') return 0;
+    char base[256];
+    kai_path_strip_tmp(b, base, sizeof base);
+    size_t bl = strlen(base);
+    if (bl < 6 || strcmp(base + bl - 5, ".json")) return 0;
+    struct stat st;
+    if (lstat(path, &st) == 0 && !S_ISREG(st.st_mode)) return 0;     /* a symlink or a folder: no */
+    return 1;
+}
+
+/* preview.2: the words for a stopped Kai component (the record and the card's
+ * Why line): what kind of Kai file and why. Returns 1 for a routine stop (a
+ * Kai tool touching Kai's session records: diagnostics only, never Activity
+ * or a notification), 0 for one the person should see. */
+int kai_component_block_words(const char *path, const char *why, char *kind, size_t kn, char *rule, size_t rn) {
+    char p[PATH_MAX];
+    kai_path_strip_tmp(path, p, sizeof p);
+    const char *w = why ? why : "";
+    const char *k = "a file your rules protect", *r = NULL;
+    char rbuf[300] = "";
+    int routine = 0;
+    char reg[PATH_MAX];
+    snprintf(reg, sizeof reg, "%s/registry/", kai_home());
+    const char *b = strrchr(p, '/');
+    b = b ? b + 1 : p;
+    if (!strncmp(w, "approval-key", 12) || kai_path_is_approval_key(p)) {
+        k = "Kai's approval key"; r = "only the Kai app may open it";
+    } else if (!strcmp(p, kai_state_off_path())) {
+        k = "Kai's On/Off setting"; r = "only the Kai app turns Kai off";
+    } else if (!strncmp(w, "policy", 6) || kai_path_is_policy_store(p)) {
+        k = "Kai's rules and permissions"; r = "only the Kai app changes them";
+    } else if (!strncmp(p, reg, strlen(reg)) && !strncmp(b, "pause-", 6)) {
+        k = "Kai's pause setting"; r = "an agent may not pause Kai, even through Kai's own tools";
+    } else if (!strncmp(p, reg, strlen(reg))) {
+        k = strstr(p + strlen(reg), "activity/") == p + strlen(reg) ? "Kai's session activity records" : "Kai's session records";
+        r = "an agent may not change Kai's records of its sessions, even through Kai's own tools";
+        routine = 1;
+    } else {
+        const char *rr = !strncmp(w, "kai-component-own-state-only: ", 30) ? w + 30 : w;
+        if (kai_rule_is_trust_store(rr)) {
+            k = "a system trust settings file"; r = "Kai's parts may read it, never change it";
+        } else {
+            snprintf(rbuf, sizeof rbuf, "your rule %s%s%s protects it, and a Kai tool an agent runs gets no more access than the agent",
+                     *rr ? "\"" : "", *rr ? rr : "for it", *rr ? "\"" : "");
+            r = rbuf;
+        }
+    }
+    if (kind && kn) kai_strlcpy(kind, k, kn);
+    if (rule && rn) kai_strlcpy(rule, r, rn);
+    return routine;
 }
 
 kai_policy *kai_policy_from_string(const char *text, char *err, size_t errlen) {

@@ -72,6 +72,16 @@ final class StorageWall: NSObject, ObservableObject {
         submit(activate: false)
     }
 
+    /// preview.2 uninstall: ask macOS to deactivate the storage extension and
+    /// report the result in one line (removed / restart needed / not
+    /// installed / still listed).
+    private var uninstallDone: (@MainActor (String, Bool) -> Void)?
+    func removeForUninstall(_ done: @escaping @MainActor (_ line: String, _ ok: Bool) -> Void) {
+        uninstallDone = done
+        turningOff = true
+        submit(activate: false)
+    }
+
     // MARK: making the two required approvals one-click
 
     /// The extension can't start until the user grants Full Disk Access
@@ -139,6 +149,13 @@ extension StorageWall: OSSystemExtensionRequestDelegate {
     nonisolated func request(_ request: OSSystemExtensionRequest,
                              didFinishWithResult result: OSSystemExtensionRequest.Result) {
         Task { @MainActor in
+            if let d = self.uninstallDone {
+                self.uninstallDone = nil
+                self.state = .off
+                d(result == .willCompleteAfterReboot ? "Files extension: Restart needed to finish removing it."
+                                                     : "Files extension: removed.", true)
+                return
+            }
             self.state = self.turningOff ? .off : .on
             // Approved as an extension, but ES also needs Full Disk Access;
             // take them straight there so the wall can actually start.
@@ -150,6 +167,12 @@ extension StorageWall: OSSystemExtensionRequestDelegate {
         Task { @MainActor in
             // Code 4 = extension not found (a non-storage build); say so plainly.
             let ns = error as NSError
+            if let d = self.uninstallDone {
+                self.uninstallDone = nil
+                let gone = ns.domain == OSSystemExtensionErrorDomain && ns.code == 4
+                d(gone ? "Files extension: not installed." : "Files extension: still listed (\(ns.localizedDescription)).", gone)
+                return
+            }
             if ns.domain == OSSystemExtensionErrorDomain && ns.code == 4 {
                 self.state = .failed("This Kai build has no Files protection (use make try-app-storage)")
             } else {

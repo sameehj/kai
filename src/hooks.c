@@ -176,8 +176,12 @@ static void say_protected(char *out, size_t n, const char *op, const char *path,
     char shown[700], abs[1400];
     home_short(path, shown, sizeof shown);
     if (kai_own_path(shown, rule)) {
+        /* preview.2: say what the agent did. A shell command that names Kai's
+         * files (reading the audit log, say) isn't "changing its settings". */
         if (op && !strcmp(op, "read"))
-            snprintf(out, n, "Kai doesn't let agents read its settings through its checks. %s", KAI_NOT_A_BOUNDARY);
+            snprintf(out, n, "Kai doesn't let agents read its settings or records through its checks. %s", KAI_NOT_A_BOUNDARY);
+        else if (!op)
+            snprintf(out, n, "Kai doesn't let agents open its settings or records through its checks. %s", KAI_NOT_A_BOUNDARY);
         else
             snprintf(out, n, "Kai never allows agents to change its settings through its checks. %s", KAI_NOT_A_BOUNDARY);
         return;
@@ -2207,8 +2211,10 @@ int kai_cmd_hook(int argc, char **argv) {
     char *json = kai_read_stream(stdin, 8 * 1024 * 1024, &len);
     if (!json) { fprintf(stderr, "kai hook: input too large or unreadable\n"); return 1; }
     /* L3: Kai is Off (the person quit Kai and turned protection off): allow,
-     * record nothing. Only the app's signed marker counts (kai_state_off). */
-    if (kai_state_off()) {
+     * record nothing. The hook runs in the agent's tree, so it learns Off from
+     * the storage extension's verified heartbeat (which checks the app's signed
+     * marker), never by opening the approval key. */
+    if (kai_state_observed() == KAI_STATE_OFF) {
         if (strcmp(agent, "cursor") == 0) printf("{}\n");   /* no opinion */
         kai_hook_seen(agent);
         free(json);

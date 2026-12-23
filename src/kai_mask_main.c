@@ -124,11 +124,13 @@ static int pump(kai_mask *m, stream *st, int nst, int timeout_ms) {
     return any;
 }
 
+/* Paused or Off: the command runs as is. kai-mask runs in the agent's tree,
+ * so it reads Kai's state only from the storage extension's verified
+ * heartbeat, never Kai's home (pause markers, Off marker, approval key). No
+ * verified heartbeat: mask (the safe side). */
 static int passthrough(void) {
-    long long now = (long long)time(NULL);
-    if (kai_wall_paused("storage", now)) return 1;
-    if (kai_state_current(now) != KAI_STATE_ON) return 1;
-    return 0;
+    int st = kai_state_observed();
+    return st == KAI_STATE_PAUSED || st == KAI_STATE_OFF;
 }
 
 /* kai-mask --view <file>: the masked view of a .env (the hooks show it to the

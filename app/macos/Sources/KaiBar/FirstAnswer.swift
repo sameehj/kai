@@ -117,6 +117,7 @@ extension AskSubject {
                                                   : $0 == .tokenPrint ? "was " + $0.phrase(content: false)
                                                   : StopReason.isContent(e) ? $0.phrase(content: true) : "touched your " + $0.rawValue) }
             s.why = [category, w.isEmpty ? nil : "Kai's rule: " + w].compactMap { $0 }.joined(separator: ". ") + "."
+            if let cw = CardText.componentWhy(e.detail) { s.why = cw }   // preview.2: kind of file and why
             if e.isStorage && reason == .tokenPrint, let t = StopWords.tokenPrintSentence(e.detail) {
                 s.why = t
             }

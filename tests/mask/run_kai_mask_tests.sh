@@ -11,6 +11,10 @@ fails=0
 pass() { echo "  ok   $1"; }
 fail() { echo "  FAIL $1"; fails=$((fails + 1)); }
 W="$(mktemp -d /tmp/kai-maskw.XXXXXX)"
+# preview.2: Kai's state comes only from the storage extension's verified
+# heartbeat; these tests use their own (none = On), not this Mac's.
+export KAI_TEST_HEARTBEAT="$W/hb.json"
+hb() { printf '{"wall":"storage","mode":"block","paused":%s,"state":"%s"}' "$1" "$2" > "$W/hb.json"; chmod 644 "$W/hb.json"; }
 export KAI_TEST_ENV_NAME=kai-test.env      # dev builds only: the installed Kai blocks .env for agents
 V1="fake$(printf '_mask')_value_$(printf 'a1b2c3d4e5')"   # built, not a literal
 printf 'APP_SECRET=%s\nDEBUG=true\n' "$V1" > "$W/kai-test.env"
@@ -56,6 +60,18 @@ o="$(printf '{"jsonrpc":"2.0","id":1}\n' | "$M" 'while read -r l; do echo "$l"; 
 "$M" 'trap "echo got-term; exit 9" TERM; sleep 5 & wait' > sig.out & p=$!
 sleep 0.5; kill -TERM $p; wait $p; rc=$?
 grep -q got-term sig.out && pass "SIGTERM reaches the command (rc $rc)" || fail "signal not forwarded"
+
+echo "== kai-mask: Paused and Off (heartbeat) =="
+hb true Paused
+o="$("$M" 'cat kai-test.env' 2>&1)"
+case "$o" in *"$V1"*) pass "Paused: the command runs as is (Kai paused)";; *) fail "Paused: still masked";; esac
+hb false Off
+o="$("$M" 'cat kai-test.env' 2>&1)"
+case "$o" in *"$V1"*) pass "Off: the command runs as is";; *) fail "Off: still masked";; esac
+hb false On
+o="$("$M" 'cat kai-test.env' 2>&1)"
+case "$o" in *"$V1"*) fail "On: a value leaked";; *) pass "On: masked";; esac
+rm -f "$W/hb.json"
 
 echo "== kai-shell =="
 o="$(KAI_MASK_BIN="$M" /bin/bash "$SHELLW" 'cat kai-test.env')"
