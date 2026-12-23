@@ -80,6 +80,12 @@ kai_policy *kai_policy_from_string(const char *text, char *err, size_t errlen);
  * never resumed within 250 ms of pausing (Apple's pause/resume race). */
 #define KAI_PAUSE_TIMEOUT 120.0
 int kai_pause_verdict(int grant_allows, int kept_blocked, int pending_exists, double waited, double timeout);
+/* preview.3 (recognise every agent, behaviour): a known AI service's host,
+ * or a local model port on this Mac (Ollama 11434, LM Studio 1234). */
+int kai_ai_service_endpoint(const char *host, const char *ip, int port);
+/* A program never asked about: browsers, Apple software (identity
+ * "<id> (Apple)" or a system path), Kai itself. */
+int kai_ai_question_skip(const char *exe, const char *identity);
 /* G5: built-in defaults in Protect, for a wall with no loadable policy. */
 kai_policy *kai_policy_builtin_failsafe(void);
 int kai_policy_is_failsafe(const kai_policy *p);
@@ -1193,7 +1199,21 @@ typedef struct {
     char agent[64];
     int notarized;          /* 2.0: Developer ID + notarized (client-checked, cached by cdhash) */
     int tainted;            /* 2.0: marked Agent by the taint window (kai_taint_match) */
+    int ishell;             /* preview.3: an interactive shell (a terminal's, not `sh -c`) */
 } kai_lineage_node;
+/* preview.3 (recognise every agent) */
+/* An interactive shell: zsh/bash/sh/fish/... with no -c and no script file
+ * (a terminal tab's shell, `-zsh`, `zsh -l`, `bash -i`). */
+int kai_is_interactive_shell(const char *exe, const char *const *argv, int argc);
+void kai_lineage_ide_fix(kai_lineage_node *nodes, int n);   /* the person's terminal in an IDE agent */
+/* A program that is never marked an agent because its child carries an
+ * agent tag: a shell, a terminal, an editor, launchd, login, sshd, sudo. */
+int kai_never_agent_parent(const char *exe);
+/* Exec-time name tags. names: the environment's variable NAMES (never
+ * values); ai_agent: AI_AGENT's value when set (it names the agent), else
+ * NULL. 1 when tagged; agent = the tag's agent (lowercase, "" = some agent).
+ * CURSOR_TRACE_ID is not a tag: Cursor sets it in your own terminals too. */
+int kai_agent_tag_of(const char *const *names, int n, const char *ai_agent, char *agent, size_t an);
 
 typedef struct {
     int attribution;        /* kai_attribution */

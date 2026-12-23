@@ -69,6 +69,12 @@ final class StorageClient {
     // makes the target app's new children Agent for 5 s (kai_taint_*).
     private var taint: kai_taint_table = { var t = kai_taint_table(); kai_taint_init(&t); return t }()
     private var taintedPids: [pid_t: String] = [:]   // pid -> agent, inherited at fork, kept across exec
+    /// preview.3 (recognise every agent): processes an agent's name tag
+    /// (AI_AGENT, CLAUDECODE, CURSOR_AGENT, ... read at exec) marked Agent,
+    /// with their children and the untagged parent that started them (never
+    /// a shell, terminal, editor, launchd or login). Adds protection only:
+    /// never a login's owner (that's signature or install path).
+    private var tagAgents: [pid_t: String] = [:]
     /// 2.0 ".env: use, not see": processes running under a verified kai-mask
     /// (Team ID + exact signing id) -> that kai-mask's pid (the root), inherited
     /// at fork, kept across exec. The root itself maps to itself.
@@ -844,7 +850,8 @@ final class StorageClient {
         let p = pid(proc)
         lock.lock()
         if let t = taintedPids[p] { lock.unlock(); return t }   // 2.0: taint window
-        if let cached = agentCache[p] { lock.unlock(); return cached }
+        let tag = tagAgents[p]
+        if let cached = agentCache[p], !(cached.isEmpty && tag != nil) { lock.unlock(); return cached }
         let pol = policy
         lock.unlock()
         var name = [CChar](repeating: 0, count: 64)
@@ -857,11 +864,67 @@ final class StorageClient {
                 result = String(cString: name) + " (delegated)"
             }
         }
+        // preview.3: no rule or list entry, but a name tag: Agent.
+        if result == "", let t = tag { result = t }
         lock.lock()
         if agentCache.count > 8192 { agentCache.removeAll() }
         agentCache[p] = result
         lock.unlock()
         return result
+    }
+
+    /// preview.3: name tags at exec. Only the variables' NAMES are read (and
+    /// AI_AGENT's value, which names the agent); never another value.
+    private func noteTagExec(_ msg: UnsafePointer<es_message_t>) {
+        let target = msg.pointee.event.exec.target
+        if isKaiOwnProcess(target) { return }
+        var exec = msg.pointee.event.exec
+        let n = Int(es_exec_env_count(&exec))
+        var names: [String] = []
+        var aiAgent: String? = nil
+        for i in 0..<min(n, 512) {
+            let tok = es_exec_env(&exec, UInt32(i))
+            guard let d = tok.data, tok.length > 0 else { continue }
+            // the name: bytes up to '=' (the value is never copied, except AI_AGENT's)
+            var len = 0
+            while len < tok.length && len < 64 && d[len] != 0x3D { len += 1 }
+            guard len < tok.length, d[len] == 0x3D else { continue }
+            let name = String(decoding: UnsafeRawBufferPointer(start: UnsafeRawPointer(d), count: len), as: UTF8.self)
+            names.append(name)
+            if name == "AI_AGENT" {
+                let vlen = min(tok.length - len - 1, 32)
+                aiAgent = String(decoding: UnsafeRawBufferPointer(start: UnsafeRawPointer(d + len + 1), count: vlen), as: UTF8.self)
+            }
+        }
+        var tagAgent = [CChar](repeating: 0, count: 64)
+        let tagged: Int32 = withCArgs(names) { argv, c in
+            (aiAgent ?? "").withCString { av in
+                kai_agent_tag_of(argv, c, aiAgent == nil ? nil : av, &tagAgent, tagAgent.count)
+            }
+        }
+        let p = pid(target)
+        guard tagged == 1 else { return }
+        // Name it by signature, path and the bundled list first (some agents
+        // set another agent's tag); the tag names it only when nothing else does.
+        lock.lock(); agentCache[p] = nil; lock.unlock()
+        let byRule = classify(target) ?? ""
+        let tagName = String(cString: tagAgent)
+        let name = !byRule.isEmpty ? byRule : (tagName.isEmpty ? "agent" : tagName)
+        let ppid = target.pointee.ppid
+        var parentExe = [CChar](repeating: 0, count: 4096)
+        if ppid > 1 { kai_pid_exe(ppid, &parentExe, parentExe.count) }
+        let pexe = String(cString: parentExe)
+        lock.lock()
+        if tagAgents.count > 8192 { tagAgents.removeAll() }
+        tagAgents[p] = name
+        agentCache[p] = name
+        // The agent itself usually has no tag, its children do: mark the
+        // parent too, unless it's a shell, terminal, editor, launchd or login.
+        if ppid > 1, tagAgents[ppid] == nil, !pexe.isEmpty, kai_never_agent_parent(pexe) == 0 {
+            tagAgents[ppid] = name
+            if agentCache[ppid] == "" { agentCache[ppid] = nil }
+        }
+        lock.unlock()
     }
 
     /// An agent running /usr/bin/open on a Kai.app. LaunchServices then starts
@@ -939,6 +1002,7 @@ final class StorageClient {
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
             noteTaintExec(target)
             noteMaskExec(msg)
+            noteTagExec(msg)
             if !isKaiOwnProcess(target) {
                 let v = classify(target)                      // agent name, "" non-agent, nil unknown
                 // Mute only a VERIFIED non-agent: an Indeterminate process
@@ -965,6 +1029,7 @@ final class StorageClient {
             noteTaintFork(msg, parent: parent, child: child)
             lock.lock()
             if let v = agentCache[parent] { agentCache[child] = v }
+            if let t = tagAgents[parent] { tagAgents[child] = t }   // preview.3: a name tag's mark
             #if KAI_STORAGE_ENFORCE
             let parentSession = sessions[parent]
             if let s = parentSession {
@@ -981,7 +1046,7 @@ final class StorageClient {
             // Do NOT mute the child here: a fresh pid is unknown until it execs.
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
-            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil
+            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil; tagAgents[p] = nil
             maskedPids[p] = nil; envAddTarget[p] = nil
             if let r = maskImages.removeValue(forKey: p) { endMaskIfDone(r) }
             lock.unlock()

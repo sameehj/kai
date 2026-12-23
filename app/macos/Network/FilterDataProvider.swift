@@ -148,7 +148,14 @@ final class FilterDataProvider: NEFilterDataProvider {
         engine.countFlow(agent: agentName != nil)
         guard let agent = agentName else {
             // The network wall is agent-only: a process Kai doesn't recognize as
-            // an agent is never inspected, recorded, or gated here.
+            // an agent is never gated here. preview.3: one check only, never
+            // blocking or delaying: a program that talks to an AI service or a
+            // local model port is recorded once (its name and path, nothing
+            // about its traffic), so Kai can ask whether it's an agent.
+            let (ip, port) = Engine.endpoint(sf)
+            if kai_ai_service_endpoint(sf.remoteHostname, ip, Int32(port) ?? 0) == 1 {
+                engine.noteAIProgram(pid: pid)
+            }
             return .allow()
         }
         let pidv = Engine.pidVersion(fromAuditToken: token)
@@ -702,6 +709,40 @@ final class Engine {
         }
         if !grant && !kept { grant = endpointGrantAllows(pid: pid, pidv: pidv, agent: agent, dest: target) }
         return (grant, kept, pending)
+    }
+
+    /// preview.3: a program Kai doesn't know talked to an AI service: one
+    /// record per program (name and path only), off the flow's path.
+    private var aiProgramsSeen = Set<String>()
+    func noteAIProgram(pid: pid_t) {
+        var exeBuf = [CChar](repeating: 0, count: 4096)
+        kai_pid_exe(pid, &exeBuf, exeBuf.count)
+        let exe = String(cString: exeBuf)
+        lock.lock()
+        let seen = exe.isEmpty || aiProgramsSeen.contains(exe)
+        if !seen { if aiProgramsSeen.count > 2048 { aiProgramsSeen.removeAll() }; aiProgramsSeen.insert(exe) }
+        lock.unlock()
+        if seen { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var ident = [CChar](repeating: 0, count: 200)
+            _ = kai_pid_code_identity(Int32(pid), &ident, ident.count)
+            guard kai_ai_question_skip(exe, ident) == 0 else { return }
+            var name = (exe as NSString).lastPathComponent
+            if let r = exe.range(of: ".app/") { name = ((String(exe[..<r.lowerBound])) as NSString).lastPathComponent }
+            var e = kai_audit_entry()
+            "network".withCString { src in "ai-service".withCString { ev in "note".withCString { dec in
+              "ai_service_program".withCString { rule in "\(name) talks to an AI service".withCString { det in
+                exe.withCString { tgt in
+                    e.source = src; e.event = ev; e.decision = dec; e.rule = rule; e.detail = det; e.target = tgt
+                    _ = kai_audit_write(&e)
+                }}}}}}
+            guard let self else { return }
+            self.lock.lock(); defer { self.lock.unlock() }
+            if let o = self.owner, !self.auditPath.isEmpty {
+                chown(self.auditPath, o.uid, o.gid)
+                chown((self.auditPath as NSString).deletingLastPathComponent, o.uid, o.gid)
+            }
+        }
     }
 
     /// The outcome of a held connection, with how long it waited.

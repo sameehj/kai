@@ -154,6 +154,8 @@ static const struct {
     {"com.apple.TextEdit", "", "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit", "TextEdit"},
     {"com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app/Contents/MacOS/iTerm2", "iTerm"},
     {"com.microsoft.VSCode", "UBF8T346G9", "/Applications/Visual Studio Code.app/Contents/MacOS/*", "VS Code"},
+    /* preview.3: your own terminal in Cursor (its agent chains stop at the agent first) */
+    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*", "Cursor"},
 };
 
 /* Apple system services that read files on the user's behalf (backup,
