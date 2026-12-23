@@ -28,12 +28,22 @@ struct MenuView: View {
     // Now: Files · Internet · today · agents, from what is running) · Needs
     // you (stop cards, only when one waits) · sessions · today's stops (repeats
     // as one row) · Open Kai · footer. Ask Kai lives in the window's sidebar only.
+    // preview.3: one question per program that talks to an AI service, ever.
+    @State private var aiAnswered = 0
+    @ViewBuilder private var aiQuestion: some View {
+        let _ = aiAnswered
+        if let exe = AIServiceQuestion.pending(model.events, answered: AIServiceQuestion.answers()).first {
+            Card { AIServiceQuestionCard(exe: exe) { aiAnswered += 1 } }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             ProtectionPanel()
             alerts
             if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty { needsYou }
+            aiQuestion
             migratedConfirm
             pausedBanner
             if DevFlags.perSessionPause { pauseBanner }
