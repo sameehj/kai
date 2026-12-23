@@ -91,7 +91,7 @@ enum ScreenshotRenderer {
         render(MainWindowView(), width: 1080, height: 700, name: "ask")
         nav.chatHidden = true
         render(MenuView().fixedSize(horizontal: false, vertical: true), width: 320, height: nil, name: "popover")
-        UserDefaults.standard.set(SettingsPage.internet.rawValue, forKey: "settingsPage")
+        UserDefaults.standard.set(SettingsPage.protection.rawValue, forKey: "settingsPage")
         render(SettingsView(), width: 1080, height: mode == .blocklist ? 900 : 760, name: "internet")
         if let stop = model.events.first(where: { $0.id == "fx-stop-env" }) {
             render(DecisionDetailSheet(event: stop, workspace: home + "/acme-web").background(Theme.surface),
@@ -134,7 +134,7 @@ enum ScreenshotRenderer {
         for p in SettingsPage.allCases {
             UserDefaults.standard.set(p.rawValue, forKey: "settingsPage")
             nav.page = .settings
-            render(AnyView(MainWindowView()), 1080, 820, "p3-settings-" + p.rawValue)
+            render(AnyView(MainWindowView()), 1080, p == .protection ? 1300 : p == .agents ? 1060 : 840, "p3-settings-" + p.rawValue)
         }
     }
 
@@ -219,7 +219,7 @@ enum ScreenshotRenderer {
         """.utf8))
         let policy = try? dec.decode(PolicyInfo.self, from: Data("""
         {"file":"~/.kai/policy","exists":true,"ok":true,"error":"",
-         "switches":{"record_activity":"on","egress":"\(mode.egress)","secrets":"redact","on_file_secret":"ask"},
+         "switches":{"record_activity":"on","egress":"\(mode.egress)","secrets":"redact","on_file_secret":"ask","on_upload":"ask","injection":"off"},
          "protect":["~/.ssh",".env"],"allow":[".env.example"],"egress_allow":[],"egress_block":[],
          "channels":[],"terms":[],"rules":[],"exempt":[]}
         """.utf8))
@@ -231,6 +231,10 @@ enum ScreenshotRenderer {
                      AgentReading(name: "codex", title: "Codex", connected: true),
                      AgentReading(name: "cursor", title: "Cursor", connected: true)],
             valuesHidden: 14, stopped: 2)
+        AnsweredProgramsSection.fixture = [
+            AnsweredProgram(path: "/Applications/Example Assistant.app", name: "Example Assistant", answer: "agent", ts: Double(t - 3600)),
+            AnsweredProgram(path: "/Applications/Notes Sync.app", name: "Notes Sync", answer: "not-agent", ts: Double(t - 7200)),
+        ]
         wall.loadFixture(.on)
         InternetMode.current = mode
         BlockList.shared.loadFixture(mode == .blocklist ? [

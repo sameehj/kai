@@ -204,7 +204,7 @@ struct MenuView: View {
             let days = max(1, Int((Double(first.expires) - Date().timeIntervalSince1970) / 86400.0 + 0.5))
             Button {
                 agentControlOpen = "agent:" + first.agent
-                open(.advanced)
+                open(.agents)
             } label: {
                 Text("Kai tidied up an old setting: \(name) \(ms.count == 1 ? "is" : "are") allowed for \(first.agentTitle) "
                      + "for \(days) day\(days == 1 ? "" : "s"). Review ›")
@@ -467,7 +467,7 @@ struct MenuView: View {
                 .menuStyle(.borderlessButton).fixedSize()
                 .help("Kai's checks resume by themselves.")
             }
-            Button("Settings") { open(.general) }
+            Button("Settings") { open(.protection) }
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }
         }

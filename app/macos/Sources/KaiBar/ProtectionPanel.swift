@@ -85,7 +85,7 @@ enum FixAction {
             openWindow(id: "onboarding")
             NSApp.activate(ignoringOtherApps: true)
         case .agents, .protection:
-            MainNav.shared.go(.settings(t == .agents ? .agents : .files))
+            MainNav.shared.go(.settings(t == .agents ? .agents : .protection))
             openWindow(id: "settings")
             NSApp.activate(ignoringOtherApps: true)
         }

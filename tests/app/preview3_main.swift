@@ -138,6 +138,27 @@ check(AgentIconSource.resolve("aider", installed: { _ in nil }) == .neutral, "an
 check(AgentIconSource.bundledName("aider") == nil, "never Kai's logo for another agent")
 check(AgentIconSource.resolve("claude", installed: { _ in nil }) == .bundled("AgentClaude"), "Claude: its bundled mark")
 
+print("Settings: custom settings and programs you answered for")
+let defaults = Dictionary(uniqueKeysWithValues: CustomSettings.hiddenDefaults.map { ($0.key, $0.value) })
+check(CustomSettings.differences(defaults).isEmpty && CustomSettings.rowText(0) == nil, "all defaults: no Custom settings row")
+var custom = defaults
+custom["on_upload"] = "ask"; custom["injection"] = "off"; custom["egress"] = "blocklist"; custom["storage"] = "block"
+let diffs = CustomSettings.differences(custom)
+check(diffs.count == 2 && CustomSettings.rowText(diffs.count) == "Custom settings: 2", "two hidden settings changed: Custom settings: 2")
+check(diffs.first { $0.key == "on_upload" }?.defaultValue == "block", "Reset goes back to the default")
+check(!diffs.contains { $0.key == "egress" || $0.key == "storage" }, "Files and Internet are shown, never counted as hidden")
+check(CustomSettings.differences(["secrets": "redact"]).isEmpty, "a missing key isn't a difference")
+check(CustomSettings.isManaged(source: "/Library/Managed Preferences/io.github.sameehj.kai/policy"), "an MDM policy shows as managed")
+check(!CustomSettings.isManaged(source: "/Users/u/.kai/policy") && !CustomSettings.isManaged(source: "built-in"), "the user's policy isn't managed")
+let answered = AnsweredPrograms.parse(Data("""
+[{"path":"/Applications/A.app","name":"A","answer":"agent","ts":10},
+ {"path":"/Applications/B.app","name":"B","answer":"not-agent","ts":20},
+ {"path":"/Applications/C.app","name":"C","answer":"maybe","ts":30}]
+""".utf8))
+check(answered.map(\.name) == ["B", "A"], "answered programs: newest first, unknown answers dropped")
+check(answered[1].answerWords == "Protected as an agent" && answered[0].answerWords == "Not an agent", "answer words")
+check(AnsweredPrograms.parse(nil).isEmpty && AnsweredPrograms.parse(Data("{}".utf8)).isEmpty, "absent or unreadable: nothing shown")
+
 print("words")
 check(KaiWordsMain.headline == "Kai keeps your keys and passwords away from your AI agents.", "the headline")
 for bad in ["protects your Mac", "exfiltration", " only ", " first ", "every agent"] {
