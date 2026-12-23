@@ -218,3 +218,22 @@ An MCP server started by an agent is part of the agent's process tree and is tre
 - Other programs reading your cloud keys and `.env` files are recorded, not blocked.
 - Kai doesn't patch vulnerable software.
 - Network Wall behaviour is unchanged by this release.
+
+## .env in every agent, and recognising agents (2.0.0-preview.3)
+
+Added by hand for 2.0.0-preview.3 (the escape suite can't regenerate this file from an agent's shell). Decisions are unit-tested (`make test-gate`); the live rows are in `docs/release/2.0.0-preview.3.md`.
+
+| What | Result |
+|---|---|
+| A command under `kai-mask` reads a `.env` that `kai-mask` didn't open (another project, more than 4 folders down, created or changed during the command) | Denied |
+| A script disguises a value before printing it (base64, reversed, split) | **Shown**: `kai-mask` hides exact values and known token formats only |
+| A program the agent runs (`kai run`, or Claude Code's wrapper) sends a real value somewhere | **Not stopped**: the program gets the real values; Internet is recorded, not blocked. Use test keys |
+| A background app (`npm run dev &`) reads `.env` after its command ended | Allowed while a `kai-mask` copy still filters its output; denied once that copy ends or is killed |
+| Codex or Cursor runs a command that reads `.env` without naming it (`npm run dev`) | "Operation not permitted" from macOS, unless run as `kai run -- <command>`; the agent's instructions say so. Kai rewrites no command, so their approvals and sandbox are unchanged |
+| An agent Kai has no rule, list entry or tag for, that starts no tagged child | **Counts as you** |
+| An agent that removes its own name tags from its children's environment | Counts as you, unless a rule or the bundled list names it |
+| A program that talks to an AI service through an unlisted host, a proxy or another port | Not asked about |
+| Cursor's agent runs commands in an interactive shell without its `CURSOR_AGENT` tag | Those commands count as you in Files protection (Cursor's hooks still check them). A terminal you open in Cursor counts as you |
+| Search, file, web and MCP results in Claude Code | Known `.env` values and token formats hidden (Grep, Glob, Read, WebFetch, WebSearch, MCP). Other tools, images, PDFs and notebooks: not covered |
+| Tool results in Codex | Not covered (its hooks can't replace a result yet) |
+| MCP results in Cursor | Hidden (from Cursor's documentation; not tested live). Its other tools: not covered |

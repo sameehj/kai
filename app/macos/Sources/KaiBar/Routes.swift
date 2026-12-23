@@ -6,43 +6,35 @@
 // compiled into the app tests.
 import Foundation
 
+/// preview.3: three pages. Protection (Files, Internet recording, Blocked
+/// websites, Files you added), Agents (found agents, Add agent, Programs you
+/// answered for), General (open at login, notifications, updates,
+/// diagnostics, uninstall).
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, agents, ask, rules, files, internet, advanced, uninstall
+    case protection, agents, general
     var id: String { rawValue }
-    /// A page saved or linked by an older Kai ("storage", "network", "decisions", ...).
+    /// A page saved or linked by an older Kai ("files", "internet", "rules", ...).
     init(stored raw: String) {
         switch raw.lowercased() {
-        case "storage": self = .files
-        case "network": self = .internet
-        case "decisions", "exceptions", "checks", "protection": self = .rules
-        case "agentcontrol", "agent-control", "agent": self = .agents
-        case "askkai", "ask-kai", "model": self = .ask
-        case "permissions", "company": self = .advanced
-        default: self = SettingsPage(rawValue: raw.lowercased()) ?? .general
+        case "files", "storage", "internet", "network", "rules", "decisions", "exceptions", "checks", "company":
+            self = .protection
+        case "agentcontrol", "agent-control", "agent", "permissions": self = .agents
+        case "ask", "askkai", "ask-kai", "model", "advanced", "uninstall", "app": self = .general
+        default: self = SettingsPage(rawValue: raw.lowercased()) ?? .protection
         }
     }
     var title: String {
         switch self {
-        case .general: return "General"
+        case .protection: return "Protection"
         case .agents: return "Agents"
-        case .ask: return "Ask Kai"
-        case .rules: return "Rules"
-        case .files: return "Files"
-        case .internet: return "Internet"
-        case .advanced: return "Advanced"
-        case .uninstall: return "Uninstall"
+        case .general: return "General"
         }
     }
     var icon: String {
         switch self {
-        case .general: return "gearshape"
+        case .protection: return "lock.shield"
         case .agents: return "person.2"
-        case .ask: return "bubble.left.and.text.bubble.right"
-        case .rules: return "list.bullet.clipboard"
-        case .files: return "folder"
-        case .internet: return "globe"
-        case .advanced: return "slider.horizontal.3"
-        case .uninstall: return "trash"
+        case .general: return "gearshape"
         }
     }
 }

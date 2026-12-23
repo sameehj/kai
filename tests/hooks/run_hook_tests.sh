@@ -486,6 +486,26 @@ else
   fail "audit log not written"
 fi
 
+echo "== .env in every agent (preview.3) =="
+ccmd() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/home/u/app","tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1"; }
+cshell2() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"beforeShellExecution","workspace_roots":["/home/u/app"],"cwd":"/home/u/app","command":sys.argv[1]}))' "$1"; }
+expect "codex cat .env: denied" codex "$(ccmd 'cat .env')" '"deny"'
+expect "...with the way that works: kai run" codex "$(ccmd 'cat .env')" 'kai run -- <command>'
+expect "...and kai show for the file" codex "$(ccmd 'cat .env')" 'kai show /home/u/app/.env'
+refute "codex kai run -- cat .env: not stopped by the hook" codex "$(ccmd 'kai run -- cat .env')" '"deny"'
+refute "codex kai run '<shell>': not stopped" codex "$(ccmd "kai run 'npm test && cat .env'")" '"deny"'
+refute "codex kai show .env: not stopped" codex "$(ccmd 'kai show .env')" '"deny"'
+refute "codex kai env add: not stopped" codex "$(ccmd 'kai env add NEW_NAME=1')" '"deny"'
+expect "codex kai run then a direct read: denied" codex "$(ccmd 'kai run -- true; cat .env')" '"deny"'
+expect "codex kai run of an SSH key: still denied" codex "$(ccmd 'kai run -- cat ~/.ssh/id_rsa')" '"deny"'
+expect "cursor reads .env: denied with kai show" cursor \
+  '{"hook_event_name":"beforeReadFile","workspace_roots":["/home/u/app"],"file_path":"/home/u/app/.env"}' 'kai show /home/u/app/.env'
+expect "cursor shell cat .env: denied with kai run" cursor "$(cshell2 'cat .env')" 'kai run -- <command>'
+refute "cursor shell kai run -- cat .env: not stopped" cursor "$(cshell2 'kai run -- cat .env')" '"permission":"deny"'
+refute "claude kai run -- cat .env: not stopped" claude "$(ccmd 'kai run -- cat .env')" '"deny"'
+expect "reading Kai's records from a shell: 'open', not 'change its settings'" claude "$(bash_cmd "tail -5 $KAI_HOME/audit.log")" 'open its settings or records'
+refute "...never 'change its settings'" claude "$(bash_cmd "tail -5 $KAI_HOME/audit.log")" 'change its settings'
+
 rm -rf "$TMP"
 echo ""
 if [ "$fails" -eq 0 ]; then echo "hook tests: all passed"; else echo "hook tests: $fails failed"; fi

@@ -357,3 +357,43 @@ int kai_tls_sni(const unsigned char *buf, size_t len, char *host, size_t hostlen
     (void)v;
     return 0;
 }
+
+/* preview.3: AI services (API hosts only; suffix match on a dot). */
+static const char *const AI_HOSTS[] = {
+    "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "aiplatform.googleapis.com",
+    "api.mistral.ai", "api.groq.com", "api.together.xyz", "api.together.ai", "openrouter.ai", "api.deepseek.com",
+    "api.x.ai", "api.cohere.com", "api.cohere.ai", "api.perplexity.ai", "api.fireworks.ai", "api-inference.huggingface.co",
+    "router.huggingface.co", "openai.azure.com", "api.moonshot.ai", "dashscope.aliyuncs.com", "api.z.ai",
+    "bedrock-runtime.amazonaws.com",
+};
+static int host_is(const char *h, const char *d) {
+    size_t hl = strlen(h), dl = strlen(d);
+    return hl >= dl && !strcasecmp(h + hl - dl, d) && (hl == dl || h[hl - dl - 1] == '.');
+}
+int kai_ai_service_endpoint(const char *host, const char *ip, int port) {
+    if (host && *host) {
+        for (size_t i = 0; i < sizeof AI_HOSTS / sizeof AI_HOSTS[0]; i++) if (host_is(host, AI_HOSTS[i])) return 1;
+        /* Bedrock's regional names: bedrock-runtime.<region>.amazonaws.com */
+        if (!strncasecmp(host, "bedrock-runtime.", 16) && host_is(host, "amazonaws.com")) return 1;
+    }
+    if (port == 11434 || port == 1234) {
+        const char *a = ip ? ip : "";
+        if (!strcmp(a, "127.0.0.1") || !strcmp(a, "::1") || !strcmp(a, "[::1]") || !strncmp(a, "127.", 4) ||
+            (host && (!strcasecmp(host, "localhost") || !strcmp(host, "127.0.0.1"))))
+            return 1;
+    }
+    return 0;
+}
+int kai_ai_question_skip(const char *exe, const char *identity) {
+    if (!exe || !*exe) return 1;
+    if (identity && strstr(identity, "(Apple)")) return 1;
+    static const char *const SYS[] = {"/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/sbin/", "/bin/", "/Library/Apple/"};
+    for (size_t i = 0; i < sizeof SYS / sizeof SYS[0]; i++) if (!strncmp(exe, SYS[i], strlen(SYS[i]))) return 1;
+    static const char *const SKIP[] = {
+        "/Safari.app/", "/Google Chrome", "/Chromium.app/", "/Firefox", "/Arc.app/", "/Brave Browser", "/Microsoft Edge",
+        "/Opera", "/Vivaldi.app/", "/Orion.app/", "/Zen.app/", "/DuckDuckGo.app/", "/Kai.app/",
+        "/Library/Application Support/Kai/", "/usr/local/libexec/kai",
+    };
+    for (size_t i = 0; i < sizeof SKIP / sizeof SKIP[0]; i++) if (strstr(exe, SKIP[i])) return 1;
+    return 0;
+}

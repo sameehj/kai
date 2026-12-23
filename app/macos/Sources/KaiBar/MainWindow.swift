@@ -2,8 +2,8 @@
 //
 // 0.5: the Kai window. Sidebar: Now (home), Activity, Ask Kai, with Settings
 // pinned at the bottom. Toolbar: the health pill (its count comes from the
-// same NowSummary as the Now header), appearance and a menu. The Ask dock is
-// at the bottom of every page (⌘K focuses it, ⌘J hides it). Every project is
+// same NowSummary as the Now header), appearance and a menu. preview.3: the Ask dock is
+// on the Ask Kai page only (⌘K opens it). Every project is
 // in scope; a project is a filter on Activity, and each Now card names its
 // own.
 import AppKit
@@ -37,7 +37,7 @@ final class MainNav: ObservableObject {
     static let shared = MainNav()
     @Published var page: MainPage = .now
     // Activity filters (0.5): kind, agent, session, project. nil = all.
-    @Published var filter: TimelineFilter = .all
+    @Published var filter: TimelineFilter = .hiddenStopped
     @Published var agentFilter: String? = nil
     @Published var sessionFilter: String? = nil
     /// The project filter (a path). 0.4's toolbar workspace picker became this.
@@ -267,7 +267,8 @@ struct MainWindowView: View {
             VStack(spacing: 0) {
                 if header.tone == .attention || header.tone == .off { banner }
                 page.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !nav.chatHidden {
+                // preview.3: Ask Kai is one place, the sidebar's Ask Kai page.
+                if nav.page == .ask && !nav.chatHidden {
                     Divider()
                     ChatDock(context: { makeContext() })
                 }
@@ -313,8 +314,7 @@ struct MainWindowView: View {
     /// ⌘K focuses the chat, ⌘J hides or shows it.
     private var shortcuts: some View {
         HStack {
-            Button("") { nav.chatHidden = false; nav.focusChat += 1 }.keyboardShortcut("k", modifiers: .command)
-            Button("") { nav.chatHidden.toggle() }.keyboardShortcut("j", modifiers: .command)
+            Button("") { nav.page = .ask; nav.chatHidden = false; nav.focusChat += 1 }.keyboardShortcut("k", modifiers: .command)
             // 0.5.3: ⌘C copies the selected (pointed-at) row's record; in a
             // text field it stays the normal copy.
             Button("") { MainNav.copySelected() }.keyboardShortcut("c", modifiers: .command)
@@ -362,13 +362,16 @@ struct MainWindowView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
+            // preview.3: "Protected" or "Needs attention", from what is running.
+            let p = ProtectionLive.summary(model: model, wall: wall, storage: storage, agents: agents)
             HStack(spacing: 6) {
-                Circle().fill(header.color).frame(width: 8, height: 8)
-                Text(header.text).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                Circle().fill(p.needsAttention ? Theme.amber : Theme.teal).frame(width: 8, height: 8)
+                Text(p.health).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             .padding(.horizontal, 10).padding(.vertical, 4)
             .background(Theme.raised.opacity(0.6), in: Capsule())
-            .help(header.detail ?? header.text)
+            .help(p.rows.filter(\.attention).map(\.line).joined(separator: "\n").isEmpty
+                  ? p.wallsLine : p.rows.filter(\.attention).map(\.line).joined(separator: "\n"))
             .accessibilityElement(children: .combine)
         }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -385,7 +388,6 @@ struct MainWindowView: View {
             .help("Appearance")
             Menu {
                 Button("Refresh") { Task { await reload() } }
-                Button(nav.chatHidden ? "Show chat" : "Hide chat") { nav.chatHidden.toggle() }
                 Divider()
                 Button("Pause Kai for 15 minutes") { GrantManager.shared.pauseAll(minutes: 15) }
                 Button("Settings") { nav.page = .settings }
@@ -408,8 +410,6 @@ struct MainWindowView: View {
             }
             Spacer()
             CopyButton(text: CopyText.message(header.text, detail: header.detail ?? "", where: "Kai health"), label: "Copy message")
-            Button("Ask about this") { nav.ask(aboutMessage: header.text, detail: header.detail ?? "") }
-                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.teal)
             if header.text.hasSuffix("isn't connected") || header.text.hasPrefix("Codex") {
                 Button("Settings → Agents") { nav.go(.settings(.agents)) }
             }
@@ -575,7 +575,6 @@ struct EvidenceSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Ask about this →") { nav.ask(about: item); nav.page = .ask }
                 if item.kind == .stop, let e = model.events.first(where: { $0.id == item.eventID }) {
                     Button("Open decision") { nav.openItem = nil; DispatchQueue.main.async { nav.openDecision = e } }
                 }
@@ -684,7 +683,6 @@ struct DecisionDetailSheet: View {
                     }
                 }
                 Spacer()
-                Button("Ask about this →") { dismiss(); nav.ask(about: item); nav.page = .ask }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding(.top, 8)

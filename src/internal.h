@@ -210,7 +210,22 @@ int kai_envmask_skips_rule(const char *source, const char *rule);
 int kai_envmask_pretool(const struct cJSON *root, const char *source, const char *cwd, const char *session);
 void kai_envmask_posttool(const struct cJSON *root);
 void kai_envmask_cleanup(const char *path);
+/* §3: the project's .env values and high-confidence token formats hidden in
+ * every string of v (in place, through kai-mask --filter run in cwd). The
+ * number of strings changed; 0 leaves v as it was. Never logs a value. */
+int kai_envmask_mask_json(struct cJSON *v, const char *cwd);
+/* Claude Code PostToolUse: a masked copy of tool_response for Grep, Glob,
+ * Read (not .env), WebFetch, WebSearch and mcp__* when it held a value, else
+ * NULL. Caller owns it (hookSpecificOutput.updatedToolOutput). */
+struct cJSON *kai_envmask_posttool_mask(const struct cJSON *root, const char *source, const char *cwd);
 int kai_cmd_env(int argc, char **argv);       /* kai env add NAME=value */
+int kai_cmd_run(int argc, char **argv);       /* preview.3: kai run -- <command> */
+int kai_cmd_show(int argc, char **argv);      /* preview.3: kai show <file> */
+int kai_cmd_mask_record(int argc, char **argv);   /* preview.3: kai-mask's record of what it hid */
+int kai_envmask_kai_command(const char *cmd);  /* kai run / show / env add: Kai's own way to .env */
+int kai_envmask_is_env_rule(const char *rule);
+int kai_envmask_env_token(const char *cmd, char *out, size_t n);
+void kai_envmask_agent_deny(const char *path, const char *cwd, char *out, size_t n);
 int kai_hook_recheck_command(const kai_policy *p, const char *agent, const char *cmd, const char *cwd,
                              char *rule, size_t n);
 /* Phase 5: kai not-right / kai stats (stats.c). */

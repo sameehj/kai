@@ -512,7 +512,7 @@ struct AskKaiPage: View {
                 }
             }
         case .turnOnInternet:
-            UserDefaults.standard.set(SettingsPage.internet.rawValue, forKey: "settingsPage")
+            UserDefaults.standard.set(SettingsPage.protection.rawValue, forKey: "settingsPage")
             nav.page = .settings
         case .openSettings:
             let parts = a.ref.split(separator: ":").map(String.init)
@@ -557,50 +557,6 @@ struct AskKaiPage: View {
         .padding(14)
         .background(Theme.sidebar)
     }
-}
-
-// MARK: - Settings → General
-
-struct KaiGeneralSettings: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject private var ask = AskController.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Card(padding: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle(isOn: Binding(get: { model.recordingActivity },
-                                         set: { model.setSwitch("record_activity", $0 ? "on" : "off") })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Keep a list of what agents read, edit and run").font(.system(size: 14, weight: .semibold))
-                            Text("Stored only on this Mac. No file contents.").font(.system(size: 12)).foregroundStyle(Theme.soft)
-                        }
-                    }
-                    .toggleStyle(KaiToggleStyle())
-                    if let e = model.errorMessage { Text(e).font(.system(size: 12)).foregroundStyle(Theme.amber) }
-                    Text("On by default. Kai keeps one line per agent tool request: the agent, session, "
-                         + "workspace, operation, the file path for file tools, the first word of a command, and "
-                         + "the MCP server. Never file contents, arguments or full commands. Kept for 7 days.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    Text("Claude Code reports reads, edits and writes; Cursor reports reads but not its editor's "
-                         + "writes; Codex reports commands and MCP calls, no file events.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Card(padding: 14) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Ask Kai").font(.system(size: 14, weight: .semibold))
-                        Text("Which model words answers: Settings → Ask Kai, or the model menu next to Ask.")
-                            .font(.system(size: 12)).foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    ModelChooser(style: .chip)
-                }
-            }
-        }
-    }
-
 }
 
 /// The item an "Ask about this" thread is about, quoted at its top.

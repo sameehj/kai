@@ -189,6 +189,34 @@ int main(void) {
     kai_sw_decide(&s, home, "/tmp/x/.env", KAI_SW_OP_READ, 0, &d);
     CHECK(d.verdict == KAI_SW_ALLOW, "without kai-mask, /tmp keeps its old rule (not protected)");
     s.via_mask = 1; s.mask_file_ok = 1;
+    /* preview.3: kai env add's one write (verified kai-mask --env-add, its file) */
+    s.mask_root = 1; s.mask_env_write_ok = 1;
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW && !strcmp(d.reason, "kai-mask adds a setting"), "kai-mask --env-add writes its one .env");
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env.kai-tmp.42", KAI_SW_OP_RENAME, 0, &d);
+    CHECK(d.verdict == KAI_SW_ALLOW, "...and renames its temp file over it");
+    s.mask_env_write_ok = 0;
+    kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
+    CHECK(d.verdict == KAI_SW_DENY, "kai-mask without --env-add for that file can't write a .env");
+    s.mask_root = 0;
+    {
+        char d1[] = "/tmp/kai-envadd-XXXXXX";
+        if (mkdtemp(d1)) {
+            char t[600], p2[700], real[1024];
+            snprintf(t, sizeof t, "%s/.env", d1);
+            CHECK(realpath(d1, real) != NULL, "realpath of the test folder");
+            snprintf(p2, sizeof p2, "%s/.env", real);
+            CHECK(kai_mask_env_add_target(t, p2, 42), "the --env-add target, its folder resolved (/tmp -> /private/tmp)");
+            snprintf(p2, sizeof p2, "%s/.env.kai-tmp.42", real);
+            CHECK(kai_mask_env_add_target(t, p2, 42), "...and its own temp file");
+            snprintf(p2, sizeof p2, "%s/.env.kai-tmp.43", real);
+            CHECK(!kai_mask_env_add_target(t, p2, 42), "...not another process's temp file");
+            snprintf(p2, sizeof p2, "%s/.env.local", real);
+            CHECK(!kai_mask_env_add_target(t, p2, 42), "...not another .env in the folder");
+            CHECK(!kai_mask_env_add_target("relative/.env", p2, 42), "...a relative target is refused");
+            rmdir(d1);
+        }
+    }
     kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
     CHECK(d.verdict == KAI_SW_DENY, "...but never writes it");
     kai_sw_decide(&s, home, "/Users/kaitest/.ssh/id_ed25519", KAI_SW_OP_READ, 0, &d);

@@ -2727,6 +2727,35 @@ static void test_daily_top(void) {
     char cmd[800]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
 }
 
+/* preview.3: "Today: N values hidden" sums kai-mask's env_values records of
+ * today (local date); other rules and other days never count. */
+static void test_masked_today(void) {
+    printf("values hidden today (kai-mask records)\n");
+    char dir[] = "/tmp/kai-maskedXXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0, "mkdtemp"); return; }
+    char log[700]; snprintf(log, sizeof log, "%s/audit.log", dir);
+    char ts[32]; time_t now = time(NULL); struct tm tmv; gmtime_r(&now, &tmv);
+    strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+    int v = -1, c = -1;
+    CHECK(kai_masked_today_in(log, &v, &c) == 0 && v == 0 && c == 0, "no log: 0 and not read");
+    FILE *f = fopen(log, "w");
+    if (f) {
+        fprintf(f, "{\"ts\":\"%s\",\"source\":\"claude\",\"event\":\"masked\",\"decision\":\"redact\",\"rule\":\"env_values\","
+                   "\"target\":\"acme-web\",\"detail\":\"3 values hidden: FAKE_A, FAKE_B, FAKE_C\"}\n", ts);
+        fprintf(f, "{\"ts\":\"%s\",\"source\":\"codex\",\"event\":\"masked\",\"decision\":\"redact\",\"rule\":\"env_values\","
+                   "\"target\":\"api-server\",\"detail\":\"11 values hidden: FAKE_D\"}\n", ts);
+        fprintf(f, "{\"ts\":\"2001-01-01T00:00:00Z\",\"source\":\"claude\",\"event\":\"masked\",\"decision\":\"redact\","
+                   "\"rule\":\"env_values\",\"target\":\"old\",\"detail\":\"50 values hidden: OLD\"}\n");
+        fprintf(f, "{\"ts\":\"%s\",\"source\":\"claude\",\"event\":\"PreToolUse\",\"decision\":\"redact\",\"rule\":\"secrets\","
+                   "\"detail\":\"7 values hidden: not env_values\"}\n", ts);
+        fclose(f);
+    }
+    CHECK(kai_masked_today_in(log, &v, &c) == 1 && v == 14 && c == 2,
+          "14 values hidden in 2 commands (other days and rules never count)");
+    CHECK(kai_masked_today_in(log, &v, &c) == 1 && v == 14 && c == 2, "cached answer is the same");
+    char cmd[800]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
+}
+
 /* Release batch: session topics skip placeholders and markup (8). */
 static void test_topic_clean(void) {
     printf("session topics: the first real sentence\n");
@@ -3433,6 +3462,7 @@ int main(void) {
     test_codex_analytics();
     test_capture_grants();
     test_daily_top();
+    test_masked_today();
     test_working_inflight();
     test_switch_migration();
     test_policy_integrity();

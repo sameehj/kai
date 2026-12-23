@@ -48,10 +48,11 @@ kai: $(OBJ)
 kai-mask: $(COREOBJ) src/kai_mask_main.c
 	$(CC) $(CFLAGS) -o $@ src/kai_mask_main.c $(COREOBJ) $(LDLIBS)
 
-test-mask: kai-mask
+test-mask: kai kai-mask
 	$(CC) $(CFLAGS) -o tests/mask/run_mask_tests tests/mask/run_mask_tests.c $(COREOBJ) $(LDLIBS)
 	./tests/mask/run_mask_tests
 	sh tests/mask/run_kai_mask_tests.sh ./kai-mask
+	sh tests/hooks/run_posttool_mask_tests.sh ./kai ./kai-mask
 
 build/kai-mask-universal:$(CORE) src/kai_mask_main.c include/kai.h src/internal.h src/kai_commit.h
 	mkdir -p build
@@ -70,6 +71,7 @@ src/kai_commit.h: FORCE
 	 [ -f $@ ] && [ "$$(cat $@)" = "$$l" ] || echo "$$l" > $@
 FORCE:
 src/main.o src/manage.o: src/kai_commit.h
+src/policy.o: src/agent_list_gen.h
 
 %.o: %.c include/kai.h src/internal.h
 	$(CC) $(CFLAGS) -c -o $@ $<

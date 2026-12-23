@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "2.0.0-preview.2"
+#define KAI_VERSION "2.0.0-preview.3"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -80,6 +80,12 @@ kai_policy *kai_policy_from_string(const char *text, char *err, size_t errlen);
  * never resumed within 250 ms of pausing (Apple's pause/resume race). */
 #define KAI_PAUSE_TIMEOUT 120.0
 int kai_pause_verdict(int grant_allows, int kept_blocked, int pending_exists, double waited, double timeout);
+/* preview.3 (recognise every agent, behaviour): a known AI service's host,
+ * or a local model port on this Mac (Ollama 11434, LM Studio 1234). */
+int kai_ai_service_endpoint(const char *host, const char *ip, int port);
+/* A program never asked about: browsers, Apple software (identity
+ * "<id> (Apple)" or a system path), Kai itself. */
+int kai_ai_question_skip(const char *exe, const char *identity);
 /* G5: built-in defaults in Protect, for a wall with no loadable policy. */
 kai_policy *kai_policy_builtin_failsafe(void);
 int kai_policy_is_failsafe(const kai_policy *p);
@@ -1040,6 +1046,11 @@ void   kai_prof_reset(void);
  * buflen the output was truncated, so retry with a larger buffer. */
 size_t kai_prof_export_json(char *buf, size_t buflen);
 
+/* Agent env-var tag (from the bundled detect-agent list): the agent name for
+ * VAR ("claude" for CLAUDECODE), "" for a tag that only says "some agent"
+ * (AI_AGENT), NULL if VAR is not a known tag. */
+const char *kai_agent_env_tag(const char *var);
+
 /* ---- Agent identity ----
  * An agent is matched by executable path, any argv element, or code-signing
  * Team ID, using the policy's `agent` lines. */
@@ -1113,6 +1124,12 @@ int kai_daily_count(const char *date, char kind);
  * and count, or 0 when nothing meaningful was stopped today. */
 int kai_daily_top(char *top, size_t tn, int *count);
 int kai_daily_top_in(const char *log, char *top, size_t tn, int *count);
+/* preview.3: today's (local date) kai-mask records in the audit log (rule
+ * "env_values", detail "<N> values hidden: NAME1, ..."): *values = the sum of
+ * N, *commands = the number of records. Returns 1 if the log was read.
+ * Cached on the log's size and time. */
+int kai_masked_today(int *values, int *commands);
+int kai_masked_today_in(const char *log, int *values, int *commands);
 
 /* ---- Denial records (M0: make failure visible) ----
  * A denial's `rule` field carries a REASON CODE from this controlled
@@ -1188,7 +1205,21 @@ typedef struct {
     char agent[64];
     int notarized;          /* 2.0: Developer ID + notarized (client-checked, cached by cdhash) */
     int tainted;            /* 2.0: marked Agent by the taint window (kai_taint_match) */
+    int ishell;             /* preview.3: an interactive shell (a terminal's, not `sh -c`) */
 } kai_lineage_node;
+/* preview.3 (recognise every agent) */
+/* An interactive shell: zsh/bash/sh/fish/... with no -c and no script file
+ * (a terminal tab's shell, `-zsh`, `zsh -l`, `bash -i`). */
+int kai_is_interactive_shell(const char *exe, const char *const *argv, int argc);
+void kai_lineage_ide_fix(kai_lineage_node *nodes, int n);   /* the person's terminal in an IDE agent */
+/* A program that is never marked an agent because its child carries an
+ * agent tag: a shell, a terminal, an editor, launchd, login, sshd, sudo. */
+int kai_never_agent_parent(const char *exe);
+/* Exec-time name tags. names: the environment's variable NAMES (never
+ * values); ai_agent: AI_AGENT's value when set (it names the agent), else
+ * NULL. 1 when tagged; agent = the tag's agent (lowercase, "" = some agent).
+ * CURSOR_TRACE_ID is not a tag: Cursor sets it in your own terminals too. */
+int kai_agent_tag_of(const char *const *names, int n, const char *ai_agent, char *agent, size_t an);
 
 typedef struct {
     int attribution;        /* kai_attribution */
@@ -1289,7 +1320,13 @@ typedef struct {
     /* preview.2: 1 when this exact file (path, modification time, size) is one
      * this process's kai-mask opened and the file hasn't changed since. */
     int mask_file_ok;
+    /* preview.3: 1 when this is the verified kai-mask's `--env-add <file>`
+     * run and the path is that file or its own temp file
+     * (kai_mask_env_add_target): kai env add's one write. */
+    int mask_env_write_ok;
 } kai_sw_subject;
+/* preview.3: path is target (resolved) or target.kai-tmp.<pid>. */
+int kai_mask_env_add_target(const char *target, const char *path, int pid);
 /* A .env by name (case-insensitive base), anywhere. */
 int kai_sw_is_dotenv_path(const char *path);
 #define KAI_MASK_SIGNING_ID "io.github.sameehj.kai.mask"
@@ -1456,6 +1493,10 @@ int kai_mask_changed(const kai_mask *m);               /* a loaded file changed 
 size_t kai_mask_count(const kai_mask *m);
 size_t kai_mask_longest(const kai_mask *m);
 int kai_mask_hits(const kai_mask *m);
+/* preview.3: names (variables, then formats) it replaced, appended to out
+ * comma-separated, each once; never a value. out must start NUL-terminated. */
+void kai_mask_hit_names(const kai_mask *m, char *out, size_t n);
+void kai_mask_hit_formats(const kai_mask *m, char *out, size_t n);
 /* in -> a new buffer (caller frees) with known values and high-confidence
  * token formats replaced. */
 char *kai_mask_apply(kai_mask *m, const char *in, size_t n, size_t *outn);

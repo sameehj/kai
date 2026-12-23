@@ -409,6 +409,62 @@ int kai_daily_top_in(const char *log, char *top, size_t tn, int *count) {
 
 int kai_daily_top(char *top, size_t tn, int *count) { return kai_daily_top_in(kai_audit_path(), top, tn, count); }
 
+/* preview.3: "Today: 14 values hidden". kai-mask's recorder writes one record
+ * per masked command: rule "env_values", decision "redact", detail
+ * "<N> values hidden: NAME1, NAME2" (only names, never values). Sums N and
+ * counts the records whose local date is today. Cached on the log's path,
+ * size and time and the day, like self_blocks_today. */
+int kai_masked_today_in(const char *log, int *values, int *commands) {
+    static char c_log[1100], c_day[16];
+    static long long c_size = -1, c_mtime = -1;
+    static int c_values = 0, c_commands = 0;
+    if (values) *values = 0;
+    if (commands) *commands = 0;
+    struct stat st;
+    if (!log || stat(log, &st) != 0) return 0;
+    char today[16]; time_t now = time(NULL); struct tm tmv; localtime_r(&now, &tmv);
+    strftime(today, sizeof today, "%Y-%m-%d", &tmv);
+    if ((long long)st.st_size == c_size && (long long)st.st_mtime == c_mtime && !strcmp(c_day, today) &&
+        !strcmp(c_log, log)) {
+        if (values) *values = c_values;
+        if (commands) *commands = c_commands;
+        return 1;
+    }
+    size_t n = 0;
+    char *t = kai_read_file(log, 64u << 20, &n);
+    if (!t) return 0;
+    int v = 0, c = 0;
+    for (char *line = strtok(t, "\n"); line; line = strtok(NULL, "\n")) {
+        if (strncmp(line, "{\"ts\":\"", 7) || !strstr(line, "\"env_values\"")) continue;
+        cJSON *o = cJSON_Parse(line);
+        if (!o) continue;
+        const char *rule = cJSON_GetStringValue(cJSON_GetObjectItem(o, "rule"));
+        const char *ts = cJSON_GetStringValue(cJSON_GetObjectItem(o, "ts"));
+        const char *det = cJSON_GetStringValue(cJSON_GetObjectItem(o, "detail"));
+        struct tm u; memset(&u, 0, sizeof u);
+        if (rule && !strcmp(rule, "env_values") && ts && strptime(ts, "%Y-%m-%dT%H:%M:%S", &u)) {
+            time_t when = timegm(&u);
+            struct tm l; localtime_r(&when, &l);
+            char day[16]; strftime(day, sizeof day, "%Y-%m-%d", &l);
+            if (!strcmp(day, today)) {
+                long k = det ? strtol(det, NULL, 10) : 0;
+                if (k > 0 && k < 1000000) v += (int)k;
+                c++;
+            }
+        }
+        cJSON_Delete(o);
+    }
+    free(t);
+    kai_strlcpy(c_log, log, sizeof c_log); kai_strlcpy(c_day, today, sizeof c_day);
+    c_size = (long long)st.st_size; c_mtime = (long long)st.st_mtime;
+    c_values = v; c_commands = c;
+    if (values) *values = v;
+    if (commands) *commands = c;
+    return 1;
+}
+
+int kai_masked_today(int *values, int *commands) { return kai_masked_today_in(kai_audit_path(), values, commands); }
+
 int kai_daily_count(const char *date, char kind) {
     char fp[1200];
     daily_path(date, fp, sizeof fp);

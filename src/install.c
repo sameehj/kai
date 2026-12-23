@@ -242,7 +242,11 @@ static const char AGENT_INSTRUCTIONS[] =
     "rules\" or \"<agent> wants to\", and says why. A connection Kai blocks fails like a network error.\n\n"
     "When Kai stops something, don't retry it another way (another command, a script, a different path or "
     "host): tell the user what was stopped and why, and ask them. If the message gives a `kai allow-…` "
-    "command, show it to the user to run in their own terminal; never run it yourself.\n"
+    "command, show it to the user to run in their own terminal; never run it yourself.\n\n"
+    /* preview.3: .env in every agent */
+    "Kai hides secret values on this Mac. If a command needs `.env`, run it as `kai run -- <command>`. "
+    "To see a `.env`, use `kai show <file>`. To add a setting, use `kai env add NAME=value`. "
+    "\"Operation not permitted\" on `.env` means you should use these.\n"
     AI_END "\n";
 
 static char *strip_instructions(const char *text) {
@@ -285,6 +289,16 @@ static void write_instructions(const char *path, int add) {
     free(tmp); free(base);
 }
 
+/* preview.3: every agent with a documented global instructions file, only
+ * when the agent is installed (its own folder exists); Cursor keeps its user
+ * rules in its settings database (no file), so it has none. */
+static const struct { const char *agent, *dir, *file; } INSTRUCTION_FILES[] = {
+    {"gemini", "~/.gemini", "~/.gemini/GEMINI.md"},
+    {"opencode", "~/.config/opencode", "~/.config/opencode/AGENTS.md"},
+    {"pi", "~/.pi/agent", "~/.pi/agent/AGENTS.md"},
+    {"goose", "~/.config/goose", "~/.config/goose/.goosehints"},
+};
+
 static void agent_instructions(const char *agent, int add) {
     char *path = NULL;
     if (!strcmp(agent, "claude")) path = kai_expand_home("~/.claude/CLAUDE.md");
@@ -292,11 +306,27 @@ static void agent_instructions(const char *agent, int add) {
         char *h = kai_codex_home();
         if (h && asprintf(&path, "%s/AGENTS.md", h) < 0) path = NULL;
         free(h);
+    } else {
+        for (size_t i = 0; i < sizeof INSTRUCTION_FILES / sizeof INSTRUCTION_FILES[0]; i++) {
+            if (strcmp(agent, INSTRUCTION_FILES[i].agent)) continue;
+            char *d = kai_expand_home(INSTRUCTION_FILES[i].dir);
+            struct stat st;
+            int present = d && stat(d, &st) == 0 && S_ISDIR(st.st_mode);
+            free(d);
+            if (!present) return;   /* not installed: nothing written (uninstall: nothing to remove) */
+            path = kai_expand_home(INSTRUCTION_FILES[i].file);
+        }
     }
     if (!path) return;
     if (add) mkparents(path);
     write_instructions(path, add);
     free(path);
+}
+
+/* the other agents' files, on install all / uninstall all */
+static void other_agent_instructions(int add) {
+    for (size_t i = 0; i < sizeof INSTRUCTION_FILES / sizeof INSTRUCTION_FILES[0]; i++)
+        agent_instructions(INSTRUCTION_FILES[i].agent, add);
 }
 
 static int install_claude(const char *exe) {
@@ -534,6 +564,7 @@ static int install_cursor(const char *exe) {
     cursor_event(hooks, "beforeShellExecution", exe, NULL);
     cursor_event(hooks, "beforeMCPExecution", exe, NULL);
     cursor_event(hooks, "beforeSubmitPrompt", exe, NULL);
+    cursor_event(hooks, "postToolUse", exe, "^MCP:");   /* §3: values hidden in MCP results */
     char *out = cJSON_Print(root);
     int rc = write_file(path, out);
     free(out); cJSON_Delete(root);
@@ -837,6 +868,7 @@ int kai_cmd_install(int argc, char **argv) {
         int c = has_codex ? install_codex(exe) : 0;
         if (!a) agent_instructions("claude", 1);
         if (has_codex && !c) agent_instructions("codex", 1);
+        other_agent_instructions(1);
         if (!a && !b && !c) try_it(has_codex ? "Claude Code, Codex and Cursor" : "Claude Code and Cursor");
         return (a || b || c) ? 1 : 0;
     }
@@ -931,6 +963,7 @@ int kai_cmd_uninstall(int argc, char **argv) {
         rc |= uninstall_codex();
         agent_instructions("codex", 0);
     }
+    if (strcmp(which, "all") == 0) other_agent_instructions(0);
     if (strcmp(which, "chrome") == 0 || strcmp(which, "browser") == 0 || strcmp(which, "all") == 0)
         rc |= kai_browser_legacy_remove(1);
     /* Hooks first (no hook may call a missing binary); the user's policy and

@@ -69,6 +69,12 @@ final class StorageClient {
     // makes the target app's new children Agent for 5 s (kai_taint_*).
     private var taint: kai_taint_table = { var t = kai_taint_table(); kai_taint_init(&t); return t }()
     private var taintedPids: [pid_t: String] = [:]   // pid -> agent, inherited at fork, kept across exec
+    /// preview.3 (recognise every agent): processes an agent's name tag
+    /// (AI_AGENT, CLAUDECODE, CURSOR_AGENT, ... read at exec) marked Agent,
+    /// with their children and the untagged parent that started them (never
+    /// a shell, terminal, editor, launchd or login). Adds protection only:
+    /// never a login's owner (that's signature or install path).
+    private var tagAgents: [pid_t: String] = [:]
     /// 2.0 ".env: use, not see": processes running under a verified kai-mask
     /// (Team ID + exact signing id) -> that kai-mask's pid (the root), inherited
     /// at fork, kept across exec. The root itself maps to itself.
@@ -76,6 +82,13 @@ final class StorageClient {
     /// preview.2: per kai-mask root, each .env it opened -> (mtime ns, size) of
     /// the version it read. Its commands may read only those, unchanged.
     private var maskFiles: [pid_t: [String: (mtime: Int64, size: Int64)]] = [:]
+    /// preview.3: running kai-mask copies (the root and the copies it forks to
+    /// keep filtering a background app's output) -> their root. A root's
+    /// .env permission lasts while any of its copies runs; when the last one
+    /// ends (kai-mask died or finished), the permission ends.
+    private var maskImages: [pid_t: pid_t] = [:]
+    /// preview.3: a verified kai-mask `--env-add <file>` run -> that file.
+    private var envAddTarget: [pid_t: String] = [:]
     private var pidSid: [pid_t: String] = [:]        // pid -> signing id (parents of new processes)
 
     // Mirror of enum kai_prof_stage (kai.h), as Int32 so we don't depend on how
@@ -837,7 +850,8 @@ final class StorageClient {
         let p = pid(proc)
         lock.lock()
         if let t = taintedPids[p] { lock.unlock(); return t }   // 2.0: taint window
-        if let cached = agentCache[p] { lock.unlock(); return cached }
+        let tag = tagAgents[p]
+        if let cached = agentCache[p], !(cached.isEmpty && tag != nil) { lock.unlock(); return cached }
         let pol = policy
         lock.unlock()
         var name = [CChar](repeating: 0, count: 64)
@@ -850,11 +864,67 @@ final class StorageClient {
                 result = String(cString: name) + " (delegated)"
             }
         }
+        // preview.3: no rule or list entry, but a name tag: Agent.
+        if result == "", let t = tag { result = t }
         lock.lock()
         if agentCache.count > 8192 { agentCache.removeAll() }
         agentCache[p] = result
         lock.unlock()
         return result
+    }
+
+    /// preview.3: name tags at exec. Only the variables' NAMES are read (and
+    /// AI_AGENT's value, which names the agent); never another value.
+    private func noteTagExec(_ msg: UnsafePointer<es_message_t>) {
+        let target = msg.pointee.event.exec.target
+        if isKaiOwnProcess(target) { return }
+        var exec = msg.pointee.event.exec
+        let n = Int(es_exec_env_count(&exec))
+        var names: [String] = []
+        var aiAgent: String? = nil
+        for i in 0..<min(n, 512) {
+            let tok = es_exec_env(&exec, UInt32(i))
+            guard let d = tok.data, tok.length > 0 else { continue }
+            // the name: bytes up to '=' (the value is never copied, except AI_AGENT's)
+            var len = 0
+            while len < tok.length && len < 64 && d[len] != 0x3D { len += 1 }
+            guard len < tok.length, d[len] == 0x3D else { continue }
+            let name = String(decoding: UnsafeRawBufferPointer(start: UnsafeRawPointer(d), count: len), as: UTF8.self)
+            names.append(name)
+            if name == "AI_AGENT" {
+                let vlen = min(tok.length - len - 1, 32)
+                aiAgent = String(decoding: UnsafeRawBufferPointer(start: UnsafeRawPointer(d + len + 1), count: vlen), as: UTF8.self)
+            }
+        }
+        var tagAgent = [CChar](repeating: 0, count: 64)
+        let tagged: Int32 = withCArgs(names) { argv, c in
+            (aiAgent ?? "").withCString { av in
+                kai_agent_tag_of(argv, c, aiAgent == nil ? nil : av, &tagAgent, tagAgent.count)
+            }
+        }
+        let p = pid(target)
+        guard tagged == 1 else { return }
+        // Name it by signature, path and the bundled list first (some agents
+        // set another agent's tag); the tag names it only when nothing else does.
+        lock.lock(); agentCache[p] = nil; lock.unlock()
+        let byRule = classify(target) ?? ""
+        let tagName = String(cString: tagAgent)
+        let name = !byRule.isEmpty ? byRule : (tagName.isEmpty ? "agent" : tagName)
+        let ppid = target.pointee.ppid
+        var parentExe = [CChar](repeating: 0, count: 4096)
+        if ppid > 1 { kai_pid_exe(ppid, &parentExe, parentExe.count) }
+        let pexe = String(cString: parentExe)
+        lock.lock()
+        if tagAgents.count > 8192 { tagAgents.removeAll() }
+        tagAgents[p] = name
+        agentCache[p] = name
+        // The agent itself usually has no tag, its children do: mark the
+        // parent too, unless it's a shell, terminal, editor, launchd or login.
+        if ppid > 1, tagAgents[ppid] == nil, !pexe.isEmpty, kai_never_agent_parent(pexe) == 0 {
+            tagAgents[ppid] = name
+            if agentCache[ppid] == "" { agentCache[ppid] = nil }
+        }
+        lock.unlock()
     }
 
     /// An agent running /usr/bin/open on a Kai.app. LaunchServices then starts
@@ -931,7 +1001,8 @@ final class StorageClient {
             let p = pid(target)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
             noteTaintExec(target)
-            noteMaskExec(target)
+            noteMaskExec(msg)
+            noteTagExec(msg)
             if !isKaiOwnProcess(target) {
                 let v = classify(target)                      // agent name, "" non-agent, nil unknown
                 // Mute only a VERIFIED non-agent: an Indeterminate process
@@ -958,6 +1029,7 @@ final class StorageClient {
             noteTaintFork(msg, parent: parent, child: child)
             lock.lock()
             if let v = agentCache[parent] { agentCache[child] = v }
+            if let t = tagAgents[parent] { tagAgents[child] = t }   // preview.3: a name tag's mark
             #if KAI_STORAGE_ENFORCE
             let parentSession = sessions[parent]
             if let s = parentSession {
@@ -974,8 +1046,10 @@ final class StorageClient {
             // Do NOT mute the child here: a fresh pid is unknown until it execs.
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
-            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil
-            maskedPids[p] = nil; maskFiles[p] = nil; lock.unlock()
+            lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil; tagAgents[p] = nil
+            maskedPids[p] = nil; envAddTarget[p] = nil
+            if let r = maskImages.removeValue(forKey: p) { endMaskIfDone(r) }
+            lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
             #endif
@@ -1329,26 +1403,46 @@ final class StorageClient {
     /// a target app, or launchd for apps LaunchServices starts).
     /// kai-mask started (verified by signature only): its pid and everything it
     /// runs carry the mark. Any other exec keeps the mark it inherited.
-    private func noteMaskExec(_ target: UnsafeMutablePointer<es_process_t>) {
+    private func noteMaskExec(_ msg: UnsafePointer<es_message_t>) {
+        let target = msg.pointee.event.exec.target
         let flags = target.pointee.codesigning_flags
         let valid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
         let p = pid(target)
         guard kai_is_mask_identity(esString(target.pointee.signing_id), esString(target.pointee.team_id), valid) == 1
         else {
-            // preview.2: a kai-mask that execs something else (its pass-through,
-            // or a failure path) no longer filters anything: that process and
-            // what it starts lose the mark.
+            // A kai-mask copy that execs something else no longer filters:
+            // preview.2 its pass-through (the root itself) loses the mark;
+            // preview.3 the copy leaves the running set.
             lock.lock()
-            if maskedPids[p] == p { maskedPids[p] = nil; maskFiles[p] = nil }
+            if maskedPids[p] == p { maskedPids[p] = nil }
+            envAddTarget[p] = nil
+            if let r = maskImages.removeValue(forKey: p) { endMaskIfDone(r) }
             lock.unlock()
             return
         }
-        lock.lock(); maskedPids[p] = p; maskFiles[p] = [:]; lock.unlock()
+        // preview.3: `kai-mask --env-add <file> NAME=value` (kai env add): its
+        // one file. The argument is read to know the file, never logged.
+        var exec = msg.pointee.event.exec
+        var addTarget: String? = nil
+        if es_exec_arg_count(&exec) >= 4, esString(es_exec_arg(&exec, 1)) == "--env-add" {
+            addTarget = esString(es_exec_arg(&exec, 2))
+        }
+        lock.lock()
+        maskedPids[p] = p; maskFiles[p] = [:]; maskImages[p] = p
+        envAddTarget[p] = addTarget
+        lock.unlock()
+    }
+
+    /// Call with lock held: the root's last kai-mask copy is gone: its .env
+    /// permission ends (its commands are denied from now on).
+    private func endMaskIfDone(_ root: pid_t) {
+        if !maskImages.values.contains(root) { maskFiles[root] = nil }
     }
 
     private func noteTaintFork(_ msg: UnsafePointer<es_message_t>, parent: pid_t, child: pid_t) {
         lock.lock()
         if let r = maskedPids[parent] { maskedPids[child] = r }   // 2.0: the kai-mask mark (its root)
+        if let r = maskImages[parent] { maskImages[child] = r }   // preview.3: a kai-mask copy (not exec'd yet)
         if let t = taintedPids[parent] { taintedPids[child] = t; lock.unlock(); return }
         let active = taint.n > 0
         lock.unlock()
@@ -1643,6 +1737,7 @@ final class StorageClient {
         let maskRoot = maskedPids[pid(proc)]
         let viaMask: Int32 = maskRoot != nil ? 1 : 0
         let isMaskRoot = maskRoot != nil && maskRoot == pid(proc)
+        let addTarget = envAddTarget[pid(proc)]
         lock.unlock()
         for (i, p) in paths.enumerated() where !p.isEmpty {
             // rename: the source is checked as a rename (G14), the destination as a write
@@ -1666,7 +1761,10 @@ final class StorageClient {
             // preview.2: under kai-mask, every .env read is decided (the /tmp
             // and cache exceptions don't apply), classified or not.
             let maskEnv = viaMask == 1 && swOp == Int32(KAI_SW_OP_READ) && kai_sw_is_dotenv_path(p) == 1
-            if hit == 0 && !maskEnv { continue }
+            // preview.3: kai env add's one write (verified kai-mask --env-add, its file only)
+            let envWrite = isMaskRoot && swOp != Int32(KAI_SW_OP_READ) && addTarget != nil &&
+                           kai_mask_env_add_target(addTarget, p, pid(proc)) == 1
+            if hit == 0 && !maskEnv && !envWrite { continue }
             if attr < 0 {
                 (attr, system) = attribution(proc, agentName: agentName)
                 var key = [CChar](repeating: 0, count: 160)
@@ -1694,6 +1792,7 @@ final class StorageClient {
                 subj.via_mask = viaMask
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
+                subj.mask_env_write_ok = envWrite ? 1 : 0
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
@@ -1710,7 +1809,7 @@ final class StorageClient {
             if decision.verdict == Int32(KAI_SW_ALLOW) {
                 if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
                 if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" ||
-                   reason == "kai-mask reads it" { cleared.insert(p) }
+                   reason == "kai-mask reads it" || reason == "kai-mask adds a setting" { cleared.insert(p) }
                 continue
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {

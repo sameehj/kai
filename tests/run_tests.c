@@ -331,6 +331,58 @@ static void test_agents(void) {
           "Apple CursorUIViewService is not Cursor");
     const char *vim_argv[] = {"vim", "notes.txt"};
     CHECK(!kai_agent_match(p, "/usr/bin/vim", vim_argv, 2, "", name, sizeof name), "vim is not an agent");
+    /* Bundled (generated) list: never a user's own tool. */
+    static const char *const user_exes[] = {
+        "/bin/zsh", "/bin/bash", "/bin/sh", "/usr/bin/git", "/usr/bin/ssh",
+        "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/local/bin/node",
+        "/opt/homebrew/bin/node", "/usr/bin/python3", "/opt/homebrew/bin/python3",
+        "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+        "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+        "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/"
+        "Contents/MacOS/Code Helper",
+        "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+    };
+    static const char *const user_argvs[][3] = {
+        {"-zsh", NULL, NULL}, {"bash", "-c", "ls"}, {"git", "status", NULL},
+        {"ssh", "host", NULL}, {"gh", "pr", "list"}, {"node", "/Users/u/app/server.js", NULL},
+        {"python3", "/Users/u/project/agent.py", NULL}, {"pi", NULL, NULL},
+        {"code", "/Users/u/project", NULL}, {"/usr/local/bin/code", ".", NULL},
+        {"node", "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js", "install"},
+    };
+    kai_policy *bare = P("");
+    int clean = 1;
+    for (size_t e = 0; e < sizeof user_exes / sizeof user_exes[0]; e++)
+        for (size_t a = 0; a < sizeof user_argvs / sizeof user_argvs[0]; a++) {
+            int n = 0;
+            while (n < 3 && user_argvs[a][n]) n++;
+            if (kai_agent_match(bare, user_exes[e], user_argvs[a], n, "", name, sizeof name)) {
+                printf("    user tool matched as %s: %s %s\n", name, user_exes[e], user_argvs[a][0]);
+                clean = 0;
+            }
+        }
+    CHECK(clean, "no agent rule matches a user's own tools");
+    const char *pi_argv[] = {"node", "/opt/homebrew/lib/node_modules/@earendil-works/"
+                                     "pi-coding-agent/dist/bundle/cli.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", pi_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "pi") == 0, "Pi's package path is pi");
+    const char *pi_old_argv[] = {"node", "/Users/u/.npm/_npx/1a/node_modules/@mariozechner/"
+                                         "pi-coding-agent/dist/cli.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", pi_old_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "pi") == 0, "Pi's old package path is pi");
+    const char *acp_argv[] = {"node", "/Users/u/.npm/_npx/2b/node_modules/@agentclientprotocol/"
+                                      "claude-agent-acp/dist/index.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", acp_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "claude") == 0, "claude-agent-acp adapter is claude");
+    const char *piacp_argv[] = {"node", "/Users/u/.npm/_npx/3c/node_modules/pi-acp/dist/index.js"};
+    CHECK(kai_agent_match(bare, "/opt/homebrew/bin/node", piacp_argv, 2, "", name, sizeof name) &&
+          strcmp(name, "pi") == 0, "pi-acp adapter is pi");
+    CHECK(kai_agent_env_tag("CLAUDECODE") && strcmp(kai_agent_env_tag("CLAUDECODE"), "claude") == 0,
+          "env tag CLAUDECODE is claude");
+    CHECK(kai_agent_env_tag("AI_AGENT") && kai_agent_env_tag("AI_AGENT")[0] == '\0',
+          "env tag AI_AGENT is a generic agent");
+    CHECK(kai_agent_env_tag("HOME") == NULL, "HOME is not an env tag");
+    kai_policy_free(bare);
     int apid = 0;
     CHECK(kai_process_agent(p, (int)getpid(), name, sizeof name, &apid) &&
           strcmp(name, "selftest") == 0 && apid == (int)getpid(), "live process matched by argv");
@@ -1867,6 +1919,121 @@ static void test_safety_valve(void) {
     CHECK(kai_lat_count(n + 5) == 1021, "the window spans slots");
 }
 
+
+/* preview.3: recognise every agent, and never the person's own tools */
+static void test_preview3_recognition(void) {
+    printf("preview.3: recognising agents, never your own tools\n");
+    const char *zl[] = {"-zsh"}, *zi[] = {"/bin/zsh", "-l"}, *zc[] = {"/bin/zsh", "-c", "ls"}, *bs[] = {"bash", "run.sh"},
+               *zlc[] = {"/bin/zsh", "-lc", "ls"}, *fi[] = {"fish"};
+    CHECK(kai_is_interactive_shell("/bin/zsh", zl, 1), "a login shell (-zsh) is a terminal's shell");
+    CHECK(kai_is_interactive_shell("/bin/zsh", zi, 2), "zsh -l is too");
+    CHECK(kai_is_interactive_shell("/opt/homebrew/bin/fish", fi, 1), "fish is too");
+    CHECK(!kai_is_interactive_shell("/bin/zsh", zc, 3) && !kai_is_interactive_shell("/bin/zsh", zlc, 3),
+          "zsh -c / -lc runs a command: not a terminal's shell");
+    CHECK(!kai_is_interactive_shell("/bin/bash", bs, 2), "bash run.sh: a script, not a terminal");
+    CHECK(!kai_is_interactive_shell("/usr/bin/python3", zi, 1), "python isn't a shell");
+    /* the parent a tag never marks */
+    const char *never[] = {"/bin/zsh", "/bin/bash", "/sbin/launchd", "/usr/bin/login", "/usr/sbin/sshd",
+                           "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                           "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+                           "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper",
+                           "/Applications/Cursor.app/Contents/MacOS/Cursor", "/opt/homebrew/bin/tmux",
+                           "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", "/opt/homebrew/bin/nvim", ""};
+    int ok = 1;
+    for (size_t i = 0; i < sizeof never / sizeof never[0]; i++) ok &= kai_never_agent_parent(never[i]);
+    CHECK(ok, "a tag never marks a shell, terminal, editor, launchd, login, sshd, tmux, Finder or vim");
+    CHECK(!kai_never_agent_parent("/opt/homebrew/lib/node_modules/some-agent/bin/run") &&
+          !kai_never_agent_parent("/usr/local/bin/node"), "...but marks the program that started a tagged child");
+    /* tags: names only; CURSOR_TRACE_ID isn't one (your own Cursor terminal has it) */
+    char ag[64];
+    const char *t1[] = {"HOME", "PATH", "CLAUDECODE"};
+    CHECK(kai_agent_tag_of(t1, 3, NULL, ag, sizeof ag) == 1 && !strcmp(ag, "claude"), "CLAUDECODE: tagged claude");
+    const char *t2[] = {"HOME", "CURSOR_TRACE_ID", "TERM_PROGRAM"};
+    CHECK(kai_agent_tag_of(t2, 3, NULL, ag, sizeof ag) == 0, "CURSOR_TRACE_ID alone: not tagged (your Cursor terminal)");
+    const char *t3[] = {"AI_AGENT"};
+    CHECK(kai_agent_tag_of(t3, 1, "Amp", ag, sizeof ag) == 1 && !strcmp(ag, "amp"), "AI_AGENT=Amp names it amp");
+    CHECK(kai_agent_tag_of(t3, 1, "x; rm -rf /", ag, sizeof ag) == 1 && !strcmp(ag, "x"), "...only a plain word");
+    const char *t4[] = {"AI_AGENT", "OPENCODE"};
+    CHECK(kai_agent_tag_of(t4, 2, NULL, ag, sizeof ag) == 1 && !strcmp(ag, "opencode"), "a named tag beats a generic one");
+    const char *t8[] = {"AGENT"};
+    CHECK(kai_agent_tag_of(t8, 1, NULL, ag, sizeof ag) == 0, "AGENT alone isn't a tag (too generic: your own profile may set it)");
+    const char *t5[] = {"GEMINI_CLI"}, *t6[] = {"CURSOR_AGENT"}, *t7[] = {"TERM", "SHELL", "USER"};
+    CHECK(kai_agent_tag_of(t5, 1, NULL, ag, sizeof ag) && !strcmp(ag, "gemini") &&
+          kai_agent_tag_of(t6, 1, NULL, ag, sizeof ag) && !strcmp(ag, "cursor") &&
+          !kai_agent_tag_of(t7, 3, NULL, ag, sizeof ag), "GEMINI_CLI, CURSOR_AGENT tagged; an ordinary environment isn't");
+    /* your own terminal inside Cursor: not the agent, and Verified */
+    kai_attr_result r;
+    kai_lineage_node cur[] = {NODE(900, 800, "/bin/cat", "", "", 1, NULL),
+                              NODE(800, 700, "/bin/zsh", "", "", 1, NULL),
+                              NODE(700, 600, "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper",
+                                   "com.todesktop.230313mzl4w4u92.helper", "VDXQ22DGB9", 0, "cursor"),
+                              NODE(600, 1, "/Applications/Cursor.app/Contents/MacOS/Cursor", "com.todesktop.230313mzl4w4u92",
+                                   "VDXQ22DGB9", 0, "cursor")};
+    cur[1].ishell = 1;
+    kai_lineage_ide_fix(cur, 4);
+    CHECK(kai_attribute(cur, 4, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Cursor"),
+          "a terminal inside Cursor: you (verified), not the Cursor agent");
+    /* Cursor's agent running a command (zsh -c): still the agent */
+    kai_lineage_node cag[] = {NODE(900, 800, "/bin/cat", "", "", 1, NULL),
+                              NODE(800, 700, "/bin/zsh", "", "", 1, NULL),
+                              NODE(700, 600, "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)",
+                                   "x", "VDXQ22DGB9", 0, "cursor"),
+                              NODE(600, 1, "/Applications/Cursor.app/Contents/MacOS/Cursor", "com.todesktop.230313mzl4w4u92",
+                                   "VDXQ22DGB9", 0, "cursor")};
+    cag[1].ishell = 0;
+    kai_lineage_ide_fix(cag, 4);
+    CHECK(kai_attribute(cag, 4, 1, &r) == KAI_ATTR_AGENT && !strcmp(r.agent, "cursor"), "Cursor's agent running zsh -c: the agent");
+    /* Claude Code started in Cursor's terminal: Claude Code */
+    kai_lineage_node ccl[] = {NODE(950, 900, "/bin/cat", "", "", 1, NULL),
+                              NODE(900, 800, "/Users/x/.local/share/claude/versions/2.1.0", "", "", 0, "claude"),
+                              NODE(800, 700, "/bin/zsh", "", "", 1, NULL),
+                              NODE(700, 600, "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper",
+                                   "x", "VDXQ22DGB9", 0, "cursor"),
+                              NODE(600, 1, "/Applications/Cursor.app/Contents/MacOS/Cursor", "com.todesktop.230313mzl4w4u92",
+                                   "VDXQ22DGB9", 0, "cursor")};
+    ccl[2].ishell = 1;
+    kai_lineage_ide_fix(ccl, 5);
+    CHECK(kai_attribute(ccl, 5, 1, &r) == KAI_ATTR_AGENT && !strcmp(r.agent, "claude"), "Claude Code in Cursor's terminal: Claude Code");
+    /* your terminal inside VS Code: you */
+    kai_lineage_node vsc[] = {NODE(900, 800, "/usr/bin/git", "com.apple.git", "", 1, NULL),
+                              NODE(800, 700, "/bin/zsh", "", "", 1, NULL),
+                              NODE(700, 600, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper",
+                                   "com.microsoft.VSCode.helper", "UBF8T346G9", 0, NULL),
+                              NODE(600, 1, "/Applications/Visual Studio Code.app/Contents/MacOS/Electron", "com.microsoft.VSCode",
+                                   "UBF8T346G9", 0, NULL)};
+    vsc[1].ishell = 1;
+    kai_lineage_ide_fix(vsc, 4);
+    CHECK(kai_attribute(vsc, 4, 1, &r) == KAI_ATTR_VERIFIED, "git in a VS Code terminal: you (verified)");
+    /* your own tools are never agents by rule or list */
+    kai_policy *pp = kai_policy_from_string("", NULL, 0);
+    const char *tools[] = {"/usr/bin/git", "/usr/bin/ssh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh",
+                           "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+                           "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                           "/Applications/GitHub Desktop.app/Contents/MacOS/GitHub Desktop",
+                           "/Applications/Fork.app/Contents/MacOS/Fork", "/Applications/Tower.app/Contents/MacOS/Tower",
+                           "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"};
+    const char *noargv[] = {"x"};
+    ok = 1;
+    for (size_t i = 0; i < sizeof tools / sizeof tools[0]; i++) {
+        char nm[64];
+        if (kai_agent_match(pp, tools[i], noargv, 1, "", nm, sizeof nm)) { ok = 0; printf("    matched: %s as %s\n", tools[i], nm); }
+    }
+    CHECK(ok, "git, ssh, gh, Finder, Terminal, git clients, VS Code: never an agent by rule or list");
+    kai_policy_free(pp);
+    /* behaviour: AI services and local model ports; never browsers or Apple */
+    CHECK(kai_ai_service_endpoint("api.anthropic.com", "1.2.3.4", 443) && kai_ai_service_endpoint("eu.api.openai.com", "", 443) &&
+          kai_ai_service_endpoint("bedrock-runtime.us-east-1.amazonaws.com", "", 443), "AI service hosts");
+    CHECK(kai_ai_service_endpoint(NULL, "127.0.0.1", 11434) && kai_ai_service_endpoint(NULL, "[::1]", 1234),
+          "local model ports (Ollama 11434, LM Studio 1234)");
+    CHECK(!kai_ai_service_endpoint("anthropic.com.evil.example", "", 443) && !kai_ai_service_endpoint("example.com", "", 443) &&
+          !kai_ai_service_endpoint(NULL, "10.0.0.5", 11434), "not: look-alike hosts, other hosts, a remote 11434");
+    CHECK(kai_ai_question_skip("/Applications/Safari.app/Contents/MacOS/Safari", "") &&
+          kai_ai_question_skip("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "") &&
+          kai_ai_question_skip("/usr/bin/curl", "com.apple.curl (Apple)") &&
+          kai_ai_question_skip("/Applications/Kai.app/Contents/MacOS/Kai", ""), "never asked: browsers, Apple, Kai");
+    CHECK(!kai_ai_question_skip("/Users/x/bin/my-agent", ""), "an unknown program is asked about");
+}
+
 int main(void) {
     printf("== libkai unit tests ==\n");
     /* A throwaway Kai home for every test, set before anything caches kai_home(). */
@@ -1886,6 +2053,7 @@ int main(void) {
     test_egress();
     test_blocklist();
     test_agents();
+    test_preview3_recognition();
     test_sw_attribution();
     test_sw_protected_set();
     test_sw_owner();

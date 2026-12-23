@@ -12,7 +12,7 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var wall: NetworkWall
     @EnvironmentObject var storage: StorageWall
-    @AppStorage("settingsPage") private var pageRaw = SettingsPage.general.rawValue
+    @AppStorage("settingsPage") private var pageRaw = SettingsPage.protection.rawValue
     private var page: SettingsPage { SettingsPage(stored: pageRaw) }
 
     var body: some View {
@@ -22,7 +22,7 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 780)
+            .frame(maxWidth: 420)
             .padding(.horizontal, 28).padding(.top, 20)
             if let msg = model.errorMessage {
                 ErrorBanner(message: msg) { model.errorMessage = nil }.padding([.horizontal, .top], 24)
@@ -37,14 +37,9 @@ struct SettingsView: View {
 
     @ViewBuilder private var content: some View {
         switch page {
-        case .general: KaiGeneralSettings()
+        case .protection: ProtectionSettingsPage()
         case .agents: AgentsSettingsPage()
-        case .ask: AskSettingsPage()
-        case .rules: RulesSettingsPage()
-        case .files: VStack(alignment: .leading, spacing: 18) { StoragePage(); FilesPage() }
-        case .internet: NetworkPage()
-        case .advanced: AdvancedPage()
-        case .uninstall: UninstallPage()
+        case .general: GeneralSettingsPage()
         }
     }
 }
@@ -126,7 +121,7 @@ private struct SwitchRow: View {
 }
 
 /// A list of strings with remove buttons and an add field.
-private struct EditableList: View {
+struct EditableList: View {
     @EnvironmentObject var model: AppModel
     let kind: String
     let title: String
@@ -387,7 +382,7 @@ struct ExceptionsCard: View {
     }
 }
 
-private struct FilesPage: View {
+struct FilesPage: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -636,7 +631,7 @@ private struct NetworkPage: View {
 }
 
 /// The starter set, offered once, every box unchecked.
-private struct StarterSites: View {
+struct StarterSites: View {
     let model: AppModel
     @ObservedObject private var blockList = BlockList.shared
     @State private var picked = Set<String>()

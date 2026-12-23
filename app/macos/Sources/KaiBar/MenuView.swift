@@ -18,29 +18,39 @@ struct MenuView: View {
     @ObservedObject private var grantManager = GrantManager.shared
     @ObservedObject private var agents = AgentsModel.shared
     @ObservedObject private var records = KaiRecords.shared
-    @State private var question = ""
 
     private var alert: AuditEvent? {
         guard let b = model.freshBlock, b.id != dismissedBlock else { return nil }
         return b
     }
 
-    // 0.3 order, top to bottom: header from measured state · Needs you (only
-    // when something waits) · one row per agent · the coverage line (opens
-    // the coverage screen) · Recent stops · footer (Pause 15 min · Settings).
+    // preview.3 order, top to bottom: protection first (the same panel as
+    // Now: Files · Internet · today · agents, from what is running) · Needs
+    // you (stop cards, only when one waits) · sessions · today's stops (repeats
+    // as one row) · Open Kai · footer. Ask Kai lives in the window's sidebar only.
+    // preview.3: one question per program that talks to an AI service, ever.
+    @State private var aiAnswered = 0
+    @ViewBuilder private var aiQuestion: some View {
+        let _ = aiAnswered
+        if let exe = AIServiceQuestion.pending(model.events, answered: AIServiceQuestion.answers()).first {
+            Card { AIServiceQuestionCard(exe: exe) { aiAnswered += 1 } }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            ProtectionPanel()
             alerts
             if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty { needsYou }
+            aiQuestion
             migratedConfirm
             pausedBanner
             if DevFlags.perSessionPause { pauseBanner }
             agentRows
             sessionRows
-            InternetNeedsYouRow { open(.internet) }
-            latestStop
-            openAndAsk
+            recentStops
+            openKai
             footer
         }
         .padding(16)
@@ -94,12 +104,10 @@ struct MenuView: View {
                     }
             }
         } else {
-            let rows = model.displayAgents(agents)
             let snap = agents.loaded && agents.sourceError == nil ? agents.agents.filter(\.detected).count : nil
             let st = model.status.map { _ in model.statusAgentRows.filter(\.detected).count }
             let state = AutoConnect.listState(snapshotCount: snap, statusCount: st,
                                               sinceLaunch: lookTick.timeIntervalSince(AppModel.launchedAt))
-            let found = (rows ?? []).filter(\.detected)
             VStack(alignment: .leading, spacing: 4) {
                 switch state {
                 case .looking:
@@ -116,24 +124,8 @@ struct MenuView: View {
                 }
                 if let note = model.connectedNote { ConnectedNote(text: note) }
                 CodexTrustRow()
-                // 0.5: agents that need words (not connected, broken); the rest show as sessions below.
-                ForEach(state == .list ? found.filter { $0.hooks != "installed" && !AppModel.userTurnedOff($0.name) } : []) { a in
-                    let (word, tone) = Self.agentState(a)
-                    Button { MainNav.shared.go(.settings(.agents)); openMain() } label: {
-                        HStack(spacing: 8) {
-                            AgentLogo(agent: a.name, size: 16)
-                            Text(LiveCoverage.title(a.name)).font(.system(size: 13, weight: .medium))
-                            Text(word).font(.system(size: 12)).foregroundStyle(tone == .problem ? Theme.coral : Theme.muted)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                // preview.3: an agent that isn't connected is the protection
+                // panel's Agents row (one Fix); the rest show as sessions below.
             }
         }
     }
@@ -178,36 +170,12 @@ struct MenuView: View {
         }
     }
 
-    /// "Open Kai" and an Ask field.
-    private var openAndAsk: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { MainNav.shared.page = .now; openMain() } label: {
-                Text("Open Kai").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LimeButtonStyle())
-            HStack(spacing: 6) {
-                TextField("Ask Kai…", text: $question).textFieldStyle(.plain).font(.system(size: 12.5))
-                    .onSubmit(sendQuestion)
-                Button(action: sendQuestion) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 16)) }
-                    .buttonStyle(.plain).foregroundStyle(Theme.teal)
-                    .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.horizontal, 10).frame(height: 32)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.border))
+    /// "Open Kai". (preview.3: Ask Kai is only in the window's sidebar.)
+    private var openKai: some View {
+        Button { MainNav.shared.page = .now; openMain() } label: {
+            Text("Open Kai").frame(maxWidth: .infinity)
         }
-    }
-
-    private func sendQuestion() {
-        let q = question.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        question = ""
-        let nav = MainNav.shared
-        nav.page = .ask
-        nav.chatHidden = false
-        let ctx = MainWindowView.context(model: model, wall: wall, agents: agents, records: records, nav: nav)
-        openMain()
-        Task { await AskController.shared.ask(q, context: ctx) }
+        .buttonStyle(LimeButtonStyle())
     }
 
     static func agentState(_ a: AgentRow) -> (String, LiveCoverage.Tone) {
@@ -246,7 +214,7 @@ struct MenuView: View {
             let days = max(1, Int((Double(first.expires) - Date().timeIntervalSince1970) / 86400.0 + 0.5))
             Button {
                 agentControlOpen = "agent:" + first.agent
-                open(.advanced)
+                open(.agents)
             } label: {
                 Text("Kai tidied up an old setting: \(name) \(ms.count == 1 ? "is" : "are") allowed for \(first.agentTitle) "
                      + "for \(days) day\(days == 1 ? "" : "s"). Review ›")
@@ -359,32 +327,22 @@ struct MenuView: View {
     // 0.3: the header says what Kai is doing, in words next to the colour:
     // Checking · Partly checking · Not checking, or, when Kai is broken,
     // "Kai's checks are off; its settings aren't protected" with Repair.
+    // preview.3: "Kai" and the logo; the words ("Protecting your secrets",
+    // Protected / Needs attention) are the protection panel's. Repair stays
+    // here when an agent's hooks are broken.
     private var header: some View {
-        let summary = NowData.summary(model)
-        let h = HeaderState.make(model, agents, summary: summary)
-        return HStack(alignment: .top, spacing: 10) {
-            Image("KaiLogo").resizable().frame(width: 26, height: 26).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Kai · \(summary.text)").font(.system(size: 13, weight: .semibold))
-                // 0.5.1: the health line. "Connected · hooks OK" at rest;
-                // "Checking hooks…" only while a check runs; repair in amber.
-                HStack(spacing: 5) {
-                    Circle().fill(h.color).frame(width: 7, height: 7)
-                    Text(h.tone == .ok ? "Connected · hooks OK" : h.text).font(.system(size: 11))
-                        .foregroundStyle(h.tone == .ok ? Theme.muted : h.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if h.tone != .ok { CopyButton(text: CopyText.message(h.text, detail: h.detail ?? "", where: "Kai health"), label: "Copy message") }
-                }
-                // Today's numbers (stops amber when above 0; connections only while watching).
-                todayLine
-                if (h.needsRepair || status.status == .broken) && LiveCoverage.blocked(agents: agents.loaded ? agents.agents : []).isEmpty {
-                    RepairButton { Task { await model.refresh(); await agents.refresh() } }
-                }
+        let h = HeaderState.make(model, agents)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image("KaiLogo").resizable().frame(width: 22, height: 22).accessibilityHidden(true)
+                Text("Kai").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if model.busy { ProgressView().controlSize(.small) }
+                if !KaiInstance.isRelease { DevBadge().fixedSize() }
             }
-            .layoutPriority(1)
-            Spacer()
-            if model.busy { ProgressView().controlSize(.small) }
-            if !KaiInstance.isRelease { DevBadge().fixedSize() }
+            if (h.needsRepair || status.status == .broken) && LiveCoverage.blocked(agents: agents.loaded ? agents.agents : []).isEmpty {
+                RepairButton { Task { await model.refresh(); await agents.refresh() } }
+            }
         }
     }
 
@@ -410,23 +368,37 @@ struct MenuView: View {
         .font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
     }
 
-    /// The latest stop, one line; it opens its decision in the Kai window.
-    @ViewBuilder private var latestStop: some View {
-        if let e = ActivityFeed.stops(model.events, workspace: nil).first {
-            Button {
-                MainNav.shared.showStops()
-                MainNav.shared.openDecision = e
-                openMain()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "hand.raised").font(.system(size: 11)).foregroundStyle(Theme.amber)
-                    Text(NowCard.stopLine(e) + (e.date.map { " · " + LastAction.short(Date().timeIntervalSince($0)) } ?? ""))
-                        .font(.system(size: 12)).foregroundStyle(Theme.soft).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
+    /// preview.3: today's stops, one sentence each; repeats of the same stop
+    /// are one row with a count. Each opens its decision in the Kai window.
+    @ViewBuilder private var recentStops: some View {
+        let groups = StopGrouping.group(ActivityFeed.stops(model.events, workspace: nil)) {
+            "\($0.agentKey)|\($0.rule)|\($0.target ?? "")"
+        }
+        if !groups.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(groups.prefix(3).enumerated()), id: \.offset) { _, g in
+                    Button {
+                        MainNav.shared.showStops()
+                        MainNav.shared.openDecision = g.rep
+                        openMain()
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: "hand.raised").font(.system(size: 11)).foregroundStyle(Theme.amber)
+                            Text(StopGrouping.line(StopText.sentence(g.rep), count: g.count)
+                                 + (g.rep.date.map { " · " + LastAction.short(Date().timeIntervalSince($0)) } ?? ""))
+                                .font(.system(size: 12)).foregroundStyle(Theme.soft).lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .contentShape(Rectangle())
+                if groups.count > 3 {
+                    Button("\(groups.count - 3) more in Activity ›") { MainNav.shared.showStops(); openMain() }
+                        .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.muted)
+                }
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -505,7 +477,7 @@ struct MenuView: View {
                 .menuStyle(.borderlessButton).fixedSize()
                 .help("Kai's checks resume by themselves.")
             }
-            Button("Settings") { open(.general) }
+            Button("Settings") { open(.protection) }
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }
         }

@@ -950,9 +950,25 @@ static int skip_exempt(const char *rule, void *ud) {
  * shell command reading .env isn't stopped here (kai-mask hides the values;
  * the storage extension still blocks it without kai-mask). */
 static const char *g_envmask_source = NULL;
+static const char *g_envmask_cmd = NULL;   /* preview.3: the command being checked */
 static int skip_exempt_or_envmask(const char *rule, void *ud) {
     if (kai_envmask_skips_rule(g_envmask_source, rule)) return 1;
+    /* preview.3: `kai run`, `kai show`, `kai env add` are Kai's own way to a
+     * .env in any agent (only the verified kai-mask opens the file) */
+    if (g_envmask_cmd && kai_envmask_is_env_rule(rule) && kai_envmask_kai_command(g_envmask_cmd)) return 1;
     return skip_exempt(rule, ud);
+}
+
+/* preview.3: Codex and Cursor stopped on a .env: say how to use it instead. */
+static int env_agent_reason(const char *source, const char *rule, const char *cmd, const char *path,
+                            const char *cwd, char *reason, size_t n) {
+    if (!source || (strcmp(source, "codex") && strcmp(source, "cursor"))) return 0;
+    if (rule && !kai_envmask_is_env_rule(rule) && !(path && kai_mask_is_env_file(path))) return 0;
+    char tok[1024] = "";
+    if (!path && cmd && kai_envmask_env_token(cmd, tok, sizeof tok)) path = tok;
+    if (!path && !(rule && kai_envmask_is_env_rule(rule))) return 0;
+    kai_envmask_agent_deny(path, cwd, reason, n);
+    return 1;
 }
 
 /* ---------- Claude Code and Codex ----------
@@ -1450,7 +1466,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
 
     kai_action decision = KAI_ACT_NONE;
     int ask = 0; /* a block the user decides in the agent's own approval prompt */
-    char reason[512] = "", rhost[256] = "";
+    char reason[3072] = "", rhost[256] = "";
     char rule[KAI_NAME_MAX] = "";
     char exempted[KAI_NAME_MAX] = "";
     const char *event_label = ev ? ev : "unknown";
@@ -1726,13 +1742,15 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 decision = KAI_ACT_BLOCK;
                 kai_strlcpy(rule, "screen_app_control", sizeof rule);
                 kai_strlcpy(match, capapp, sizeof match);
-            } else if (kai_command_touches_protected_as(p, source, cmd, cwd, why, sizeof why,
+            } else if ((g_envmask_cmd = cmd) && kai_command_touches_protected_as(p, source, cmd, cwd, why, sizeof why,
                                                         skip_exempt_or_envmask, &ex)) {
                 decision = KAI_ACT_BLOCK;
                 kai_strlcpy(rule, why, sizeof rule);
-                say_protected(reason, sizeof reason, NULL, why, why, source, cwd);
+                if (!env_agent_reason(source, why, cmd, NULL, cwd, reason, sizeof reason))
+                    say_protected(reason, sizeof reason, NULL, why, why, source, cwd);
             } else if ((strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match, why, sizeof why)) &&
                        !(kai_envmask_active(source) && kai_mask_is_env_file(match)) &&
+                       !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
                        !skip_exempt("file_contents", &ex)) {
                 decision = strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK
                                ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1741,6 +1759,10 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 snprintf(reason, sizeof reason,
                          "Kai stopped sending `%s` to the model: it holds %s. Ask the user to share only the "
                          "part you need.", match, why);
+                if (kai_mask_is_env_file(match)) {   /* preview.3: Codex: the way that works */
+                    decision = KAI_ACT_BLOCK; ask = 0;
+                    env_agent_reason(source, NULL, cmd, match, cwd, reason, sizeof reason);
+                }
             } else if (kai_upload_match(p, cmd, why, sizeof why, match, sizeof match,
                                         skip_exempt, &ex) &&
                        1) {
@@ -1784,12 +1806,31 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
     } else if (ev && strcmp(ev, "PostToolUse") == 0) {
         note_activity(p, 0);   /* the call finished */
         kai_envmask_posttool(root);   /* 2.0: remove a masked .env copy after its Read */
-        const cJSON *out = cJSON_GetObjectItemCaseSensitive(root, "tool_response");
+        /* §3: a Grep, Glob, Read, WebFetch, WebSearch or MCP result holding a
+         * .env value or a known token format: Claude Code is handed a masked
+         * copy (updatedToolOutput, the result's own shape) instead. The
+         * injection check reads the masked copy, so its snippet never holds a
+         * value. Nothing is returned when nothing was hidden. */
+        cJSON *masked = kai_envmask_posttool_mask(root, source, cwd);
+        const cJSON *out = masked ? masked : cJSON_GetObjectItemCaseSensitive(root, "tool_response");
         sb_t b; sb_init(&b); gather_strings(out, &b, 0);
         char *txt = sb_take(&b);
         kai_injection_finding f;
         kai_injection_assess(p, txt, &f);
         free(txt);
+        cJSON *o = cJSON_CreateObject();
+        cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
+        cJSON_AddStringToObject(h, "hookEventName", "PostToolUse");
+        int say = 0;
+        if (masked) {
+            cJSON_AddItemToObject(h, "updatedToolOutput", masked);   /* o owns it now */
+            say = 1;
+            kai_audit_entry e = {source, "PostToolUse", "allow", "env_values_hidden",
+                                 "values hidden in a tool result", cjstr(root, "tool_name"), NULL, NULL,
+                                 session, cwd, NULL, NULL};
+            kai_audit_write(&e);
+        }
+        const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
         if (f.score >= KAI_INJECTION_WARN) {
             const char *level = f.score >= 6 || f.hidden ? "high" : "medium";
             char msg[700], detail[400];
@@ -1800,16 +1841,9 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                      level, f.hidden ? ", partly hidden from the reader" : "", f.snippet);
             snprintf(detail, sizeof detail, "possible prompt injection (score %d): %s", f.score,
                      f.snippet);
-            cJSON *o = cJSON_CreateObject();
-            cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
-            cJSON_AddStringToObject(h, "hookEventName", "PostToolUse");
             cJSON_AddStringToObject(h, "additionalContext", msg);
-            char *s = cJSON_PrintUnformatted(o);
-            if (s) printf("%s\n", s);
-            free(s);
-            cJSON_Delete(o);
+            say = 1;
             /* where the text came from: the file read, the command run, the URL fetched */
-            const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
             const char *from = cjstr(ti, "file_path");
             if (!from) from = cjstr(ti, "url");
             char *cmd = from ? NULL : command_text(ti);
@@ -1819,30 +1853,27 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             kai_audit_entry e = {source, "PostToolUse", "warn", f.rule, detail,
                                  cjstr(root, "tool_name"), ctx, NULL, session, cwd, NULL};
             kai_audit_write(&e);
-            kai_policy_free(p);
-            cJSON_Delete(root);
-            return 0;
+        } else {
+            /* Item 7: if a git/ssh/gh command just failed because the storage wall
+             * blocked it for THIS session (a denial in the last 10 s), attach the
+             * matching catalog hint so the agent tells the user the right next step
+             * instead of "no internet". Only when such a denial actually exists. */
+            char *cmd = command_text(ti);
+            const char *hk = kai_hint_key_for_command(cmd);
+            if (hk && recent_storage_denial_for(session, 10)) {
+                char msg[900];
+                snprintf(msg, sizeof msg, "%s (Kai blocked a protected path for this command; run "
+                         "`kai denials --mine` to see what.)", kai_hint_text(hk));
+                cJSON_AddStringToObject(h, "additionalContext", msg);
+                say = 1;
+            }
+            free(cmd);
         }
-        /* Item 7: if a git/ssh/gh command just failed because the storage wall
-         * blocked it for THIS session (a denial in the last 10 s), attach the
-         * matching catalog hint so the agent tells the user the right next step
-         * instead of "no internet". Only when such a denial actually exists. */
-        const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
-        char *cmd = command_text(ti);
-        const char *hk = kai_hint_key_for_command(cmd);
-        if (hk && recent_storage_denial_for(session, 10)) {
-            char msg[900];
-            snprintf(msg, sizeof msg, "%s (Kai blocked a protected path for this command; run "
-                     "`kai denials --mine` to see what.)", kai_hint_text(hk));
-            cJSON *o = cJSON_CreateObject();
-            cJSON *h = cJSON_AddObjectToObject(o, "hookSpecificOutput");
-            cJSON_AddStringToObject(h, "hookEventName", "PostToolUse");
-            cJSON_AddStringToObject(h, "additionalContext", msg);
+        if (say) {
             char *s = cJSON_PrintUnformatted(o);
             if (s) { printf("%s\n", s); free(s); }
-            cJSON_Delete(o);
         }
-        free(cmd);
+        cJSON_Delete(o);
         kai_policy_free(p);
         cJSON_Delete(root);
         return 0;
@@ -2000,11 +2031,36 @@ static int hook_cursor(const char *json) {
     const char *session = session_of(root);
     g_asid = session;
 
+    /* §3: an MCP result holding a .env value or a known token format. Cursor's
+     * postToolUse can replace an MCP tool's output (updated_mcp_tool_output,
+     * an object; MCP tools only per Cursor's hooks docs). tool_output is the
+     * result as a JSON string: its strings are masked, the shape kept. */
+    if (ev && strcmp(ev, "postToolUse") == 0) {
+        const char *tn = cjstr(root, "tool_name");
+        const char *tout = cjstr(root, "tool_output");
+        cJSON *res = NULL, *o = cJSON_CreateObject();
+        if (tn && !strncmp(tn, "MCP:", 4) && tout && cwd &&
+            (res = cJSON_Parse(tout)) && cJSON_IsObject(res) && kai_envmask_mask_json(res, cwd) > 0) {
+            cJSON_AddItemToObject(o, "updated_mcp_tool_output", res);
+            res = NULL;
+            kai_audit_entry e = {"cursor", ev, "allow", "env_values_hidden", "values hidden in a tool result",
+                                 tn, NULL, NULL, session, cwd, NULL, NULL};
+            kai_audit_write(&e);
+        }
+        char *s = cJSON_PrintUnformatted(o);
+        printf("%s\n", s ? s : "{}");
+        free(s);
+        cJSON_Delete(res);
+        cJSON_Delete(o);
+        cJSON_Delete(root);
+        return 0;
+    }
+
     char err[256];
     kai_policy *p = kai_policy_load(NULL, err, sizeof err);
     if (!p) { cursor_deny("policy error, failing closed"); cJSON_Delete(root); return 0; }
 
-    char why[256] = "", reason[512] = "", match[160] = "", rhost[256] = "";
+    char why[256] = "", reason[3072] = "", match[160] = "", rhost[256] = "";
     int deny = 0, cursor_ask = 0; /* ask: Cursor shows its own approval prompt (shell only) */
     int strength = 0;             /* what a read file holds (file_holds_sensitive) */
     char held[256] = "";
@@ -2021,7 +2077,9 @@ static int hook_cursor(const char *json) {
             /* the user's kai allow-file for exactly this file */
         } else if (fp && kai_path_protected_as(p, "cursor", fp, cwd, why, sizeof why) &&
                    !kai_rule_is_kai_program(why)) {   /* reading Kai's program files is fine */
-            deny = 1; say_protected(reason, sizeof reason, "read", fp, why, "cursor", cwd);
+            deny = 1;
+            if (!env_agent_reason("cursor", why, NULL, fp, cwd, reason, sizeof reason))   /* preview.3 */
+                say_protected(reason, sizeof reason, "read", fp, why, "cursor", cwd);
         } else if (fp && (strength = file_holds_sensitive(p, fp, cwd, held, sizeof held)) &&
                    (strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK) &&
                    !skip_exempt("file_contents", &(exempt_ctx){p, fp, ""})) {
@@ -2068,11 +2126,14 @@ static int hook_cursor(const char *json) {
             deny = 1;
             kai_strlcpy(why, "screen_app_control", sizeof why);
             kai_strlcpy(match, capapp, sizeof match);
-        } else if (cmd && kai_command_touches_protected_as(p, "cursor", cmd, cwd, why, sizeof why,
-                                                           skip_exempt, &ex)) {
-            deny = 1; say_protected(reason, sizeof reason, NULL, why, why, "cursor", cwd);
+        } else if (cmd && (g_envmask_cmd = cmd) && kai_command_touches_protected_as(p, "cursor", cmd, cwd, why, sizeof why,
+                                                           skip_exempt_or_envmask, &ex)) {
+            deny = 1;
+            if (!env_agent_reason("cursor", why, cmd, NULL, cwd, reason, sizeof reason))   /* preview.3 */
+                say_protected(reason, sizeof reason, NULL, why, why, "cursor", cwd);
         } else if (cmd && (strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match,
                                                               held, sizeof held)) &&
+                   !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
                    (strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK) &&
                    !skip_exempt("file_contents", &ex)) {
             deny = 1;
