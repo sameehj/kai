@@ -10,7 +10,7 @@ command -v swiftc >/dev/null 2>&1 || { echo "app tests: skipped (no swiftc)"; ex
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 S="$ROOT/app/macos/Sources/KaiBar"
-FEED="$S/AuditLog.swift $S/ActivityFeed.swift $S/AskPhraser.swift $S/AskEngine.swift $S/AutoConnect.swift $S/Sessions.swift $S/NowModel.swift"
+FEED="$S/AuditLog.swift $S/ActivityFeed.swift $S/AskPhraser.swift $S/AskEngine.swift $S/AutoConnect.swift $S/Sessions.swift $S/NowModel.swift $S/ProtectionModel.swift"
 
 # build <name> <tests/app main file> <app sources...>: $OUT/<name>/run, in the background
 build() {
@@ -33,7 +33,7 @@ build cardtext cardtext_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.s
 build ask      ask_main.swift      $FEED "$S/KaiWords.swift" "$S/StorageGroups.swift"
 # 0.5 Now, Activity timeline, model chip, icon fallback, footer, deep links.
 build now      now_main.swift      "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" \
-    "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/ModelChip.swift" "$S/Routes.swift" \
+    "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/ProtectionModel.swift" "$S/ModelChip.swift" "$S/Routes.swift" \
     "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift"
 # 0.5.1: who stopped it, card = Activity counts, Internet words, Blocked sites, paths, logos.
 # shellcheck disable=SC2086
@@ -51,10 +51,13 @@ build storage2 storage2_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.s
 # The app decodes the built kai's real `kai snapshot --json` with its own types.
 build sessions sessions_main.swift "$S/Sessions.swift"
 build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
+# preview.3: protection lines, stop sentence, repeats, no-card rule, Hidden and stopped.
+# shellcheck disable=SC2086
+build preview3 preview3_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/AgentIconSource.swift"
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).
-for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov; do
+for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3; do
     cat "$OUT/$n/build.log"
     [ "$(cat "$OUT/$n/build.rc")" = 0 ] || { echo "  FAIL $n: swiftc failed"; exit 1; }
 done
@@ -72,6 +75,7 @@ rc=0
 "$OUT/storage/run" || rc=1
 "$OUT/v053/run" || rc=1
 "$OUT/storage2/run" || rc=1
+"$OUT/preview3/run" || rc=1
 # app and CLI can't drift apart: decode the built kai's snapshot
 if [ -x "$ROOT/kai" ]; then
     SO="$OUT/snap"

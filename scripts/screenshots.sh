@@ -43,5 +43,19 @@ for f in now activity ask popover internet stop-detail; do
         n=$(( n + 1 ))
     done
 done
+# preview.3 review pictures: mini window, Now, Activity, a stop card, Setup
+# and each Settings page, light and dark (docs/screenshots/preview3).
+P3="$ROOT/docs/screenshots/preview3"
+mkdir -p "$P3"
+for src in "$TMP"/p3-*.png; do
+    [ -s "$src" ] || continue
+    dst="$P3/$(basename "$src" | sed 's/^p3-//')"
+    if command -v pngquant >/dev/null 2>&1; then
+        pngquant --quality 70-95 --strip --force --output "$dst" "$src"
+    else
+        cp "$src" "$dst"
+    fi
+done
+echo "screenshots: $(ls "$P3" | wc -l | tr -d ' ') preview.3 pictures in docs/screenshots/preview3"
 rm -rf "$TMP"
 echo "screenshots: $n pictures in assets/screenshots (Internet: $MODE)"

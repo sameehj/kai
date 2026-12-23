@@ -97,7 +97,45 @@ enum ScreenshotRenderer {
             render(DecisionDetailSheet(event: stop, workspace: home + "/acme-web").background(Theme.surface),
                    width: 560, height: nil, name: "stop-detail")
         }
+        renderPreview3(model: model, render: { v, w, h, n in render(v, width: w, height: h, name: n) })
         exit(0)
+    }
+
+    /// preview.3 pictures (docs/screenshots/preview3): the mini window with a
+    /// stop card waiting, the mini window needing attention, Now, Activity on
+    /// Hidden and stopped, a stop card, Setup and each Settings page.
+    static func renderPreview3(model: AppModel, render: (AnyView, CGFloat, CGFloat?, String) -> Void) {
+        let nav = MainNav.shared
+        let t = now
+        let ssh = (try? JSONDecoder().decode(PendingRequest.self, from: Data("""
+        {"id":"fx-p-ssh","agent":"codex","pid":4242,"pidversion":1,"strength":2,"resource":"\(NSHomeDirectory())/.ssh/id_ed25519",
+         "op":"open","ts":\(t - 40),"session":"fx-codex","project":"\(home)/api-server","tier":2,"process":"codex"}
+        """.utf8)))
+        GrantManager.shared.loadFixture(pending: ssh.map { [$0, $0, $0] } ?? [])
+        nav.chatHidden = true
+        render(AnyView(MenuView().fixedSize(horizontal: false, vertical: true)), 320, nil, "p3-mini")
+        if let r = ssh {
+            render(AnyView(ApprovalCard(req: r, count: 3, manager: GrantManager.shared).padding(16).background(Theme.ink)),
+                   340, nil, "p3-stop-card")
+        }
+        GrantManager.shared.loadFixture(pending: [])
+        let ok = ProtectionLive.fixture
+        ProtectionLive.fixture?.files = .needsApproval
+        render(AnyView(MenuView().fixedSize(horizontal: false, vertical: true)), 320, nil, "p3-mini-attention")
+        ProtectionLive.fixture = ok
+        nav.page = .now
+        render(AnyView(MainWindowView()), 1080, 760, "p3-now")
+        nav.page = .activity
+        nav.filter = .hiddenStopped; nav.agentFilter = nil; nav.sessionFilter = nil; nav.projectFilter = nil; nav.search = ""
+        render(AnyView(MainWindowView()), 1080, 700, "p3-activity")
+        ProtectionLive.fixture?.internet = .needsApproval
+        render(AnyView(OnboardingView()), 540, nil, "p3-setup")
+        ProtectionLive.fixture = ok
+        for p in SettingsPage.allCases {
+            UserDefaults.standard.set(p.rawValue, forKey: "settingsPage")
+            nav.page = .settings
+            render(AnyView(MainWindowView()), 1080, 820, "p3-settings-" + p.rawValue)
+        }
     }
 
     // MARK: the fixture
@@ -162,6 +200,8 @@ enum ScreenshotRenderer {
         let eventsJSON = """
         [{"ts":"\(ts(1680))","source":"claude","event":"PreToolUse","decision":"block","rule":"protect","detail":"Kai stopped reading .env: the file can hold secrets, and your policy protects .env files","h":"fx-stop-env","tool":"Read","target":"\(acme)/.env","session":"fx-k-acme","cwd":"\(acme)","decision_id":"d-7f3a91"},
          {"ts":"\(ts(1500))","source":"cursor","event":"beforeReadFile","decision":"block","rule":"protect","detail":"Kai stopped reading .env.local: your policy protects .env files","h":"fx-stop-cursor","tool":"Read","target":"\(docs)/.env.local","cwd":"\(docs)","decision_id":"d-41c2e0"},
+         {"ts":"\(ts(1200))","source":"claude","event":"masked","decision":"redact","rule":"env_values","target":"acme-web","detail":"3 values hidden: FAKE_DATABASE_URL, FAKE_STRIPE_KEY, FAKE_SESSION_SECRET","h":"fx-mask-1"},
+         {"ts":"\(ts(700))","source":"codex","event":"masked","decision":"redact","rule":"env_values","target":"api-server","detail":"11 values hidden: FAKE_API_TOKEN, FAKE_DB_PASSWORD","h":"fx-mask-2"},
          {"ts":"\(ts(900))","source":"network","event":"claude","decision":"log","rule":"not_on_allowlist","detail":"connection to registry.npmjs.org (104.16.0.35:443) is not on the allowlist","h":"fx-net-1","target":"registry.npmjs.org"},
          {"ts":"\(ts(600))","source":"network","event":"claude","decision":"log","rule":"not_on_allowlist","detail":"connection to api.github.com (140.82.112.6:443) is not on the allowlist","h":"fx-net-2","target":"api.github.com"}]
         """
@@ -184,6 +224,13 @@ enum ScreenshotRenderer {
          "channels":[],"terms":[],"rules":[],"exempt":[]}
         """.utf8))
         model.loadFixture(status: status, policy: policy, events: events)
+        // preview.3: what the walls measure and today's counts, faked.
+        ProtectionLive.fixture = ProtectionInputs(
+            files: .running(level: 2), internet: .running(level: 1),
+            agents: [AgentReading(name: "claude", title: "Claude Code", connected: true),
+                     AgentReading(name: "codex", title: "Codex", connected: true),
+                     AgentReading(name: "cursor", title: "Cursor", connected: true)],
+            valuesHidden: 14, stopped: 2)
         wall.loadFixture(.on)
         InternetMode.current = mode
         BlockList.shared.loadFixture(mode == .blocklist ? [
