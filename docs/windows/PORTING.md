@@ -171,3 +171,24 @@ command.
   unsigned builds are named so and never published).
 - New policy keys: `on_destructive_command off|ask|block` (Windows shells;
   off by default) and `watch_files off|on`.
+
+## 8. Kai 2.0: `.env` hiding and wallets
+
+- `src/envmask.c` (the engine) is shared. Changed on every platform: a UTF-8
+  byte-order mark no longer hides the first name from it, and a UTF-16 file is
+  read. Windows only: `.ENV`, `.env.` and `.env::$DATA` are `.env`, and values
+  are also matched as UTF-16 output.
+- `src/kai_mask_win.c` is `kai_mask_main.c`'s counterpart. `src/maskrun_posix.c`
+  holds the fork/exec code that was in `hooks_envmask.c`, unchanged;
+  `src/maskrun_win.c` does the same with `CreateProcessW`.
+- `kai_envmask_active` (commands may read `.env`) is always 0 on Windows: there
+  is no `kai-shell` and no Files wall behind it. `kai_envmask_tools` turns on the
+  masked Read and masked tool results.
+- `storage_wall.c` compiles (its decisions are unit-tested) but nothing uses it:
+  the wallets are ordinary `protect` rules (`kai_plat_default_policy_extra`).
+- Quitting Kai doesn't turn the hooks off, unlike macOS 2.0: "Off" is only
+  believed from the Files extension's heartbeat, which Windows doesn't have.
+- The saved-chats check (`site/dist/check.sh`) runs in Git for Windows: Windows
+  chat folders, and Python's SQLite when there is no `sqlite3`. It doesn't read
+  llama.cpp's web page in browsers there.
+- Not ported: the 2.0 changes to the macOS app.

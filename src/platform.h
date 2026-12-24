@@ -88,13 +88,19 @@ long long kai_plat_mtime_ns(const struct stat *st);
 /* Extra lines for the built-in policy on this platform ("" = none). */
 const char *kai_plat_default_policy_extra(void);
 
+/* Fixed text for people and agents, written for macOS, in this platform's
+ * words (Windows: "this PC", ssh-add without --apple-use-keychain). Returns s
+ * itself or a string that stays valid. */
+const char *kai_plat_words(const char *s);
+
 /* Windows: '\' -> '/' in place (Kai's internal path form). POSIX: nothing. */
 void kai_plat_slashes(char *s);
 
-/* Windows: the folder kai.exe is installed in (%LOCALAPPDATA%/Programs/Kai):
+/* Windows: the folders kai.exe is installed in, by index until NULL
+ * (%ProgramFiles%/Kai, the MSI; %LOCALAPPDATA%/Programs/Kai, a developer's):
  * agents may run it but not delete, move or change it (rule kai_program).
  * POSIX: NULL (the program paths are KAI_FILES in scan.c). */
-const char *kai_plat_program_dir(void);
+const char *kai_plat_program_dir(int i);
 
 /* This program's own path ('/'-separated on Windows); 0 on success. */
 int kai_plat_exe_path(char *buf, size_t n);

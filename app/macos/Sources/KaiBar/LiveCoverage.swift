@@ -30,7 +30,7 @@ enum LiveCoverage {
     /// Only agents found on this Mac; short states (one line at the popover's
     /// width), the explanation behind the info button.
     /// internetLevel: the heartbeat level (2 blocking, 1 watching, 0 off, -1 unconfirmed).
-    static func rows(agents: [AgentRow], internetLevel: Int, protectAvailable: Bool) -> [Row] {
+    static func rows(agents: [AgentRow], internetLevel: Int, protectAvailable: Bool, filesLevel: Int? = nil) -> [Row] {
         var out: [Row] = []
         if agents.isEmpty {
             out.append(Row(label: "Agent checks", state: "Unknown", tone: .off,
@@ -66,8 +66,14 @@ enum LiveCoverage {
         out.append(internet)
         out.append(Row(label: "Encrypted request contents", state: "Not inspected", tone: .notIncluded,
                        info: "Kai sees where encrypted connections go, not what they send."))
-        out.append(Row(label: "Files", state: "Not included", tone: .notIncluded,
-                       info: "Files protection is not included in this release."))
+        switch filesLevel {   // nil: this build carries no Files extension
+        case .some(2): out.append(Row(label: "Files", state: "Blocking", tone: .checking,
+                                      info: "Agents, and scripts they write, can't open your keys, logins and wallets."))
+        case .some(1): out.append(Row(label: "Files", state: "Watching, not blocking", tone: .problem, info: "Files protection only records right now."))
+        case .some: out.append(Row(label: "Files", state: "Off", tone: .off, info: "Turn on Files in Settings, under Protection."))
+        case nil: out.append(Row(label: "Files", state: "Not included", tone: .notIncluded,
+                                 info: "Files protection is not included in this release."))
+        }
         return out
     }
 

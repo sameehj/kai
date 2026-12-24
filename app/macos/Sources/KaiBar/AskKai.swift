@@ -40,6 +40,10 @@ struct ChatThread: Codable, Identifiable, Equatable {
     var created = Date()
     var updated = Date()
     var messages: [ChatMessage] = []
+    /// 0.5.1: the item an "Ask about this" thread started from, shown as a
+    /// quoted chip at the top (never a full command or file contents).
+    var quote: String? = nil
+    var quoteAgent: String? = nil
 }
 
 enum ChatStore {
@@ -188,6 +192,21 @@ final class AskController: ObservableObject {
     func threads(in workspace: String?) -> [ChatThread] { threads.filter { $0.workspace == workspace } }
 
     func newChat() { currentID = nil }
+    /// 0.5.1: "Ask about this" always opens a new thread, titled after the
+    /// item and starting with it as a quoted chip; never the current thread.
+    func startThread(title: String, quote: String, agent: String?, first: AskSubject? = nil) {
+        var t = ChatThread(workspace: nil, title: String(title.prefix(48)))
+        t.quote = quote
+        t.quoteAgent = agent
+        // 0.5.3 §1.4: the first answer is there at once, built from Kai's
+        // records only (no model, works offline).
+        if let s = first {
+            t.messages.append(ChatMessage(role: .user, text: FirstAnswer.question))
+            t.messages.append(ChatMessage(role: .kai, text: FirstAnswer.text(s), basedOn: "Kai's records",
+                                          suggestions: FirstAnswer.chips(s)))
+        }
+        upsert(t)
+    }
     func open(_ t: ChatThread) { currentID = t.id }
     func delete(_ t: ChatThread) {
         ChatStore.delete(t)
@@ -346,7 +365,8 @@ struct AskKaiPage: View {
                     VStack(alignment: .leading, spacing: 14) {
                         header
                         ModelFirstRunCard()
-                        if let t = ask.current, !t.messages.isEmpty {
+                        if let t = ask.current, !t.messages.isEmpty || t.quote != nil {
+                            if let q = t.quote { QuoteChip(text: q, agent: t.quoteAgent) }
                             ForEach(t.messages) { m in bubble(m).id(m.id) }
                         } else {
                             hero
@@ -363,7 +383,14 @@ struct AskKaiPage: View {
             Divider()
             chats.frame(width: 210)
         }
+        .confirmationDialog("Turn on blocking for your list?", isPresented: $askTurnOn) {
+            Button("Turn on Watch + block my list") { model.setSwitch("egress", InternetMode.blocklist.egress) }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("In Watch, Kai only records connections. With Watch + block my list it also refuses agents' direct connections to the sites on your list.")
+        }
     }
+    @State private var askTurnOn = false
 
     /// "Ask Kai", the model chip (where answers come from) and New chat.
     private var header: some View {
@@ -382,6 +409,7 @@ struct AskKaiPage: View {
         switch a.kind {
         case .turnOnRecording: return !model.recordingActivity
         case .turnOnInternet: return !wall.isOn
+        case .blockSite: return !BlockList.shared.contains(a.ref)
         case .reconnect: return Agent(rawValue: a.ref).map { !model.installed($0) } ?? true
         default: return true
         }
@@ -411,13 +439,18 @@ struct AskKaiPage: View {
         if m.role == .user {
             HStack {
                 Spacer(minLength: 80)
+                CopyButton(text: m.text, label: "Copy message")
                 Text(m.text).padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .textSelection(.enabled)
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text(m.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(m.text).font(.system(size: 13)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    CopyButton(text: m.text, label: "Copy message")
+                }
                 // Kai's own footer: limits and "Based on", never model text.
                 ForEach(Array(m.footer.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.system(size: 11)).foregroundStyle(Theme.muted)
@@ -450,6 +483,9 @@ struct AskKaiPage: View {
     /// Buttons come from the record (AskAnswer.actions), never from model text.
     private func perform(_ a: AskAction) {
         switch a.kind {
+        case .blockSite:
+            BlockList.shared.add(a.ref, model: model)
+            if BlockList.shared.offerTurnOn { BlockList.shared.offerTurnOn = false; askTurnOn = true }
         case .openDecision:
             if let e = model.events.first(where: { $0.decision_id == a.ref || $0.id == a.ref }) { nav.openDecision = e }
             else { nav.showStops() }
@@ -476,7 +512,7 @@ struct AskKaiPage: View {
                 }
             }
         case .turnOnInternet:
-            UserDefaults.standard.set(SettingsPage.internet.rawValue, forKey: "settingsPage")
+            UserDefaults.standard.set(SettingsPage.protection.rawValue, forKey: "settingsPage")
             nav.page = .settings
         case .openSettings:
             let parts = a.ref.split(separator: ":").map(String.init)
@@ -523,46 +559,29 @@ struct AskKaiPage: View {
     }
 }
 
-// MARK: - Settings → General
-
-struct KaiGeneralSettings: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject private var ask = AskController.shared
-
+/// The item an "Ask about this" thread is about, quoted at its top.
+struct QuoteChip: View {
+    let text: String
+    let agent: String?
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Card(padding: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle(isOn: Binding(get: { model.recordingActivity },
-                                         set: { model.setSwitch("record_activity", $0 ? "on" : "off") })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Keep a list of what agents read, edit and run").font(.system(size: 14, weight: .semibold))
-                            Text("Stored only on this Mac. No file contents.").font(.system(size: 12)).foregroundStyle(Theme.soft)
-                        }
-                    }
-                    .toggleStyle(KaiToggleStyle())
-                    if let e = model.errorMessage { Text(e).font(.system(size: 12)).foregroundStyle(Theme.amber) }
-                    Text("On by default. Kai keeps one line per agent tool request: the agent, session, "
-                         + "workspace, operation, the file path for file tools, the first word of a command, and "
-                         + "the MCP server. Never file contents, arguments or full commands. Kept for 7 days.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    Text("Claude Code reports reads, edits and writes; Cursor reports reads but not its editor's "
-                         + "writes; Codex reports commands and MCP calls, no file events.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Card(padding: 14) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Ask Kai").font(.system(size: 14, weight: .semibold))
-                        Text("Which model words answers: Settings → Ask Kai, or the model menu next to Ask.")
-                            .font(.system(size: 12)).foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    ModelChooser(style: .chip)
-                }
-            }
+        HStack(alignment: .top, spacing: 8) {
+            Rectangle().fill(Theme.purple.opacity(0.6)).frame(width: 3)
+            if let a = agent, !a.isEmpty { AgentLogo(agent: a, size: 16) }
+            Text(text).font(.system(size: 12.5)).foregroundStyle(Theme.soft)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
+        .padding(.vertical, 8).padding(.trailing, 12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border))
     }
-
 }
+
+#if DEBUG
+extension AskController {
+    func loadFixture(_ threads: [ChatThread]) {
+        self.threads = threads
+        currentID = threads.first?.id
+    }
+}
+#endif

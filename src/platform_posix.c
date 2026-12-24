@@ -300,7 +300,7 @@ const char *kai_plat_default_policy_extra(void) { return ""; }
 
 void kai_plat_slashes(char *s) { (void)s; }
 
-const char *kai_plat_program_dir(void) { return NULL; }
+const char *kai_plat_program_dir(int i) { (void)i; return NULL; }
 
 const char *kai_plat_network_heartbeat_path(void) { return NULL; }
 
@@ -314,3 +314,5 @@ int kai_plat_heartbeat_trusted(const char *path, const struct stat *st, unsigned
     (void)path;
     return st->st_uid == (uid_t)owner && !(st->st_mode & (S_IWGRP | S_IWOTH));
 }
+
+const char *kai_plat_words(const char *s) { return s; }

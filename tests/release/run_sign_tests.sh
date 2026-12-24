@@ -17,7 +17,7 @@ command -v codesign >/dev/null 2>&1 || { echo "sign tests: skipped (no codesign)
 
 echo "release signing (Step 7)"
 sh "$S" entitlements "$T/ent" ABCDE12345 >/dev/null 2>&1 || fail "entitlements mode runs"
-for f in app ext; do
+for f in app ext; do   # the content-filter checks (storage has its own below)
     e="$T/ent/$f.entitlements"
     [ -s "$e" ] || { fail "$f entitlements written"; continue; }
     plutil -lint "$e" >/dev/null 2>&1 && pass "$f entitlements are a valid plist" || fail "$f entitlements plist"
@@ -29,6 +29,10 @@ for f in app ext; do
         && pass "$f: app group with the team prefix expanded" || fail "$f app group not expanded"
     grep -q 'TeamIdentifierPrefix' "$e" && fail "$f has an unexpanded \$(TeamIdentifierPrefix)" || true
 done
+e="$T/ent/storage.entitlements"
+grep -q "<key>com.apple.developer.endpoint-security.client</key>" "$e" && pass "storage: Endpoint Security entitlement" || fail "storage lacks the ES entitlement"
+grep -q "networkextension" "$e" && fail "storage has a network entitlement" || pass "storage: no network entitlement"
+grep -q "<string>ABCDE12345.io.github.sameehj.kai</string>" "$e" && pass "storage: app group" || fail "storage app group"
 grep -q "com.apple.developer.system-extension.install" "$T/ent/app.entitlements" \
     && pass "app may install the system extension" || fail "app lacks system-extension.install"
 
@@ -48,7 +52,7 @@ out=$(env -u KAI_DEVID_APP -u KAI_TEAM sh "$S" sign "$T/none.app" 2>&1); rc=$?
     && pass "sign refuses without KAI_DEVID_APP / KAI_TEAM / profiles (exit 2, says what's missing)" \
     || fail "sign without identities: exit $rc, $out"
 
-out=$(KAI_TEAM=ZZZZZ99999 KAI_DEVID_APP=x KAI_APP_PROFILE=x KAI_EXT_PROFILE=x sh "$S" sign "$T/none.app" 2>&1); rc=$?
+out=$(KAI_TEAM=ZZZZZ99999 KAI_DEVID_APP=x KAI_APP_PROFILE=x KAI_EXT_PROFILE=x KAI_STORAGE_PROFILE=x sh "$S" sign "$T/none.app" 2>&1); rc=$?
 [ $rc -eq 2 ] && echo "$out" | grep -q "KAI_APP_GROUP" \
     && pass "sign refuses a team other than the one compiled into KAI_APP_GROUP" || fail "sign with another team: exit $rc, $out"
 
@@ -62,12 +66,9 @@ if cc -o "$A/Contents/MacOS/Kai" "$T/m.c" 2>/dev/null; then
     out=$(KAI_TEAM=ABCDE12345 sh "$S" check "$A" 2>&1); rc=$?
     [ $rc -ne 0 ] && pass "check fails on an ad-hoc signed bundle" || fail "check passed an ad-hoc bundle"
     echo "$out" | grep -q "FAIL" && pass "...and names the failed check" || fail "check gave no FAIL line: $out"
-    echo "$out" | grep -q "FAIL.*storage extension" && fail "check reported a storage extension that isn't there" || pass "no storage extension: not flagged"
-    # Files isn't in this release: a storage extension inside the app is a FAIL
-    mkdir -p "$A/Contents/Library/SystemExtensions/io.github.sameehj.kai.storage.systemextension"
-    out=$(KAI_TEAM=ABCDE12345 sh "$S" check "$A" 2>&1)
-    echo "$out" | grep -q "FAIL.*storage extension" && pass "check fails when the storage extension is inside the app" \
-        || fail "check didn't flag the storage extension"
+    # 2.0: the storage extension ships; an app without it is a FAIL
+    echo "$out" | grep -q "FAIL no storage extension" && pass "check fails when the storage extension is missing" \
+        || fail "check didn't flag the missing storage extension"
 else
     echo "  skip no cc for the fake bundle"
 fi

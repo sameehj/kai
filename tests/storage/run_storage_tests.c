@@ -380,7 +380,10 @@ static void *mut_decider(void *p) {   /* returns count of ILLEGAL control-path a
         long long now = (long long)time(NULL);
         kai_approval_store_decide(MUT.s, "/secrets/data", NULL, KAI_OP_READ, &sub, now, why, sizeof why);
         /* a builtin/control path must NEVER be granted, even mid-mutation */
-        if (kai_approval_store_decide(MUT.s, "/home/u/.claude/settings.json", NULL,
+        /* not /home/u: on macOS /home is autofs, and every realpath there is an
+         * automountd round trip (22 ms with Kai's storage extension on); this
+         * test is about locking, not the automounter. */
+        if (kai_approval_store_decide(MUT.s, "/Users/kai-test-u/.claude/settings.json", NULL,
                                       KAI_OP_READ, &sub, now, why, sizeof why) == 1) ctrl_allowed++;
     }
     (void)p;
@@ -790,6 +793,44 @@ static void test_policy_pending(void) {
 
     CHECK(count_json(pend) >= 3, "all loosening requests were queued (>=3)");
     rmdir(dir);
+}
+
+/* 2.0: kai storage group <key> on|off (kai_storage_dispatch): switching a
+ * group off loosens (held pending), on applies at once; locked groups, unknown
+ * keys and agent callers are refused. */
+static void test_storage_groups(void) {
+    printf("storage groups: off held pending, on applied, locked/agent refused (2.0)\n");
+    const char *polp = kai_policy_file();
+    char pend[1100];
+    snprintf(pend, sizeof pend, "%s/pending-policy", kai_home());
+    { char rmc[1200]; snprintf(rmc, sizeof rmc, "rm -rf '%s'", pend); (void)system(rmc); }
+    FILE *f = fopen(polp, "w");
+    if (f) { fputs("storage block\nstorage_off cloud\n", f); fclose(f); }
+    char *a1[] = {"group", "dotenv", "off"};
+    CHECK(kai_storage_dispatch(3, a1, 0) == 0 && !file_contains(polp, "storage_off dotenv") &&
+          pending_has(pend, "storage_off dotenv"), "switching a group off is held pending");
+    char *a2[] = {"group", "cloud", "on"};
+    CHECK(kai_storage_dispatch(3, a2, 0) == 0 && !file_contains(polp, "storage_off cloud"),
+          "switching a group on applies at once");
+    char *a3[] = {"group", "ssh", "off"};
+    CHECK(kai_storage_dispatch(3, a3, 0) == 1 && !file_contains(polp, "storage_off ssh") &&
+          !pending_has(pend, "storage_off ssh"), "a locked group can't be switched off");
+    char *a4[] = {"group", "bogus", "off"};
+    CHECK(kai_storage_dispatch(3, a4, 0) == 1, "an unknown group is refused");
+    char *a5[] = {"group", "browser", "off"};
+    CHECK(kai_storage_dispatch(3, a5, 1) == 3 && !pending_has(pend, "storage_off browser"),
+          "an agent-attributed caller is refused");
+    char *a6[] = {"group", "list"};
+    CHECK(kai_storage_dispatch(2, a6, 0) == 0, "group list");
+    char err[256];
+    kai_policy *p = kai_policy_load(NULL, err, sizeof err);
+    CHECK(p && kai_policy_storage_groups_off(p) == 0, "live policy: every group on");
+    kai_policy_free(p);
+    f = fopen(polp, "w");
+    if (f) { fputs("storage block\nstorage_off shell-history tool-config\n", f); fclose(f); }
+    char *a7[] = {"group", "tool-config", "on"};
+    CHECK(kai_storage_dispatch(3, a7, 0) == 0 && file_contains(polp, "storage_off shell-history") &&
+          !file_contains(polp, "tool-config"), "on removes one key from a multi-key line");
 }
 
 /* S0: the open write-classification bug that blocked Kai's own policy read.
@@ -1650,7 +1691,8 @@ static void test_session_model(void) {
 
     /* the activity store and the 15-minute window */
     CHECK(kai_session_working(now - 60, now) == 1, "active a minute ago: working");
-    CHECK(kai_session_working(now - 901, now) == 0, "active 15+ minutes ago: idle");
+    CHECK(kai_session_working(now - 1801, now) == 0, "active 30+ minutes ago: idle (0.5.3)");
+    CHECK(kai_session_working(now - 901, now) == 1, "active 15 minutes ago: still working (0.5.3)");
     CHECK(kai_session_working(0, now) == 0, "never active: idle");
     CHECK(kai_session_activity_touch("act-1", "/w/proj/sub", now - 30) == 0, "touch activity");
     kai_session_activity_touch("act-1", "/w/other", now - 1200);
@@ -2157,12 +2199,23 @@ static void test_daily_counter(void) {
     setenv("KAI_AUDIT_MAX_BYTES", "20000", 1);
     kai_daily_counts(NULL, &s0, &b0);
     for (int i = 0; i < 1500; i++)
-        audit_one("network", "claude", "block", "not_on_allowlist", "connection to busy.example.net is not on the allowlist", "busy.example.net");
+{
+        char host[64]; snprintf(host, sizeof host, "busy%d.example.net", i);
+        audit_one("network", "claude", "block", "not_on_allowlist", "connection to a busy host is not on the allowlist", host);
+    }
     unsetenv("KAI_AUDIT_MAX_BYTES");
     kai_daily_counts(NULL, &s1, &b1);
     char old[1200]; snprintf(old, sizeof old, "%s.1", kai_audit_path());
     CHECK(access(old, F_OK) == 0, "the busy day rotated the log");
     CHECK(b1 - b0 == 1500 && s1 == s0, "the counter kept all 1500 across rotation (the UI buffer holds 300)");
+    /* preview.4: distinct stops, not attempts */
+    kai_daily_counts(NULL, &s0, &b0);
+    for (int i = 0; i < 222; i++)
+        audit_one("storage", "codex", "block", "protected_resource", "Codex tried to change its own configuration. Kai stopped it.",
+                  "agent-settings:0011223344aa");
+    audit_one("storage", "claude", "block", "protected_resource", "x", "agent-settings:0011223344aa");
+    kai_daily_counts(NULL, &s1, &b1);
+    CHECK(s1 - s0 == 2, "222 tries at one file are one stop; another agent's is a second");
     CHECK(kai_daily_counts("1999-01-01", &s1, &b1) == 0 && s1 == 0 && b1 == 0, "another day starts at zero");
 }
 
@@ -2631,22 +2684,22 @@ static void test_switch_migration(void) {
 }
 
 /* "Working": a tool call in progress (PreToolUse seen, PostToolUse not yet),
- * or an event in the last 15 minutes. */
+ * or an event in the last 30 minutes (0.5.3). */
 static void test_working_inflight(void) {
-    printf("working = a call in progress or an event in 15 min\n");
+    printf("working = a call in progress or an event in 30 min\n");
     long long now = (long long)time(NULL);
     const char *sid = "test-inflight-1";
+    /* 0.5.3: idle after 30 minutes with no hook event; a call with no end
+     * reported doesn't keep a session Working past that either. */
     kai_session_activity_touch(sid, NULL, now - 25 * 60);   /* last event 25 min ago */
     kai_session_inflight_set(sid, now - 25 * 60);            /* a long command started then */
-    CHECK(kai_session_busy(sid, now) == 1, "a long-running command keeps the session working past 15 minutes");
-    CHECK(kai_session_last_active(sid, NULL) == now - 25 * 60 && !kai_session_working(now - 25 * 60, now),
-          "...although its last event alone would say idle");
+    CHECK(kai_session_busy(sid, now) == 1, "a command started 25 minutes ago still counts as in progress");
+    CHECK(kai_session_last_active(sid, NULL) == now - 25 * 60 && kai_session_working(now - 25 * 60, now),
+          "...and its last event (25 min) is within the 30-minute window");
     kai_session_inflight_set(sid, 0);                        /* PostToolUse */
     CHECK(kai_session_busy(sid, now) == 0, "after PostToolUse, no longer in progress");
-    kai_session_inflight_set(sid, now - 3 * 3600);
-    CHECK(kai_session_busy(sid, now) == 1, "a call in progress for 3 hours still counts");
-    kai_session_inflight_set(sid, now - 4 * 3600 - 60);
-    CHECK(kai_session_busy(sid, now) == 0, "a call left in progress for over 4 hours leaves Working now (Step 6)");
+    kai_session_inflight_set(sid, now - 31 * 60);
+    CHECK(kai_session_busy(sid, now) == 0, "a call with no end for 31 minutes leaves Working (0.5.3)");
     kai_session_inflight_set(sid, now - 7 * 3600);
     CHECK(kai_session_busy(sid, now) == 0, "a call left in progress for 7 hours (agent crashed) doesn't count");
     kai_session_activity_touch(sid, NULL, now - 60);
@@ -2682,6 +2735,35 @@ static void test_daily_top(void) {
     if (f) fclose(f);
     CHECK(kai_daily_top_in(log, top, sizeof top, &n) == 1 && !strcmp(top, "registry.npmjs.org") && n == 16,
           "registry.npmjs.org, 16 times (telemetry and other days never count)");
+    char cmd[800]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
+}
+
+/* preview.3: "Today: N values hidden" sums kai-mask's env_values records of
+ * today (local date); other rules and other days never count. */
+static void test_masked_today(void) {
+    printf("values hidden today (kai-mask records)\n");
+    char dir[] = "/tmp/kai-maskedXXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0, "mkdtemp"); return; }
+    char log[700]; snprintf(log, sizeof log, "%s/audit.log", dir);
+    char ts[32]; time_t now = time(NULL); struct tm tmv; gmtime_r(&now, &tmv);
+    strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+    int v = -1, c = -1;
+    CHECK(kai_masked_today_in(log, &v, &c) == 0 && v == 0 && c == 0, "no log: 0 and not read");
+    FILE *f = fopen(log, "w");
+    if (f) {
+        fprintf(f, "{\"ts\":\"%s\",\"source\":\"claude\",\"event\":\"masked\",\"decision\":\"redact\",\"rule\":\"env_values\","
+                   "\"target\":\"acme-web\",\"detail\":\"3 values hidden: FAKE_A, FAKE_B, FAKE_C\"}\n", ts);
+        fprintf(f, "{\"ts\":\"%s\",\"source\":\"codex\",\"event\":\"masked\",\"decision\":\"redact\",\"rule\":\"env_values\","
+                   "\"target\":\"api-server\",\"detail\":\"11 values hidden: FAKE_D\"}\n", ts);
+        fprintf(f, "{\"ts\":\"2001-01-01T00:00:00Z\",\"source\":\"claude\",\"event\":\"masked\",\"decision\":\"redact\","
+                   "\"rule\":\"env_values\",\"target\":\"old\",\"detail\":\"50 values hidden: OLD\"}\n");
+        fprintf(f, "{\"ts\":\"%s\",\"source\":\"claude\",\"event\":\"PreToolUse\",\"decision\":\"redact\",\"rule\":\"secrets\","
+                   "\"detail\":\"7 values hidden: not env_values\"}\n", ts);
+        fclose(f);
+    }
+    CHECK(kai_masked_today_in(log, &v, &c) == 1 && v == 14 && c == 2,
+          "14 values hidden in 2 commands (other days and rules never count)");
+    CHECK(kai_masked_today_in(log, &v, &c) == 1 && v == 14 && c == 2, "cached answer is the same");
     char cmd[800]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
 }
 
@@ -2776,10 +2858,13 @@ static void test_claude_env(void) {
     const char *oldhome = getenv("HOME");
     char saved[1024]; snprintf(saved, sizeof saved, "%s", oldhome ? oldhome : "");
     setenv("HOME", dir, 1);
-    char cdir[700], sp[760], bak[800], cmd[1200];
-    snprintf(cdir, sizeof cdir, "%s/.claude", dir); mkdir(cdir, 0700);
-    snprintf(sp, sizeof sp, "%s/settings.json", cdir);
+    char sp[760], bak[800], cmd[1200];
+    /* The test-only override (dev/test builds): a throwaway file, not a
+     * .claude/settings.json, which Kai protects from agents everywhere
+     * (Dec 22: this test tripped that rule when run from an agent session). */
+    snprintf(sp, sizeof sp, "%s/claude-settings-test.json", dir);
     snprintf(bak, sizeof bak, "%s.kai-bak", sp);
+    setenv("KAI_TEST_CLAUDE_SETTINGS", sp, 1);
     FILE *f = fopen(sp, "w");
     if (f) { fputs("{\"hooks\":{\"Stop\":[]},\"env\":{\"FOO\":\"1\"},\"model\":\"x\"}", f); fclose(f); }
     CHECK(!kai_claude_env_is("DISABLE_TELEMETRY", "1"), "not set before");
@@ -2793,6 +2878,7 @@ static void test_claude_env(void) {
     CHECK(kai_claude_set_env("DISABLE_TELEMETRY", "1") == 3 && file_contains(sp, "{ not json"),
           "invalid settings: refused, unchanged");
     setenv("HOME", saved, 1);
+    unsetenv("KAI_TEST_CLAUDE_SETTINGS");
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); (void)system(cmd);
 }
 
@@ -3152,6 +3238,141 @@ static void test_s0_sandbox_guard(void) {
     setenv("KAI_HOME", saved, 1);
 }
 
+
+/* preview.2, Kai blocks itself: the signed kai CLI writes its session
+ * activity records under an agent, and nothing else in Kai's home. */
+static int walk_registry_allowed(const char *dir, int *files) {
+    DIR *d = opendir(dir);
+    if (!d) return 1;
+    struct dirent *e;
+    int ok = 1;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[1400];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (lstat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) { ok &= walk_registry_allowed(p, files); continue; }
+        (*files)++;
+        char tmp[1500];
+        snprintf(tmp, sizeof tmp, "%s.tmp.4242", p);   /* the atomic write's temp file */
+        if (!kai_component_write_allowed(KAI_COMP_CLI, 1, p) || !kai_component_write_allowed(KAI_COMP_CLI, 1, tmp)) {
+            printf("    would be stopped: %s\n", e->d_name);
+            ok = 0;
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+static void test_preview2_self_blocks(void) {
+    printf("preview.2: Kai doesn't block itself\n");
+    const char *kh = kai_home();
+    char reg[1100], act[1200], p[1400], q[1400];
+    snprintf(reg, sizeof reg, "%s/registry", kh);
+    snprintf(act, sizeof act, "%s/activity", reg);
+    mkdir(kh, 0700); mkdir(reg, 0700); mkdir(act, 0700);
+
+    char out[1400];
+    kai_path_strip_tmp("/a/b.json.tmp.8523", out, sizeof out);
+    CHECK(!strcmp(out, "/a/b.json"), "x.json.tmp.<pid> is x.json (repeated stops combine)");
+    kai_path_strip_tmp("/a/settings.json.kai-tmp.77", out, sizeof out);
+    CHECK(!strcmp(out, "/a/settings.json"), "...and .kai-tmp.<pid>");
+    kai_path_strip_tmp("/a/v1.tmp.x", out, sizeof out);
+    CHECK(!strcmp(out, "/a/v1.tmp.x"), "...a name that only looks similar is kept");
+
+    snprintf(p, sizeof p, "%s/20FDB40D-9EEF-4CDF-AE62-B1C95D4CFB00.json.tmp.8523", act);
+    CHECK(kai_component_write_allowed(KAI_COMP_CLI, 1, p), "the kai CLI under an agent: its session activity record (temp file)");
+    snprintf(p, sizeof p, "%s/pid-4938.json", act);
+    CHECK(kai_component_write_allowed(KAI_COMP_CLI, 1, p), "...and the pid-keyed record");
+    CHECK(kai_component_write_allowed(KAI_COMP_CLI, 1, act), "...and the folder itself");
+    snprintf(p, sizeof p, "%s/pause-storage", reg);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "writing registry/pause-storage under an agent: still blocked");
+    snprintf(p, sizeof p, "%s/pause-network", reg);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "...registry/pause-network: blocked");
+    snprintf(p, sizeof p, "%s/pause-session-S1", reg);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "...a session pause: blocked");
+    snprintf(p, sizeof p, "%s/S1.json", reg);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "...a session record outside activity/: blocked");
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, kai_policy_file()), "...the policy: blocked");
+    snprintf(p, sizeof p, "%s/grants/g1.json", kh);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "...grants: blocked");
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, kai_state_off_path()), "...the Off marker: blocked");
+    snprintf(p, sizeof p, "%s/approval.key", kh);
+    CHECK(kai_approval_key_access("kai", "KD446VDTM2", "/usr/local/libexec/kai/kai", 0) == 0 &&
+          kai_approval_key_access("kai", "KD446VDTM2", "/usr/local/libexec/kai/kai", 1) == 0,
+          "...the approval key stays closed to the kai CLI");
+    snprintf(p, sizeof p, "%s/../pause-storage", act);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "\"..\" can't leave activity/");
+    snprintf(p, sizeof p, "%s/x.json", act);
+    snprintf(q, sizeof q, "%s/pause-storage", reg);
+    unlink(p);
+    CHECK(symlink(q, p) == 0 && !kai_component_write_allowed(KAI_COMP_CLI, 1, p), "a symlink in activity/ isn't a record");
+    unlink(p);
+    char sub[1300];
+    snprintf(sub, sizeof sub, "%s/escape", act);
+    CHECK(symlink(reg, sub) == 0, "a symlinked folder inside activity/");
+    snprintf(p, sizeof p, "%s/pause-storage.json", sub);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "...doesn't lead out of it");
+    unlink(sub);
+    snprintf(p, sizeof p, "%s/.hidden.json", act);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "a dot-name isn't a record");
+    snprintf(p, sizeof p, "%s/notes.txt", act);
+    CHECK(!kai_component_write_allowed(KAI_COMP_CLI, 1, p), "only .json records");
+    snprintf(p, sizeof p, "%s/pid-1.json", act);
+    CHECK(!kai_component_write_allowed(KAI_COMP_NETWORK, 1, p) && kai_component_write_allowed(KAI_COMP_CLI, 0, p),
+          "only the kai CLI gets the exception (under an agent); the person's own CLI was never limited");
+
+    char kind[96], rule[320];
+    snprintf(p, sizeof p, "%s/S1.json.tmp.9", act);
+    CHECK(kai_component_block_words(p, "kai-control-store", kind, sizeof kind, rule, sizeof rule) == 1 &&
+          !strcmp(kind, "Kai's session activity records"), "a stop on Kai's session records is routine (diagnostics)");
+    snprintf(p, sizeof p, "%s/pause-storage", reg);
+    CHECK(kai_component_block_words(p, "kai-control-store", kind, sizeof kind, rule, sizeof rule) == 0 &&
+          !strcmp(kind, "Kai's pause setting") && strstr(rule, "may not pause Kai"), "a pause write is shown, with its kind and rule");
+    CHECK(kai_component_block_words(kai_policy_file(), "policy-store-app-only", kind, sizeof kind, rule, sizeof rule) == 0 &&
+          !strcmp(kind, "Kai's rules and permissions"), "the policy: kind and rule");
+    CHECK(kai_component_block_words("/x/approval.key", "approval-key-app-only", kind, sizeof kind, rule, sizeof rule) == 0 &&
+          !strcmp(kind, "Kai's approval key"), "the approval key: kind and rule");
+    CHECK(kai_component_block_words("/Users/x/.ssh/id_rsa", "kai-component-own-state-only: ~/.ssh", kind, sizeof kind, rule, sizeof rule) == 0 &&
+          strstr(rule, "\"~/.ssh\""), "a user's rule is named");
+
+    kai_audit_entry e;
+    memset(&e, 0, sizeof e);
+    e.source = "storage"; e.decision = "block"; e.target = "kai-component:3e95dcd55e94";
+    e.detail = "Kai stopped kai command-line tool run by claude changing a file your rules protect. Evidence: Confirmed (signed KD446VDTM2 kai). Kai 2.0.0 (storage build 48).";
+    CHECK(kai_audit_is_self_block(&e), "Dec 22-23 records: the CLI's session-record stops are self-blocks (not counted)");
+    snprintf(p, sizeof p, "%s/pause-storage", reg);
+    e.target = p; e.detail = "agent open of a protected file";
+    CHECK(kai_audit_is_self_block(&e), "...and kai-mask's pause-marker reads");
+    e.target = "kai-component:aa"; e.detail = "Kai stopped kai command-line tool run by claude changing Kai's policy store. Evidence: Confirmed";
+    CHECK(!kai_audit_is_self_block(&e), "an agent driving kai at Kai's policy still counts");
+    e.target = "/Users/x/.ssh/id_rsa"; e.detail = "agent open of a protected file";
+    CHECK(!kai_audit_is_self_block(&e), "an agent's stop still counts");
+
+    /* A hook with a live session: every file it writes in Kai's registry is
+     * one the extension allows the signed kai CLI under an agent: zero stops. */
+    snprintf(p, sizeof p, "%s/sessions", kh);
+    mkdir(p, 0700);
+    snprintf(p, sizeof p, "%s/sessions/%d.json", kh, (int)getpid());
+    FILE *f = fopen(p, "w");
+    if (f) { fputs("{\"session\":\"S-live-1\"}", f); fclose(f); }
+    char cmd[2000];
+    const char *events[] = {
+        "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"agent-sid-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"},\"cwd\":\"/tmp\"}",
+        "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"agent-sid-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"},\"tool_response\":{\"stdout\":\"a\"},\"cwd\":\"/tmp\"}",
+        "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"agent-sid-1\",\"prompt\":\"hi\",\"cwd\":\"/tmp\"}"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(cmd, sizeof cmd, "printf '%%s' '%s' | KAI_HOME='%s' ./kai hook claude > /dev/null 2>&1", events[i], kh);
+        (void)system(cmd);
+    }
+    int files = 0;
+    snprintf(p, sizeof p, "%s/S-live-1.json", act);
+    struct stat st;
+    CHECK(stat(p, &st) == 0, "the hook wrote its live session's activity record");
+    CHECK(walk_registry_allowed(reg, &files) && files > 0, "a hook with a live session causes zero stops");
+}
+
 int main(void) {
     /* Hermetic + avoids touching the real audit log: point KAI_HOME at a temp
      * dir BEFORE anything calls kai_home() (it caches on first use). */
@@ -3228,8 +3449,10 @@ int main(void) {
     test_pause();
     test_policy_agent_refusal();
     test_policy_pending();
+    test_storage_groups();
     test_open_write_classification();
     test_s0_control_store();
+    test_preview2_self_blocks();
     test_s0_hook_errors();
     test_s0_sandbox_guard();
     test_trust_store();
@@ -3250,6 +3473,7 @@ int main(void) {
     test_codex_analytics();
     test_capture_grants();
     test_daily_top();
+    test_masked_today();
     test_working_inflight();
     test_switch_migration();
     test_policy_integrity();

@@ -29,8 +29,11 @@ struct NowPageView: View {
                     Spacer()
                     Text(summary.text).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
                 }
-                Text("Your agent sessions, across all projects.").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                    .padding(.top, 2).padding(.bottom, 18)
+                Text(KaiWordsMain.headline).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                    .padding(.top, 2).padding(.bottom, 14)
+                // preview.3: protection first, the same panel as the mini window.
+                ProtectionPanel(compact: false).padding(.bottom, 18)
+                CapsLabel("Your agent sessions, across all projects")
                 if !agents.loaded {
                     ProgressView().controlSize(.small)
                 } else if let err = agents.sourceError {
@@ -166,18 +169,27 @@ struct SessionCardView: View {
                 StatePill(text: card.statePill(now: now), working: card.working)
             }
             if recording {
-                HStack(spacing: 6) {
-                    ForEach(card.counts.filter { $0.notReportedBy == nil && !($0.kind == .stops && ($0.value ?? 0) == 0) },
-                            id: \.kind) { c in CountChip(text: c.text, stop: c.kind == .stops) }
+                // 0.5.1: zero counts are hidden.
+                let chips = card.counts.filter { $0.notReportedBy == nil && ($0.value ?? 0) > 0 }
+                if !chips.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(chips, id: \.kind) { c in CountChip(text: c.text, stop: c.kind == .stops) }
+                    }
+                }
+                // The card counts the whole session (Kai's decisions since it
+                // started); Activity holds what was recorded. Say so when they differ.
+                if RecordedSummary.needsLine(card: card), let r = RecordedSummary.of(card.activity) {
+                    Text(r.line).font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
             }
             if let e = card.latestStop {
                 Button { nav.openDecision = e } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.raised.fill").font(.system(size: 10.5)).foregroundStyle(Theme.amber)
-                        Text("Kai " + NowCard.stopLine(e)).font(.system(size: 12)).foregroundStyle(Theme.text)
+                        Text(NowCard.stopLine(e)).font(.system(size: 12)).foregroundStyle(Theme.text)
                         if let d = e.date { Text("· " + LastAction.ago(now.timeIntervalSince(d))).font(.system(size: 11.5)).foregroundStyle(Theme.muted) }
                         Spacer()
+                        CopyButton(text: CardText.brief(e, sessionName: s.name.isEmpty ? s.projectName : s.name, project: s.project))
                         Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.muted)
                     }
                     .contentShape(Rectangle())
@@ -190,6 +202,10 @@ struct SessionCardView: View {
                         Text("↳ " + (c.kind == "nested" ? "Nested session" : "Background service")
                              + (c.isWorking ? " · working" : " · idle"))
                             .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                            .padding(.leading, 40)   // under its parent's name, not the card edge
+                            .help(c.kind == "nested"
+                                  ? "A session \(s.displayAgent) started inside this one. Its actions count here."
+                                  : "A helper process \(s.displayAgent) runs for this session (for example an MCP server). Kai attributes it to this session.")
                     }
                 }
             }
@@ -199,8 +215,6 @@ struct SessionCardView: View {
                     Text(note).font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button("Ask about this") { nav.ask(aboutSession: card.focus(now: now, recording: recording)) }
-                    .buttonStyle(GhostButtonStyle()).controlSize(.small)
                 Button("Open →") { nav.showActivity(session: s.id, agent: s.agent) }
                     .buttonStyle(LimeButtonStyle(subtle: true))
             }
@@ -227,8 +241,7 @@ struct SessionCardView: View {
         } else if let l = card.lastLine(now: now) {
             Text(l).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
         } else {
-            Text(card.agentKey == "codex" ? "No command recorded yet" : "Nothing recorded yet in this session")
-                .font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+            Text(card.quietLine(now: now)).font(.system(size: 12.5)).foregroundStyle(Theme.muted)
         }
     }
 }
@@ -324,7 +337,7 @@ struct ActivityTimelineView: View {
             var g = g
             let q = nav.search.trimmingCharacters(in: .whitespaces).lowercased()
             g.events = g.events.filter { e in
-                nav.filter.matches(e.kind) && (q.isEmpty || e.title.lowercased().contains(q) || e.object.lowercased().contains(q))
+                nav.filter.matches(e) && (q.isEmpty || e.title.lowercased().contains(q) || e.object.lowercased().contains(q))
             }
             return g.events.isEmpty ? nil : g
         }
@@ -353,13 +366,18 @@ struct ActivityTimelineView: View {
                         Text(g.agent.isEmpty ? "Connections · Internet watching · today" : g.header(now: Date()))
                             .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
                         Spacer()
-                        if g.events.count > 1 { Text(ActivityFeed.n(g.events.count, "event")).font(.system(size: 11)).foregroundStyle(Theme.muted) }
+                        // 0.5.1: the same numbers as the session's Now card.
+                        if let r = g.recorded { Text(r.countsText).font(.system(size: 11)).foregroundStyle(Theme.muted) }
+                        else if g.events.count > 1 { Text(ActivityFeed.n(g.events.count, "event")).font(.system(size: 11)).foregroundStyle(Theme.muted) }
                     }
                     .padding(.top, 12).padding(.bottom, 7)
                     RecordList {
                         ForEach(Array(g.events.prefix(60).enumerated()), id: \.element.id) { i, e in
                             if i > 0 { Divider() }
-                            TimelineRow(event: e) { open(e) }
+                            TimelineRow(event: e, copyText: CardText.brief(e, session: g.agent.isEmpty ? "Internet watching" : g.header(now: Date()),
+                                                                          project: g.projectPath.isEmpty ? nil : g.projectPath),
+                                        block: e.site.map { site in { blockSite(site) } },
+                                        unblock: e.kind == .stop && e.site != nil ? { BlockList.shared.unblock(e.site!, model: model) } : nil) { open(e) }
                         }
                     }
                 }
@@ -369,20 +387,51 @@ struct ActivityTimelineView: View {
                     .font(.system(size: 12)).foregroundStyle(Theme.muted).padding(.top, 10)
             }
         }
+        .confirmationDialog("Turn on blocking for your list?", isPresented: $askTurnOn) {
+            Button("Turn on Watch + block my list") { model.setSwitch("egress", InternetMode.blocklist.egress) }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("The site is on your block list. In Watch, Kai only records connections; with Watch + block my list it also refuses agents' direct connections to the sites on your list.")
+        }
     }
+
+    /// Block site, from a Seen connection: on the list, then (in Watch) asked
+    /// once whether to turn on blocking for the list.
+    private func blockSite(_ site: String) {
+        BlockList.shared.add(site, model: model)
+        if BlockList.shared.offerTurnOn { askTurnOn = true; BlockList.shared.offerTurnOn = false }
+    }
+    @State private var askTurnOn = false
 
     private func open(_ e: TimelineEvent) {
         if let id = e.stopEventID, let a = model.events.first(where: { $0.id == id }) { nav.openDecision = a; return }
         nav.openEvent = e
     }
 
+    /// preview.3: "Hidden and stopped" first; everything else behind "All activity".
     private func filterBar(_ groups: [TimelineGroup]) -> some View {
-        HStack(spacing: 10) {
-            Picker("", selection: $nav.filter) {
-                ForEach(TimelineFilter.allCases) { f in Text(f.rawValue).tag(f) }
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("", selection: Binding(get: { nav.filter == .hiddenStopped },
+                                          set: { nav.filter = $0 ? .hiddenStopped : .all })) {
+                Text("Hidden and stopped").tag(true)
+                Text("All activity").tag(false)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
-            Spacer(minLength: 4)
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
+            HStack(spacing: 10) {
+                if nav.filter != .hiddenStopped {
+                    Picker("", selection: $nav.filter) {
+                        ForEach(TimelineFilter.detailed) { f in Text(f.rawValue).tag(f) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                }
+                Spacer(minLength: 4)
+                filterMenus(groups)
+            }
+        }
+    }
+
+    @ViewBuilder private func filterMenus(_ groups: [TimelineGroup]) -> some View {
+        Group {
             Menu {
                 Button("All projects") { nav.projectFilter = nil }
                 Divider()
@@ -422,6 +471,9 @@ struct ActivityTimelineView: View {
                     Button("Turn on") { model.setSwitch("record_activity", "on") }.buttonStyle(LimeButtonStyle(subtle: true))
                 case .nothing:
                     Text("No agent activity today.").font(.system(size: 13))
+                case .noMatch where nav.filter == .hiddenStopped && nav.search.isEmpty:
+                    Text("Nothing hidden or stopped today.").font(.system(size: 13))
+                    Button("All activity") { nav.filter = .all }.buttonStyle(GhostButtonStyle())
                 case .noMatch:
                     Text("Nothing Kai recorded today matches these filters.").font(.system(size: 13))
                     Button("Show everything") {
@@ -447,6 +499,11 @@ struct ActivityTimelineView: View {
 
 struct TimelineRow: View {
     let event: TimelineEvent
+    /// What the row's copy icon copies (CardText.brief).
+    var copyText: String = ""
+    /// 0.5.1: Block site (a Seen connection) / Unblock (a Stopped one).
+    var block: (() -> Void)? = nil
+    var unblock: (() -> Void)? = nil
     let open: () -> Void
     @State private var hover = false
     var body: some View {
@@ -463,8 +520,16 @@ struct TimelineRow: View {
                     }
                 }
                 Spacer(minLength: 8)
+                if let u = unblock {
+                    Button("Unblock", action: u).buttonStyle(.plain).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.teal)
+                } else if let b = block, event.kind == .connection, InternetMode.blocklistOffered,
+                          let site = event.site, !BlockList.shared.contains(site) {
+                    Button("Block site", action: b).buttonStyle(.plain).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.teal)
+                        .help("Add \(site) to Blocked sites (Settings → Internet).")
+                }
                 Text(event.outcome).font(.system(size: 11)).foregroundStyle(event.kind == .stop ? Theme.amber : Theme.muted)
                 Text(clock).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.muted)
+                if !copyText.isEmpty { CopyButton(text: copyText) }
                 Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
@@ -472,7 +537,10 @@ struct TimelineRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { h in
+            hover = h
+            if h { MainNav.shared.selectedCopy = copyText } else if MainNav.shared.selectedCopy == copyText { MainNav.shared.selectedCopy = nil }
+        }
     }
     private var clock: String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"
@@ -485,6 +553,7 @@ struct TimelineRow: View {
         case .connection: return "network"
         case .stop: return "hand.raised"
         case .tool: return "wrench.and.screwdriver"
+        case .hidden: return "eye.slash"
         }
     }
 }
@@ -502,6 +571,8 @@ struct TimelineEventSheet: View {
             HStack(spacing: 10) {
                 if !event.agent.isEmpty { AgentLogo(agent: event.agent, size: 28) }
                 Text(event.title).font(.system(size: 19, weight: .semibold))
+                Spacer()
+                CopyButton(text: CardText.brief(event, session: session))
             }
             Text(event.what).font(.system(size: 13)).foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
@@ -509,21 +580,25 @@ struct TimelineEventSheet: View {
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
                 row("Evidence", event.evidence)
                 row("Outcome", event.outcome)
+                if !event.evidenceLevel.isEmpty { row("Evidence level", event.evidenceLevel) }
                 row("Session", session)
-                if !event.object.isEmpty { row(event.kind == .command ? "Program" : "Path", event.object) }
+                if !event.object.isEmpty {
+                    let label = event.kind == .command ? "Program" : event.isConnection ? "Site" : "Path"
+                    row(label, event.fullPath.isEmpty ? event.object : event.fullPath, copy: "Copy \(label.lowercased())")
+                }
                 row("Time", Date(timeIntervalSince1970: event.ts).formatted(date: .abbreviated, time: .standard))
             }
             HStack {
-                Spacer()
-                Button("Ask about this →") {
-                    dismiss()
-                    nav.ask(about: ActivityItem(id: event.id, kind: event.kind == .file ? .read : event.kind == .command ? .command : .tool,
-                                                agentKey: event.agent, agent: ActivityFeed.agentTitle(event.agent),
-                                                title: event.title, detail: event.object, count: 1, countText: "1",
-                                                outcome: event.outcome, source: event.evidence, session: session,
-                                                scope: "This one request", examples: [], explanation: event.what))
-                    nav.page = .ask
+                if let site = event.site, InternetMode.blocklistOffered {
+                    if event.kind == .stop {
+                        Button("Unblock \(site)") { BlockList.shared.unblock(site, model: model); dismiss() }
+                            .buttonStyle(GhostButtonStyle())
+                    } else if !BlockList.shared.contains(site) {
+                        Button("Block site") { BlockList.shared.add(site, model: model); dismiss() }
+                            .buttonStyle(GhostButtonStyle())
+                    }
                 }
+                Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding(.top, 22)
@@ -539,11 +614,15 @@ struct TimelineEventSheet: View {
         return g?.header(now: Date()) ?? ActivityFeed.agentTitle(event.agent)
     }
 
-    @ViewBuilder private func row(_ k: String, _ v: String) -> some View {
+    /// `copy`: a copy icon after the value (the path / program / site snippet).
+    @ViewBuilder private func row(_ k: String, _ v: String, copy: String? = nil) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
-            Text(v).font(.system(size: 13)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
-                .multilineTextAlignment(.trailing)
+            HStack(spacing: 6) {
+                Text(v).font(.system(size: 13)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                if let copy { CopyButton(text: v, label: copy) }
+            }
         }
     }
 }

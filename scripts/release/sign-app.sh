@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
 # Step 7: Developer ID signing of Kai.app and its network system extension.
+# 2.0: and its storage (Endpoint Security) system extension.
 #
 #   sign-app.sh entitlements <outdir> <team>   release entitlements (tests use this)
 #   sign-app.sh sign <Kai.app>                 embed profiles, sign inside out
@@ -12,6 +13,8 @@
 #   KAI_DEVID_APP     "Developer ID Application: Name (TEAMID)"
 #   KAI_APP_PROFILE   Developer ID provisioning profile for io.github.sameehj.kai
 #   KAI_EXT_PROFILE   Developer ID provisioning profile for io.github.sameehj.kai.network
+#   KAI_STORAGE_PROFILE Developer ID provisioning profile for io.github.sameehj.kai.storage
+#                     (must carry com.apple.developer.endpoint-security.client)
 #
 # A Developer ID system extension must hold the content filter in its
 # system-extension form (content-filter-provider-systemextension); the bare
@@ -22,18 +25,23 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 EXT_ID=io.github.sameehj.kai.network
+STORAGE_ID=io.github.sameehj.kai.storage
 FAILS=0
 ok() { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; FAILS=$((FAILS + 1)); }
 
-release_entitlements() {   # <app|ext> <dst> <team>
+release_entitlements() {   # <app|ext|storage> <dst> <team>
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
         echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
         echo '<plist version="1.0">'
         echo '<dict>'
-        echo '	<key>com.apple.developer.networking.networkextension</key>'
-        echo '	<array><string>content-filter-provider-systemextension</string></array>'
+        if [ "$1" = storage ]; then
+            printf '\t<key>com.apple.developer.endpoint-security.client</key>\n\t<true/>\n'
+        else
+            echo '	<key>com.apple.developer.networking.networkextension</key>'
+            echo '	<array><string>content-filter-provider-systemextension</string></array>'
+        fi
         [ "$1" = app ] && printf '\t<key>com.apple.developer.system-extension.install</key>\n\t<true/>\n'
         echo '	<key>com.apple.security.application-groups</key>'
         echo "	<array><string>$3.io.github.sameehj.kai</string></array>"
@@ -49,6 +57,41 @@ release_entitlements() {   # <app|ext> <dst> <team>
 compiled_team() { sed -n 's/^#define KAI_APP_GROUP "\([A-Z0-9]*\)\..*/\1/p' "$ROOT/include/kai.h"; }
 
 ext_path() { echo "$1/Contents/Library/SystemExtensions/$EXT_ID.systemextension"; }
+storage_path() { echo "$1/Contents/Library/SystemExtensions/$STORAGE_ID.systemextension"; }
+
+# 2.0: the entitlements signed into a bundle and its embedded profile match:
+# every signed key is granted by the profile (same value, or matched by the
+# profile's team wildcard), the profile names this bundle id, and (storage)
+# both carry the Endpoint Security entitlement. Prints one line per problem.
+profile_matches() {   # <bundle> <bundle id> <team>
+    codesign -d --entitlements :- "$1" > "$w/pm-e.plist" 2>/dev/null || : > "$w/pm-e.plist"
+    profile_plist "$1/Contents/embedded.provisionprofile" "$w/pm-p.plist" || { echo "no readable embedded profile"; return; }
+    python3 -I - "$w/pm-e.plist" "$w/pm-p.plist" "$2" "$3" <<'PY'
+import plistlib, sys, fnmatch
+ent_f, prof_f, bid, team = sys.argv[1:5]
+try:
+    ent = plistlib.load(open(ent_f, 'rb'))
+except Exception:
+    print("no signed entitlements"); sys.exit()
+prof = plistlib.load(open(prof_f, 'rb')).get('Entitlements', {})
+def ok(v, pv):
+    if isinstance(v, list):
+        pl = pv if isinstance(pv, list) else [pv]
+        return all(any(isinstance(p, str) and fnmatch.fnmatchcase(str(x), p) for p in pl) for x in v)
+    if isinstance(v, str) and isinstance(pv, str):
+        return fnmatch.fnmatchcase(v, pv)
+    return v == pv
+for k, v in ent.items():
+    if k not in prof: print("signed entitlement %s isn't in the profile" % k)
+    elif not ok(v, prof[k]): print("signed %s isn't allowed by the profile" % k)
+appid = prof.get('com.apple.application-identifier') or prof.get('application-identifier', '')
+if appid != team + "." + bid: print("profile is for %s, not %s.%s" % (appid, team, bid))
+if bid.endswith(".storage"):
+    es = 'com.apple.developer.endpoint-security.client'
+    if ent.get(es) is not True: print("binary lacks %s" % es)
+    if prof.get(es) is not True: print("profile lacks %s" % es)
+PY
+}
 
 profile_plist() {   # <profile> <out>: the decoded profile
     security cms -D -i "$1" > "$2" 2>/dev/null
@@ -61,26 +104,30 @@ entitlements)
     mkdir -p "$out"
     release_entitlements app "$out/app.entitlements" "$team"
     release_entitlements ext "$out/ext.entitlements" "$team"
-    echo "$out/app.entitlements $out/ext.entitlements"
+    release_entitlements storage "$out/storage.entitlements" "$team"
+    echo "$out/app.entitlements $out/ext.entitlements $out/storage.entitlements"
     ;;
 
 sign)
     app="${1:?Kai.app}"
     missing=""
-    for v in KAI_TEAM KAI_DEVID_APP KAI_APP_PROFILE KAI_EXT_PROFILE; do
+    for v in KAI_TEAM KAI_DEVID_APP KAI_APP_PROFILE KAI_EXT_PROFILE KAI_STORAGE_PROFILE; do
         eval "[ -n \"\${$v:-}\" ]" || missing="$missing $v"
     done
     [ -z "$missing" ] || { echo "sign needs:$missing (see the top of $0)"; exit 2; }
     [ "$KAI_TEAM" = "$(compiled_team)" ] || {
         echo "KAI_TEAM $KAI_TEAM isn't the team in include/kai.h KAI_APP_GROUP ($(compiled_team))"; exit 2; }
-    [ -f "$KAI_APP_PROFILE" ] && [ -f "$KAI_EXT_PROFILE" ] || { echo "a provisioning profile file is missing"; exit 2; }
+    [ -f "$KAI_APP_PROFILE" ] && [ -f "$KAI_EXT_PROFILE" ] && [ -f "$KAI_STORAGE_PROFILE" ] || { echo "a provisioning profile file is missing"; exit 2; }
     [ -d "$app" ] || { echo "no app at $app"; exit 2; }
     ext="$(ext_path "$app")"
     [ -d "$ext" ] || { echo "no network extension at $ext"; exit 1; }
+    sto="$(storage_path "$app")"
+    [ -d "$sto" ] || { echo "no storage extension at $sto"; exit 1; }
     set -e
     work="$(mktemp -d)"
     sh "$0" entitlements "$work" "$KAI_TEAM" >/dev/null
     cp "$KAI_EXT_PROFILE" "$ext/Contents/embedded.provisionprofile"
+    cp "$KAI_STORAGE_PROFILE" "$sto/Contents/embedded.provisionprofile"
     cp "$KAI_APP_PROFILE" "$app/Contents/embedded.provisionprofile"
     sign() { codesign --force --options runtime --timestamp --sign "$KAI_DEVID_APP" "$@"; }
     # inside out: the bundled CLI, the extension, then the app
@@ -88,6 +135,7 @@ sign)
     # 0.4: embedded frameworks (llama.framework for Ask Kai's local model)
     for fw in "$app"/Contents/Frameworks/*.framework; do [ -d "$fw" ] && sign "$fw"; done
     sign --entitlements "$work/ext.entitlements" "$ext"
+    sign --entitlements "$work/storage.entitlements" "$sto"
     sign --entitlements "$work/app.entitlements" "$app"
     rm -rf "$work"
     echo "signed $app"
@@ -103,9 +151,8 @@ check)
     [ "$team" = "$(compiled_team)" ] && ok "team $team matches KAI_APP_GROUP" \
         || bad "team $team isn't the KAI_APP_GROUP team $(compiled_team)"
     [ -d "$ext" ] && ok "network extension present" || bad "no network extension at $ext"
-    # Files protection isn't in this release: the storage extension must not ship
-    [ -e "$app/Contents/Library/SystemExtensions/io.github.sameehj.kai.storage.systemextension" ] \
-        && bad "storage extension inside the app (Files isn't in this release)" || ok "no storage extension"
+    sto="$(storage_path "$app")"
+    [ -d "$sto" ] && ok "storage extension present" || bad "no storage extension at $sto"
 
     # entitlements actually signed into each bundle
     for b in "$app" "$ext"; do
@@ -129,6 +176,28 @@ check)
         else
             bad "$n: no embedded Developer ID provisioning profile"
         fi
+    done
+    # 2.0: the storage (Endpoint Security) extension
+    if [ -d "$sto" ]; then
+        n=$(basename "$sto")
+        codesign -dvv "$sto" > "$w/d.txt" 2>&1 || true
+        grep -q "^Authority=Developer ID Application:" "$w/d.txt" && ok "$n: Developer ID Application" \
+            || bad "$n: not signed with Developer ID Application"
+        grep -q "^TeamIdentifier=$team$" "$w/d.txt" && ok "$n: team $team" || bad "$n: team isn't $team"
+        grep -q "flags=.*runtime" "$w/d.txt" && ok "$n: hardened runtime" || bad "$n: no hardened runtime"
+        grep -q "^Timestamp=" "$w/d.txt" && ok "$n: secure timestamp" || bad "$n: no secure timestamp"
+        codesign -d --entitlements :- "$sto" 2>/dev/null | grep -q "<string>$team.io.github.sameehj.kai</string>" \
+            && ok "$n: app group $team.io.github.sameehj.kai" || bad "$n: app group not $team.io.github.sameehj.kai"
+        /usr/libexec/PlistBuddy -c "Print :NSEndpointSecurityEarlyBoot" "$sto/Contents/Info.plist" 2>/dev/null | grep -q true \
+            && ok "$n: NSEndpointSecurityEarlyBoot" || bad "$n: no NSEndpointSecurityEarlyBoot in Info.plist"
+    fi
+    # the signed entitlements and each embedded profile match exactly
+    for pair in "$app:io.github.sameehj.kai" "$ext:$EXT_ID" "$sto:$STORAGE_ID"; do
+        b="${pair%:*}"; bid="${pair##*:}"
+        [ -d "$b" ] || continue
+        probs="$(profile_matches "$b" "$bid" "$team")"
+        [ -z "$probs" ] && ok "$(basename "$b"): signed entitlements match its profile" \
+            || bad "$(basename "$b"): $(echo "$probs" | tr '\n' ';')"
     done
     codesign -d --entitlements :- "$app" 2>/dev/null | grep -q "com.apple.developer.system-extension.install" \
         && ok "app may install the system extension" || bad "app lacks system-extension.install"

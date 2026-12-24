@@ -2,8 +2,8 @@
 //
 // 0.5: the Kai window. Sidebar: Now (home), Activity, Ask Kai, with Settings
 // pinned at the bottom. Toolbar: the health pill (its count comes from the
-// same NowSummary as the Now header), appearance and a menu. The Ask dock is
-// at the bottom of every page (⌘K focuses it, ⌘J hides it). Every project is
+// same NowSummary as the Now header), appearance and a menu. preview.3: the Ask dock is
+// on the Ask Kai page only (⌘K opens it). Every project is
 // in scope; a project is a filter on Activity, and each Now card names its
 // own.
 import AppKit
@@ -37,7 +37,7 @@ final class MainNav: ObservableObject {
     static let shared = MainNav()
     @Published var page: MainPage = .now
     // Activity filters (0.5): kind, agent, session, project. nil = all.
-    @Published var filter: TimelineFilter = .all
+    @Published var filter: TimelineFilter = .hiddenStopped
     @Published var agentFilter: String? = nil
     @Published var sessionFilter: String? = nil
     /// The project filter (a path). 0.4's toolbar workspace picker became this.
@@ -51,13 +51,40 @@ final class MainNav: ObservableObject {
     @Published var askContext: ActivityItem? = nil
     /// Now → Ask about this: the session the dock asks about.
     @Published var askSession: SessionFocus? = nil
+    /// 0.5.3: Kai's recent records, for "Ask about this" first answers.
+    var recentEvents: [AuditEvent] = []
+    /// 0.5.3: ask about a health, error or Repair message.
+    func ask(aboutMessage title: String, detail: String) {
+        askContext = nil; askSession = nil
+        AskController.shared.startThread(title: title, quote: title, agent: nil,
+                                         first: AskSubject.error(title, detail: detail))
+        chatHidden = false
+        focusChat += 1
+    }
+    /// 0.5.3: the copy text of the row the pointer is on (⌘C copies it).
+    var selectedCopy: String? = nil
+
+    static func copySelected() {
+        if let r = NSApp.keyWindow?.firstResponder, r is NSText || r is NSTextView {
+            NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+            return
+        }
+        guard let t = shared.selectedCopy, !t.isEmpty else {
+            NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(t, forType: .string)
+        CopiedToast.shared.show()
+    }
 
     func show(_ p: MainPage) { page = p }
     func showActivity(agent: String?) {
         agentFilter = agent; sessionFilter = nil; filter = .all; search = ""; page = .activity
     }
     func showActivity(session: String, agent: String) {
-        sessionFilter = session; agentFilter = agent; projectFilter = nil; filter = .all; page = .activity
+        // 0.5.1: Open → always lands on the All filter, never the last-used one.
+        sessionFilter = session; agentFilter = agent; projectFilter = nil; filter = .all; search = ""; page = .activity
     }
     func showStops() { filter = .stops; sessionFilter = nil; page = .activity }
     func ask(about item: ActivityItem) {
@@ -65,12 +92,22 @@ final class MainNav: ObservableObject {
         openEvent = nil
         askSession = nil
         askContext = item
+        // 0.5.3 §1.4: the thread opens with Kai's answer, from the records.
+        let rec = item.eventID.flatMap { id in recentEvents.first { $0.id == id } }
+            ?? item.decisionID.flatMap { id in recentEvents.first { $0.decision_id == id } }
+        AskController.shared.startThread(title: item.title, quote: ([item.title, item.agent] + (item.detail.isEmpty ? [] : [item.detail]))
+                                            .filter { !$0.isEmpty }.joined(separator: " · "), agent: item.agentKey,
+                                         first: AskSubject.of(item, event: rec))
         chatHidden = false
         focusChat += 1
     }
     func ask(aboutSession s: SessionFocus) {
         askContext = nil
         askSession = s
+        AskController.shared.startThread(title: "About \(s.agentTitle) · \(s.project)",
+                                         quote: ([s.agentTitle, s.project, s.tab, s.state].filter { !$0.isEmpty && $0 != "—" })
+                                            .joined(separator: " · ") + (s.last.map { "\n" + $0 } ?? ""), agent: s.agent,
+                                         first: AskSubject.session(s))
         chatHidden = false
         focusChat += 1
     }
@@ -96,6 +133,9 @@ final class KaiRecords: ObservableObject {
     private var loading = false
 
     func refresh() async {
+        #if DEBUG
+        if ScreenshotFixture.active { return }
+        #endif
         guard !loading else { return }
         loading = true
         defer { loading = false }
@@ -150,6 +190,8 @@ struct HeaderState: Equatable {
     var text: String
     var tone: Tone
     var detail: String? = nil
+    /// 0.5.1: an agent's hooks failed their test: "Claude Code's hooks need repair", with Repair.
+    var needsRepair = false
 
     @MainActor
     static func make(_ model: AppModel, _ agents: AgentsModel) -> HeaderState {
@@ -165,7 +207,7 @@ struct HeaderState: Equatable {
             if agents.sourceError != nil && Date().timeIntervalSince(AppModel.launchedAt) >= 5 {
                 return HeaderState(text: "Kai can't list agents right now", tone: .attention, detail: agents.sourceError)
             }
-            return HeaderState(text: "Checking…", tone: .none)
+            return HeaderState(text: "Checking hooks…", tone: .none)   // only while the first check runs
         }
         let found = rows.filter(\.detected)
         if found.isEmpty { return HeaderState(text: "No supported agent found", tone: .none) }
@@ -183,8 +225,8 @@ struct HeaderState: Equatable {
             }
         }
         if let broken = found.first(where: { $0.hooks == "failing" }) {
-            return HeaderState(text: "\(ActivityFeed.agentTitle(broken.name)) isn't connected", tone: .attention,
-                               detail: "Kai's hook didn't answer a test request.")
+            return HeaderState(text: "\(StopWords.possessive(ActivityFeed.agentTitle(broken.name))) hooks need repair", tone: .attention,
+                               detail: "Kai's hook didn't answer a test request.", needsRepair: true)
         }
         if found.contains(where: { $0.hooks == "untrusted" }) {
             return HeaderState(text: "Codex needs one step", tone: .attention, detail: AutoConnect.codexTrustLine)
@@ -225,7 +267,8 @@ struct MainWindowView: View {
             VStack(spacing: 0) {
                 if header.tone == .attention || header.tone == .off { banner }
                 page.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !nav.chatHidden {
+                // preview.3: Ask Kai is one place, the sidebar's Ask Kai page.
+                if nav.page == .ask && !nav.chatHidden {
                     Divider()
                     ChatDock(context: { makeContext() })
                 }
@@ -247,6 +290,7 @@ struct MainWindowView: View {
             DecisionDetailSheet(event: e, workspace: nil).environmentObject(model)
         }
         .background(shortcuts)
+        .overlay(alignment: .bottom) { CopiedToastView() }
         .task {
             // Every 3 s while the window is visible, every 15 s otherwise.
             await reload()
@@ -261,6 +305,7 @@ struct MainWindowView: View {
     }
 
     private func reload() async {
+        defer { nav.recentEvents = model.events }
         await model.refresh()
         await agents.refresh()
         await records.refresh()
@@ -269,8 +314,10 @@ struct MainWindowView: View {
     /// ⌘K focuses the chat, ⌘J hides or shows it.
     private var shortcuts: some View {
         HStack {
-            Button("") { nav.chatHidden = false; nav.focusChat += 1 }.keyboardShortcut("k", modifiers: .command)
-            Button("") { nav.chatHidden.toggle() }.keyboardShortcut("j", modifiers: .command)
+            Button("") { nav.page = .ask; nav.chatHidden = false; nav.focusChat += 1 }.keyboardShortcut("k", modifiers: .command)
+            // 0.5.3: ⌘C copies the selected (pointed-at) row's record; in a
+            // text field it stays the normal copy.
+            Button("") { MainNav.copySelected() }.keyboardShortcut("c", modifiers: .command)
         }
         .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
     }
@@ -315,13 +362,16 @@ struct MainWindowView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
+            // preview.3: "Protected" or "Needs attention", from what is running.
+            let p = ProtectionLive.summary(model: model, wall: wall, storage: storage, agents: agents)
             HStack(spacing: 6) {
-                Circle().fill(header.color).frame(width: 8, height: 8)
-                Text(header.text).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                Circle().fill(p.needsAttention ? Theme.amber : Theme.teal).frame(width: 8, height: 8)
+                Text(p.health).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             .padding(.horizontal, 10).padding(.vertical, 4)
             .background(Theme.raised.opacity(0.6), in: Capsule())
-            .help(header.detail ?? header.text)
+            .help(p.rows.filter(\.attention).map(\.line).joined(separator: "\n").isEmpty
+                  ? p.wallsLine : p.rows.filter(\.attention).map(\.line).joined(separator: "\n"))
             .accessibilityElement(children: .combine)
         }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -338,7 +388,6 @@ struct MainWindowView: View {
             .help("Appearance")
             Menu {
                 Button("Refresh") { Task { await reload() } }
-                Button(nav.chatHidden ? "Show chat" : "Hide chat") { nav.chatHidden.toggle() }
                 Divider()
                 Button("Pause Kai for 15 minutes") { GrantManager.shared.pauseAll(minutes: 15) }
                 Button("Settings") { nav.page = .settings }
@@ -360,6 +409,7 @@ struct MainWindowView: View {
                 if let d = header.detail { Text(d).font(.system(size: 12)).foregroundStyle(Theme.muted) }
             }
             Spacer()
+            CopyButton(text: CopyText.message(header.text, detail: header.detail ?? "", where: "Kai health"), label: "Copy message")
             if header.text.hasSuffix("isn't connected") || header.text.hasPrefix("Codex") {
                 Button("Settings → Agents") { nav.go(.settings(.agents)) }
             }
@@ -510,6 +560,7 @@ struct EvidenceSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
+                CopyButton(text: CardText.brief(item))
             }
             Divider().padding(.vertical, 15)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
@@ -519,12 +570,11 @@ struct EvidenceSheet: View {
                 row("Session", item.session)
                 row("Scope", item.scope)
                 ForEach(Array(item.examples.prefix(4).enumerated()), id: \.offset) { i, ex in
-                    row(i == 0 ? "Examples" : "", ex, mono: true)
+                    row(i == 0 ? "Examples" : "", ex, mono: true, copy: true)
                 }
             }
             HStack {
                 Spacer()
-                Button("Ask about this →") { nav.ask(about: item); nav.page = .ask }
                 if item.kind == .stop, let e = model.events.first(where: { $0.id == item.eventID }) {
                     Button("Open decision") { nav.openItem = nil; DispatchQueue.main.async { nav.openDecision = e } }
                 }
@@ -536,12 +586,15 @@ struct EvidenceSheet: View {
         .frame(width: 540)
     }
 
-    @ViewBuilder private func row(_ k: String, _ v: String, mono: Bool = false) -> some View {
+    @ViewBuilder private func row(_ k: String, _ v: String, mono: Bool = false, copy: Bool = false) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
-            Text(v).font(mono ? .system(size: 12, design: .monospaced) : .system(size: 13))
-                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
-                .multilineTextAlignment(.trailing)
+            HStack(spacing: 6) {
+                Text(v).font(mono ? .system(size: 12, design: .monospaced) : .system(size: 13))
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
+                if copy, !v.contains("REDACTED") { CopyButton(text: v, label: "Copy example") }
+            }
         }
     }
 }
@@ -563,13 +616,28 @@ struct DecisionDetailSheet: View {
 
     private var item: ActivityItem { ActivityFeed.stopItem(event, workspace: workspace) }
     private var allow: NarrowAllow.Eligibility { NarrowAllow.eligibility(event) }
+    /// The `kai why` record: fetched when the sheet opens, else the cached one.
+    private var whyRec: WhyRecord? { why ?? event.decision_id.flatMap { records.why[$0] } }
+    @State private var notRight: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(item.title).font(.system(size: 20, weight: .semibold))
+            // 0.5.1: what was stopped, with Kai as the subject.
+            HStack(alignment: .firstTextBaseline) {
+                Text(StopWords.line(event)).font(.system(size: 20, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                CopyButton(text: CardText.brief(event, sessionName: AgentsModel.shared.sessions
+                    .first { $0.id == event.session }?.name))
+            }
+            // Why.
             Text(event.detail.sentenceEnded).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-            if let r = why?.retryLine {
+            if let r = whyRec?.retryLine {
                 Text(r.sentenceEnded).font(.system(size: 13)).foregroundStyle(Theme.muted)
+            }
+            if let rec = whyRec?.recovery, !rec.isEmpty {
+                Text("What you can do: \(rec)").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if event.isNetwork {
                 DecisionSheet(event: event, grants: GrantManager.shared).environmentObject(model)
@@ -577,13 +645,14 @@ struct DecisionDetailSheet: View {
             DisclosureGroup("Technical details", isExpanded: $showDetails) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     detail("Agent", event.agentName)
-                    detail("Checked by", why?.component ?? (event.isNetwork ? "network wall" : "agent hook"))
+                    detail("Checked by", whyRec?.component ?? (event.isNetwork ? "network wall" : "agent hook"))
                     detail("Rule", event.rule)
                     detail("Tool", event.tool ?? "—")
                     // A command shows only its program name, never the command line.
-                    detail("Target", event.excerpt.map { event.actionLabel == "Command" ? ActivityFeed.program($0) : $0 } ?? "—")
-                    detail("Session", why?.attribution ?? event.session ?? "—")
-                    detail("Decision", event.decision_id ?? "—")
+                    detail("Target", event.excerpt.map { event.actionLabel == "Command" ? ActivityFeed.program($0) : $0 } ?? "—",
+                           copy: "Copy target")
+                    detail("Session", whyRec?.attribution ?? event.session ?? "—")
+                    detail("Decision", event.decision_id ?? "—", copy: "Copy decision ID")
                     detail("Time", event.date?.formatted(date: .abbreviated, time: .standard) ?? event.ts)
                 }
                 .font(.system(size: 12)).padding(.top, 6)
@@ -599,8 +668,21 @@ struct DecisionDetailSheet: View {
                 case .notApplicable:
                     EmptyView()
                 }
+                // "Not right": this stop was a false positive (recorded on this Mac).
+                if let id = event.decision_id, !id.isEmpty {
+                    if let n = notRight {
+                        Text(n).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    } else {
+                        Button("Not right") {
+                            Task {
+                                let r = await KaiCLI.run(["not-right", id])
+                                notRight = r.ok ? "Marked. Thanks." : "Couldn't mark it: \(r.message)"
+                            }
+                        }
+                        .help("Tell Kai this stop was wrong. It's recorded on this Mac as a false positive.")
+                    }
+                }
                 Spacer()
-                Button("Ask about this →") { dismiss(); nav.ask(about: item); nav.page = .ask }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding(.top, 8)
@@ -616,10 +698,13 @@ struct DecisionDetailSheet: View {
         }
     }
 
-    @ViewBuilder private func detail(_ k: String, _ v: String) -> some View {
+    @ViewBuilder private func detail(_ k: String, _ v: String, copy: String? = nil) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
-            Text(v).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+            HStack(spacing: 6) {
+                Text(v).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                if let copy, v != "—", !v.contains("REDACTED") { CopyButton(text: v, label: copy) }
+            }
         }
     }
 }
@@ -695,3 +780,12 @@ enum NarrowAllow {
         return "Allowed for 5 minutes: \(e.agentName) may read this file with its file tool. Ask it to retry."
     }
 }
+
+#if DEBUG
+extension KaiRecords {
+    func loadFixture(groups: ActivityGroups?, why: [String: WhyRecord]) {
+        self.groups = groups
+        self.why = why
+    }
+}
+#endif

@@ -17,22 +17,22 @@ option(KAI_RELEASE "Release build: ignore KAI_HOME / KAI_POLICY" OFF)
 
 set(KAI_CORE
   src/util.c src/policy.c src/scan.c src/sha256.c src/audit.c src/net.c
-  src/storage.c src/storage_prof.c src/grant.c src/approval_store.c src/proc.c
+  src/storage.c src/storage_prof.c src/storage_wall.c src/envmask.c src/grant.c src/approval_store.c src/proc.c
   src/shell.c src/winshell.c src/session.c src/agent_rules.c
   third_party/cjson/cJSON.c)
 set(KAI_APP
   src/hooks.c src/install.c src/manage.c src/report.c src/health.c
-  src/grant_cli.c src/status.c src/demo.c src/stats.c src/activity.c)
+  src/grant_cli.c src/status.c src/demo.c src/stats.c src/activity.c src/hooks_envmask.c)
 
 if(WIN32)
   list(APPEND KAI_CORE src/platform_win.c
     third_party/musl-regex/regcomp.c third_party/musl-regex/regexec.c
     third_party/musl-regex/tre-mem.c)
   # No Internet wall (gateway) and no Files wall (storaged) on Windows yet.
-  list(APPEND KAI_APP src/gateway_none.c src/storaged_none.c)
+  list(APPEND KAI_APP src/gateway_none.c src/storaged_none.c src/maskrun_win.c)
 else()
   list(APPEND KAI_CORE src/platform_posix.c)
-  list(APPEND KAI_APP src/gateway.c src/storaged.c)
+  list(APPEND KAI_APP src/gateway.c src/storaged.c src/maskrun_posix.c)
 endif()
 
 # src/kai_commit.h: the commit `kai version` reports.
@@ -93,6 +93,17 @@ if(WIN32)
   target_link_options(kai PRIVATE /MANIFEST:NO)
 endif()
 
+# kai-mask: the one program that opens a .env for an agent (kai run, kai show).
+if(WIN32)
+  add_executable(kai-mask src/kai_mask_win.c)
+  kai_target_setup(kai-mask)
+  target_link_libraries(kai-mask PRIVATE libkai)
+  target_sources(kai-mask PRIVATE compat/win/kai.rc)
+  target_link_options(kai-mask PRIVATE /MANIFEST:NO)
+  add_dependencies(kai kai-mask)
+  install(TARGETS kai-mask RUNTIME DESTINATION .)
+endif()
+
 # Test-only binary with the policy test seam (never shipped), like the Makefile.
 add_executable(kai-test src/main.c ${KAI_APP})
 kai_target_setup(kai-test)
@@ -109,7 +120,23 @@ add_executable(kai_unit_tests tests/run_tests.c)
 kai_target_setup(kai_unit_tests)
 target_link_libraries(kai_unit_tests PRIVATE libkai)
 set_target_properties(kai_unit_tests PROPERTIES OUTPUT_NAME run_tests)   # its agent rule matches *run_tests*
-add_test(NAME unit COMMAND kai_unit_tests)
+add_test(NAME unit COMMAND kai_unit_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+if(WIN32)   # the tests' /tmp is \tmp on this drive
+  file(MAKE_DIRECTORY /tmp)
+endif()
+
+# 2.0's portable suites
+foreach(t preview4_tests preview5_tests mask/run_mask_tests)
+  get_filename_component(n ${t} NAME)
+  add_executable(${n} tests/${t}.c)
+  kai_target_setup(${n})
+  target_link_libraries(${n} PRIVATE libkai)
+  if(WIN32)
+    target_sources(${n} PRIVATE compat/win/kai.rc)
+    target_link_options(${n} PRIVATE /MANIFEST:NO)
+  endif()
+  add_test(NAME ${n} COMMAND ${n} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endforeach()
 
 if(WIN32)
   add_executable(kai_win_tests tests/windows/run_win_tests.c src/install.c src/health.c)
@@ -158,6 +185,12 @@ if(Python3_FOUND)
     COMMAND ${Python3_EXECUTABLE} -I tests/escape/run_escape.py $<TARGET_FILE:kai>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   if(WIN32)
+    add_test(NAME windows-env
+      COMMAND ${Python3_EXECUTABLE} -I tests/windows/run_win_env_tests.py $<TARGET_FILE:kai>
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME windows-check
+      COMMAND ${Python3_EXECUTABLE} -I tests/windows/run_win_check_tests.py
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME windows-hooks
       COMMAND ${Python3_EXECUTABLE} -I tests/windows/run_win_hook_tests.py $<TARGET_FILE:kai>
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

@@ -38,26 +38,76 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
 
     var identity: String? = nil   // the agent's verified signing identity (network records)
     var decision_id: String? = nil   // Nov 1 step 4: the ID the agent was given with a denial
+    /// preview.4: > 0 on a record that counts the same stop again.
+    var repeats: Int? = nil
+    /// preview.4: an agent's background process was stopped; nobody was waiting.
+    var background: Bool? = nil
+    /// How many tries this record stands for.
+    var tries: Int { max(repeats ?? 1, 1) }
+    /// Worth a card or a notification: a new stop someone is waiting on.
+    var interrupts: Bool { isBlock && !isSilent && !isKaiSelfBlock && background != true && (repeats ?? 0) == 0 }
+    /// "Codex tried to change its own configuration. Kai stopped it.": the
+    /// extension's own sentence (preview.4), else nil.
+    var stopSentence: String? {
+        guard isStorage, let r = rawDetail.range(of: " Kai stopped it."), rawDetail.contains(" tried to ") else { return nil }
+        return String(rawDetail[..<r.upperBound])
+    }
 
     enum CodingKeys: String, CodingKey {
         case ts, source, event, decision, rule, rawDetail = "detail", h, tool, target, match, session, cwd,
-             identity, decision_id
+             identity, decision_id, repeats, background
     }
     var id: String { h }
     var date: Date? { AuditEvent.iso.date(from: ts) }
     var isBlock: Bool { decision == "block" }
+    /// preview.2: Kai stopping Kai (the signed kai CLI and its session
+    /// records, kai-mask reading the pause markers; Dec 22-23). Not a stop of
+    /// an agent: never in Recent or today's count (kai_audit_is_self_block).
+    var isKaiSelfBlock: Bool {
+        guard isStorage, isBlock else { return false }
+        let t = target ?? ""
+        if t.hasPrefix("kai-component:") {
+            return rawDetail.contains("changing a file your rules protect") || rawDetail.contains("Kai's session")
+        }
+        return t.contains("/.kai/registry/pause-") && rawDetail == "agent open of a protected file"
+    }
     /// "After the block, the agent ..." follow-ups belong to their block.
     var isNote: Bool { decision == "note" }
     var isExempt: Bool { decision == "exempt" }
     var isNotable: Bool { decision != "allow" }
     var isNetwork: Bool { source == "network" || source == "gateway" }
     var isStorage: Bool { source == "storage" }
+    /// 2.0: a storage record about a process Kai couldn't attribute
+    /// (Indeterminate): never called an agent.
+    var isUnattributed: Bool {
+        isStorage && (event.lowercased().hasPrefix("unattributed") || rule == "unattributed_process")
+    }
+    /// 2.0: a storage record's category word, from its fingerprint
+    /// ("git-host:3f2a…" in match or target) or a bare-word rule. nil when none.
+    var storageCategory: String? {
+        guard isStorage else { return nil }
+        func word(_ s: String?) -> String? {
+            guard let s, let i = s.firstIndex(of: ":"), !s.contains("/") else { return nil }
+            let w = s[..<i].lowercased()
+            return !w.isEmpty && w.count <= 40 && w.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) ? w : nil
+        }
+        if let w = word(match) ?? word(target) { return w }
+        let r = rule.lowercased()
+        let codes: Set<String> = ["protected_resource", "unattributed_process", ""]
+        return !codes.contains(r) && !r.contains("/") && !r.contains(" ") && r.allSatisfy({ $0.isLetter || $0 == "-" }) ? r : nil
+    }
     var isPrompt: Bool { event == "UserPromptSubmit" || event == "beforeSubmitPrompt" }
 
     /// Network, gateway and storage records name the agent in `event`; hook
     /// records put it in `source`.
     var agentName: String {
         let who = (isNetwork || isStorage) ? event : source
+        if isStorage {
+            // 2.0: the extension names the subject: an agent, "<process> (verified
+            // non-agent)" or "unattributed process (<process>)".
+            if isUnattributed { return "An unattributed process" }
+            if who.contains(" ") || who.contains("(") { return who.prefix(1).uppercased() + who.dropFirst() }
+        }
         switch who {
         case "claude": return "Claude Code"
         case "cursor": return "Cursor"
@@ -89,6 +139,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             case "approved", "used": return "Allowed"
             case "revoked", "expired": return "Ended"
             case "denied": return "Kept blocked"
+            case "dismissed", "unanswered": return "Not answered"
             default: break
             }
         }
@@ -145,6 +196,8 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             case "approved": return "You allowed \(who) to use \(t)."
             case "used": return "\(who) used its permission for \(t)."
             case "denied": return "You kept \(t) blocked for \(who)."
+            case "dismissed": return "The card for \(t) was closed. It's always protected, so it stays blocked."
+            case "unanswered": return "Nobody answered the card for \(t). It stays blocked."
             case "revoked": return "The permission for \(t) was removed."
             case "expired": return "The permission for \(t) ended."
             case "rejected": return "Kai ignored a permission for \(t) that wasn't signed by Kai."
@@ -166,8 +219,10 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             }
             return "\(who) tried to reach \(t). \(outcome)"
         }
+        if let s = stopSentence { return s }
         if isStorage {
-            let name = (t as NSString).lastPathComponent
+            // A fingerprint ("ssh-key:3f2a…") is never shown as a file name.
+            let name = storageCategory != nil ? "" : (t as NSString).lastPathComponent
             return "\(who) tried to open \(name.isEmpty ? "a protected file" : name). \(outcome)"
         }
         if decision == "redact" || decision == "replace" {

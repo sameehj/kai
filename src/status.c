@@ -85,7 +85,7 @@ static int internet_opted_in(void) {
 
 /* Spec v2.1 A.1: the security contract, word for word wherever it's shown. */
 static const char *CONTRACT =
-    "Kai Preview checks supported actions inside Claude Code, Codex and Cursor before they run. It is an extra "
+    "Kai checks supported actions inside Claude Code, Codex and Cursor before they run. It is an extra "
     "safety layer, not isolation or OS-level enforcement: hooks run with your permissions, cover only the actions "
     "each agent reports to them, and a program the agent runs can get around them. Codex runs hooks only after "
     "you trust them.";
@@ -174,7 +174,49 @@ static int agent_report(agent_state *a, sb_t *o) {
     return word;
 }
 
+/* L3: the shared state first, then each part as measured (never assumed). */
+static cJSON *fresh_json(const char *path, long max_age) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0 || (long)(time(NULL) - st.st_mtime) > max_age) return NULL;
+    size_t len = 0;
+    char *t = kai_read_file(path, 1 << 16, &len);
+    if (!t) return NULL;
+    cJSON *o = cJSON_Parse(t);
+    free(t);
+    return o;
+}
+
+static void print_state_line(void) {
+    long long now = (long long)time(NULL);
+    int st = kai_state_current(now);
+    long long age = kai_app_heartbeat_age(now);
+    const char *appw = !app_installed() ? "not installed"
+                     : age < 0 ? "not running" : age > KAI_APP_MISSING_AFTER_S ? "not responding" : "running";
+    char storage[160] = "not reporting";
+    int files = kai_wall_truth("storage"), inet = kai_wall_truth("network");
+    cJSON *sh = fresh_json("/tmp/kai-storage-health.json", 30);
+    if (sh) {
+        cJSON *mode = cJSON_GetObjectItemCaseSensitive(sh, "mode");
+        const char *m = cJSON_IsString(mode) ? mode->valuestring : "?";
+        if (files == KAI_WALL_TRUE_NO_ACCESS) snprintf(storage, sizeof storage, "needs Full Disk Access");
+        else if (files == KAI_WALL_TRUE_OLD)
+            snprintf(storage, sizeof storage, "an old build is running (build %d is installed): open Kai to finish updating",
+                     kai_bundled_extension_build("/Applications/Kai.app", KAI_FILES_EXTENSION_ID));
+        else if (strcmp(m, "block") != 0) snprintf(storage, sizeof storage, "Record only");
+        else snprintf(storage, sizeof storage, "Protect");
+        cJSON *sst = cJSON_GetObjectItemCaseSensitive(sh, "state");
+        if (cJSON_IsString(sst) && !strcmp(sst->valuestring, "Off")) snprintf(storage, sizeof storage, "allowing everything (Off)");
+        cJSON_Delete(sh);
+    }
+    cJSON *nh = fresh_json(kai_network_heartbeat_path(), 30);
+    const char *net = nh && inet == KAI_WALL_TRUE_OLD ? "an old build is running: open Kai to finish updating"
+                    : nh ? "reporting" : "not reporting";
+    if (nh) cJSON_Delete(nh);
+    printf("Kai is %s · app: %s · storage: %s · network: %s\n", kai_state_word_shown(st), appw, storage, net);
+}
+
 int kai_cmd_status_text(void) {
+    print_state_line();
     int app = app_installed();
     char *codex = kai_codex_hooks_path();
     agent_state agents[] = {
@@ -196,41 +238,53 @@ int kai_cmd_status_text(void) {
     free(codex);
     const char *head = installed && checking == installed ? "Checking"
                      : any_on ? "Partly checking" : "Not checking";
-    printf("Kai%s %s · %s\n", app ? "" : " Preview", KAI_VERSION, head);
+    printf("Kai %s · %s\n", KAI_VERSION, head);
     if (kai_plat_is_windows())
-        printf("%s\nWindows dev preview: Kai checks inside your agents only. There is no Kai app, Internet wall or "
-               "Files wall on Windows yet.\n", CONTRACT);
-    else if (!app) printf("%s\nKai Preview checks inside your agents. The Kai app adds the Internet wall, which "
-                     "records the connections it observes and blocks nothing in this release.\n", CONTRACT);
+        printf("%s\nKai checks inside your agents. On Windows nothing blocks files or connections at the system "
+               "level; Kai Watch, if installed, records the connections it observes.\n", CONTRACT);
+    else if (!app) printf("%s\nKai checks inside your agents. The Kai app adds Files protection by macOS, and "
+                     "records the connections it observes.\n", CONTRACT);
     printf("Agents\n%s", buf ? buf : "");
     free(buf);
 
 
     int files = kai_wall_observed_level("storage"), internet = kai_wall_observed_level("network");
-    (void)files;   /* Files protection is not included in this release */
+    char fw[80] = "not included in this release";
+    if (files_included())
+        kai_strlcpy(fw, kai_wall_truth("storage") == KAI_WALL_TRUE_OLD ? "an old version is running (open Kai)"
+                      : files == 2 ? "blocking" : files == 1 ? "recording only, not blocking" : files == 0 ? "off" : "not running", sizeof fw);
     char pstate[16] = "";
     kai_heartbeat_field("network", "policy_state", pstate, sizeof pstate);
-    /* Nov 1 corrective change: release builds watch, never block */
+    /* Nov 1 corrective change: release builds never run strict "only allowed
+     * hosts". 0.5.1: Watch + block my list refuses agents' direct connections
+     * to the listed sites, and only those. */
+    char watch_buf[160];
     const char *watch_only = kai_internet_protect_available() ? ""
-        : " (records the connections it observes; blocks nothing in this release)";
+        : " (records the connections it observes; blocks nothing)";
     char asked[96] = "";
     {
         char perr[256];
         kai_policy *sp = kai_policy_load(NULL, perr, sizeof perr);
         if (!kai_internet_protect_available() && kai_policy_egress_requested(sp) == KAI_EGRESS_BLOCK)
-            snprintf(asked, sizeof asked, " (your policy asks for Protect; this release only watches)");
+            snprintf(asked, sizeof asked, " (your policy asks for only allowed hosts; this release watches)");
+        if (sp && kai_policy_egress_mode(sp) == KAI_EGRESS_BLOCKLIST) {
+            int n = kai_blocked_sites_count(sp);
+            snprintf(watch_buf, sizeof watch_buf, " (Watch + block my list: refuses agents' direct connections to "
+                     "%d listed site%s; records the rest)", n, n == 1 ? "" : "s");
+            watch_only = watch_buf;
+        }
         kai_policy_free(sp);
     }
-    if (kai_plat_is_windows())   /* no app and no walls on Windows (dev preview) */
-        printf("%-16s none on Windows: hooks only, no Internet or Files wall\n", "OS enforcement");
+    if (kai_plat_is_windows())   /* no OS-level walls on Windows */
+        printf("%-16s none on Windows: hooks only (Kai Watch records, it never blocks)\n", "OS enforcement");
     else if (!app)
-        printf("%-16s Internet: not installed (comes with the Kai app)%s%s · Files: not included in this release\n",
-               "OS enforcement", watch_only, asked);
+        printf("%-16s Internet: not installed (comes with the Kai app)%s%s · Files: %s\n",
+               "OS enforcement", watch_only, asked, fw);
     else
-        printf("%-16s Internet: %s%s%s%s%s · Files: not included in this release\n", "OS enforcement",
+        printf("%-16s Internet: %s%s%s%s%s · Files: %s\n", "OS enforcement",
                internet < 0 ? "unknown (Kai can't confirm the wall's mode)" : wall_word(internet, 1), internet >= 1 ? watch_only : "", asked,
                !strcmp(pstate, "builtin") ? " (running without a policy: built-in defaults)" : "",
-               kai_wall_paused("network", (long long)time(NULL)) ? " (Kai is paused)" : "");
+               kai_wall_paused("network", (long long)time(NULL)) ? " (Kai is paused)" : "", fw);
 
     printf("%-16s %s\n", "Not checked", "what a program the agent runs does on its own, tool results, other "
                                           "model traffic, and actions an agent doesn't report to its hooks "
@@ -464,9 +518,11 @@ int kai_cmd_doctor(void) {
             long long age = kai_heartbeat_field(walls[i][0], "ts", ts, sizeof ts)
                           ? (long long)time(NULL) - atoll(ts) : -1;
             int have = kai_heartbeat_field(walls[i][0], "policy", fp, sizeof fp);
-            int stale = have && strcmp(fp, cur) != 0;
-            printf("  %s %s: running, %s, heartbeat %llds old, policy %s\n", stale ? "!" : "✓", walls[i][1],
-                   wall_word(lvl, 1), age, !have ? "version not reported (older extension)"
+            int stale = have && strcmp(fp, cur) != 0, truth = kai_wall_truth(walls[i][0]);
+            printf("  %s %s: running, %s, heartbeat %llds old, policy %s\n", stale || truth != KAI_WALL_TRUE_OK ? "!" : "✓", walls[i][1],
+                   truth == KAI_WALL_TRUE_OLD ? "an OLD BUILD (open Kai to finish updating)"
+                   : truth == KAI_WALL_TRUE_NO_ACCESS ? "without Full Disk Access"
+                   : truth == KAI_WALL_TRUE_LIMITED ? "limited (secrets still blocked, some other checks only record)" : wall_word(lvl, 1), age, !have ? "version not reported (older extension)"
                    : stale ? "not the current file yet (reloads within seconds)" : "current");
         }
         printf("Enforcement coverage\n");

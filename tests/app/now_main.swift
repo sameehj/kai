@@ -61,7 +61,7 @@ check(acme.lastLine(now: Date()) == "Editing Pricing.tsx · now", "live line: fi
 check(acme.activity?.counts.read == 13, "pre-0.5 records in the same project join the only session there")
 check(acme.counts.first { $0.kind == .edits }?.value == 5, "edits count edits and writes")
 let cursor = secs[1].cards[0]
-check(cursor.statePill(now: Date()) == "Idle 12 min", "idle pill (\(cursor.statePill(now: Date())))")
+check(cursor.statePill(now: Date()) == "Working", "0.5.3: a hook event 12 min ago is still Working (idle after 30) (\(cursor.statePill(now: Date())))")
 check(cursor.lastLine(now: Date()) == "Read package.json · 12 min ago", "past tense with age (\(cursor.lastLine(now: Date()) ?? ""))")
 let ce = cursor.counts.first { $0.kind == .edits }!
 check(ce.value == nil && ce.text == "edits: not reported by Cursor", "Cursor edits: not reported, never 0 (\(ce.text))")
@@ -73,12 +73,12 @@ check(AgentReports.footnote("codex") == "files: not reported by Codex" && AgentR
 let cmd = SessionActivity.Event(ts: Date().timeIntervalSince1970 - 300, op: "command", name: "npm", decision: "allow")
 check(LastAction.line(cmd, now: Date()) == "Ran npm · 5 min ago", "a command shows only its program name")
 let stopped = SessionActivity.Event(ts: Date().timeIntervalSince1970, op: "read", name: "/w/x/.env", decision: "block")
-check(LastAction.line(stopped, now: Date()) == "Stopped a read of .env · now", "a stopped read")
+check(LastAction.line(stopped, now: Date()) == "Kai stopped a read of .env · now", "a stopped read (0.5.1: Kai is the subject)")
 check(ActivityFeed.program("API_TOKEN=x /usr/bin/npm test --secret") == "npm", "stop rows: program name only, no VAR= or arguments")
 
 print("now: one count for the Now header, the toolbar pill and the popover")
 let sum = NowSummary.of(secs)
-check(sum.text == "2 working · 1 idle", "summary (\(sum.text))")
+check(sum.text == "3 working", "summary (\(sum.text))")
 check(sum.working == secs.flatMap(\.cards).filter(\.working).count
       && sum.idle == secs.flatMap(\.cards).count - sum.working, "summary agrees with the cards")
 check(sum.working + sum.idle == secs.reduce(0) { $0 + $1.cards.count }, "header and pill read the same source")
@@ -93,7 +93,8 @@ check(g1 != nil && g1!.events.first?.title == "Edited Pricing.tsx", "group per s
 check(g1?.header(now: Date()).hasPrefix("Claude Code · acme-web · ") == true && g1?.header(now: Date()).hasSuffix("–now") == true,
       "group header (\(g1?.header(now: Date()) ?? ""))")
 check(g1?.events.contains { $0.kind == .stop && $0.outcome == "Stopped" } == true, "a blocked request is a stop")
-check(g1?.events.contains { $0.title == "Ran npm" && $0.outcome == "Requested" } == true, "commands: program name, Requested")
+check(g1?.events.contains { $0.title == "Ran npm" && $0.outcome == "Agent asked to run" && $0.evidenceLevel.hasPrefix("Reported") } == true,
+      "commands: program name, plain label, evidence label Reported")
 check(Timeline.empty(projectFilter: "/w/docs-site", working: AgentsLike.working(sessions), recording: true, anyEvents: true)
       == .elsewhere(agent: "Claude Code", project: "acme-web", filter: "docs-site"), "a filter that hides a working session says where it is")
 check(Timeline.empty(projectFilter: nil, working: [], recording: false, anyEvents: false) == .recordingOff, "recording off says so")
@@ -161,15 +162,19 @@ check(AskEngine.route("What did agents change today?") == .files, "suggestion: w
 check(AskEngine.route("Why did Kai stop something?") == .stops, "suggestion: why stopped")
 
 print("deep links: old pages redirect")
-check(KaiRoute.from(URL(string: "kai://settings/decisions")!) == .settings(.rules), "kai://settings/decisions → Settings → Rules")
+check(KaiRoute.from(URL(string: "kai://settings/decisions")!) == .settings(.protection), "kai://settings/decisions → Settings → Protection")
 check(KaiRoute.from(URL(string: "kai://settings/agents")!) == .settings(.agents), "kai://settings/agents → Settings → Agents")
 check(KaiRoute.from(URL(string: "kai://decisions")!) == .activity(stopsOnly: true), "kai://decisions → Activity → Stops")
 check(KaiRoute.from(URL(string: "kai://agents")!) == .settings(.agents), "kai://agents → Settings → Agents")
-check(KaiRoute.from(URL(string: "kai://settings/network")!) == .settings(.internet), "0.3's network link still works")
-check(KaiRoute.from(URL(string: "kai://settings/internet")!) == .settings(.internet), "kai://settings/internet")
+check(KaiRoute.from(URL(string: "kai://settings/network")!) == .settings(.protection), "0.3's network link still works")
+check(KaiRoute.from(URL(string: "kai://settings/internet")!) == .settings(.protection), "kai://settings/internet → Protection")
+check(KaiRoute.from(URL(string: "kai://settings/files")!) == .settings(.protection), "kai://settings/files → Protection")
+check(KaiRoute.from(URL(string: "kai://settings/uninstall")!) == .settings(.general), "kai://settings/uninstall → General")
 check(KaiRoute.from(URL(string: "kai://now")!) == .now, "kai://now")
 check(KaiRoute.from(URL(string: "https://example.com")!) == nil, "other schemes ignored")
-check(SettingsPage(stored: "advanced") == .advanced && SettingsPage(stored: "bogus") == .general, "stored pages")
+check(SettingsPage(stored: "advanced") == .general && SettingsPage(stored: "ask") == .general
+      && SettingsPage(stored: "bogus") == .protection, "stored pages map onto the three pages")
+check(SettingsPage.allCases.map(\.title) == ["Protection", "Agents", "General"], "Settings: three pages")
 check(KaiRoute.fromSavedPage("agents") == .settings(.agents) && KaiRoute.fromSavedPage("decisions") == .activity(stopsOnly: true),
       "a 0.4 saved window page redirects")
 

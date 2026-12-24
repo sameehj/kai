@@ -142,7 +142,10 @@ static int log_show(int argc, char **argv) {
             for (const char *c = target; *c && col < 110; c++, col++) putchar(*c == '\n' ? ' ' : *c);
             printf("%s\n", strlen(target) > 110 ? "…" : "");
         }
+        const cJSON *rp = cJSON_GetObjectItem(o, "repeats");
         if (*jstr(o, "detail")) printf("    %s\n", jstr(o, "detail"));
+        if (cJSON_IsNumber(rp) && rp->valueint > 0)
+            printf("    tried %d more time%s\n", rp->valueint, rp->valueint == 1 ? "" : "s");
         const cJSON *f = follow_up_of(&r, i);
         if (f) printf("    → %s\n", jstr(f, "detail"));
         printf("    id %.10s\n\n", jstr(o, "h"));

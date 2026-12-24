@@ -7,6 +7,7 @@
 #include <fnmatch.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -56,7 +57,7 @@ static const char DEFAULT_POLICY[] =
     "injection warn\n"
     "max_scan_bytes 2000000\n"
     "egress log\n"
-    "storage off\n"
+    "storage " KAI_STORAGE_DEFAULT_WORD "\n"   /* the single switch: KAI_STORAGE_WALL_DEFAULT_ON (kai.h) */
     "audit_context on\n"
     "record_activity on\n"
     "rule_upload curl_upload (^|\\| )(curl|wget) .*(-d|--data|-T|--upload-file|-F).*@\n"
@@ -76,8 +77,10 @@ static const struct {
     const char *name, *re;
 } BUILTIN_SECRETS[] = {
     /* Patterns avoid \b and \s for POSIX portability (glibc + macOS BSD). */
+    /* S7: the header only finds a candidate; kai_pem_rule_validate decides
+     * whether real key material follows (a header alone is not a key). */
     {"private_key_block",
-     "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"},
+     "-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----"},
     {"aws_access_key", "(AKIA|ASIA)[0-9A-Z]{16}"},
     {"aws_secret_key", "aws_secret_access_key[\"'= :]+[A-Za-z0-9/+]{40}"},
     {"github_token", "(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}"},
@@ -141,6 +144,18 @@ static const struct {
     {"zed", "exe", "*/Zed.app/Contents/*"},
     {"zed", "exe", "*/bin/zed"},
 };
+
+/* Bundled list generated from the ACP registry and @vercel/detect-agent by
+ * scripts/agents/build_agent_list.py (static; never fetched at runtime). */
+#include "agent_list_gen.h"
+
+const char *kai_agent_env_tag(const char *var) {
+    if (!var) return NULL;
+    for (size_t i = 0; i < sizeof AGENT_ENV_TAGS / sizeof AGENT_ENV_TAGS[0]; i++)
+        if (strcmp(AGENT_ENV_TAGS[i].var, var) == 0)
+            return AGENT_ENV_TAGS[i].agent ? AGENT_ENV_TAGS[i].agent : "";
+    return NULL;
+}
 
 /* Agent product catalog: maps a recognized agent name to its KIND (how Kai
  * finds its sessions) and whether Kai has a hook integration for it. `verified`
@@ -599,7 +614,7 @@ static kai_policy *policy_new(void) {
     p->injection_on = 1;
     p->max_scan = 2000000;
     p->egress_mode = KAI_EGRESS_LOG;
-    p->storage_mode = KAI_STORAGE_OFF; /* needs Apple's entitlement; off until then */
+    p->storage_mode = KAI_STORAGE_WALL_DEFAULT_ON ? KAI_STORAGE_BLOCK : KAI_STORAGE_OFF; /* the single switch (kai.h) */
     p->gateway_port = 8787;
     p->audit_context = 1;
     p->record_activity = 1; /* 0.4.1: on by default (metadata only, this Mac only) */
@@ -716,6 +731,7 @@ static kai_policy *parse(const char *text, const char *source, char *err,
         } else if (strcmp(d, "egress") == 0) {
             char *v; if (!next_tok(&cur, &v)) continue;
             if (strcmp(v, "block") == 0) p->egress_mode = KAI_EGRESS_BLOCK;
+            else if (strcmp(v, "blocklist") == 0) p->egress_mode = KAI_EGRESS_BLOCKLIST;
             else if (strcmp(v, "off") == 0) p->egress_mode = KAI_EGRESS_OFF;
             else p->egress_mode = KAI_EGRESS_LOG;
         } else if (strcmp(d, "storage") == 0) {
@@ -723,11 +739,29 @@ static kai_policy *parse(const char *text, const char *source, char *err,
             if (strcmp(v, "block") == 0) p->storage_mode = KAI_STORAGE_BLOCK;
             else if (strcmp(v, "log") == 0) p->storage_mode = KAI_STORAGE_LOG;
             else p->storage_mode = KAI_STORAGE_OFF;
-        } else if (strcmp(d, "egress_allow") == 0) {
+        } else if (strcmp(d, "storage_off") == 0) {
+            /* storage_off <group-key>...: a protected group the person switched
+             * off. Locked groups are accepted but never switched off; an
+             * unknown key is an error (a typo must not look like protection). */
+            char *v;
+            while (next_tok(&cur, &v) && v[0] != '#') {
+                int g = kai_sw_group_from_key(v);
+                if (g < 0) {
+                    snprintf(err, errlen, "unknown storage group '%.40s' on line %d", v, lineno);
+                    failed = 1;
+                    break;
+                }
+                const char *k = v;
+                p->storage_groups_off |= kai_sw_groups_off_mask(&k, 1);
+            }
+        } else if (strcmp(d, "egress_allow") == 0 || strcmp(d, "egress_block") == 0) {
+            /* one parser for both lists; entries are checked by net.c's parse_entry */
+            int blk = d[7] == 'b';
             char *v;
             while (next_tok(&cur, &v) && v[0] != '#') {
                 if (strncmp(v, "*.", 2) == 0) v += 2;
-                if (p->negress < KAI_MAX_LIST) p->egress_allow[p->negress++] = strdup(v);
+                if (blk) { if (p->negress_block < KAI_MAX_LIST) p->egress_block[p->negress_block++] = strdup(v); }
+                else if (p->negress < KAI_MAX_LIST) p->egress_allow[p->negress++] = strdup(v);
             }
         } else if (strcmp(d, "agent") == 0) {
             char *nm, *kind, *pat;
@@ -843,6 +877,17 @@ static kai_policy *parse(const char *text, const char *source, char *err,
         kai_strlcpy(p->agents[p->nagents].kind, BUILTIN_AGENTS[i].kind, sizeof p->agents[0].kind);
         p->agents[p->nagents++].pattern = strdup(BUILTIN_AGENTS[i].pattern);
     }
+    /* Then the generated list, minus any pattern a builtin already has. */
+    for (size_t i = 0; i < sizeof GENERATED_AGENTS / sizeof GENERATED_AGENTS[0] &&
+                       p->nagents < KAI_MAX_LIST; i++) {
+        int dup = 0;
+        for (size_t j = 0; j < sizeof BUILTIN_AGENTS / sizeof BUILTIN_AGENTS[0] && !dup; j++)
+            dup = strcmp(GENERATED_AGENTS[i].pattern, BUILTIN_AGENTS[j].pattern) == 0;
+        if (dup) continue;
+        kai_strlcpy(p->agents[p->nagents].name, GENERATED_AGENTS[i].name, sizeof p->agents[0].name);
+        kai_strlcpy(p->agents[p->nagents].kind, GENERATED_AGENTS[i].kind, sizeof p->agents[0].kind);
+        p->agents[p->nagents++].pattern = strdup(GENERATED_AGENTS[i].pattern);
+    }
     for (size_t i = 0; i < sizeof BUILTIN_EGRESS / sizeof BUILTIN_EGRESS[0] &&
                        p->negress < KAI_MAX_LIST; i++)
         p->egress_allow[p->negress++] = strdup(BUILTIN_EGRESS[i]);
@@ -864,6 +909,20 @@ static kai_policy *parse(const char *text, const char *source, char *err,
                 p->rules[p->nrules - 1].validate = kai_plausible_secret_value;
             if (strcmp(BUILTIN_SECRETS[i].name, "password_assign") == 0)
                 p->rules[p->nrules - 1].validate = kai_plausible_password_value;
+            /* 2.0: a generic key=value match is a guess: recorded, never blocked
+             * or rewritten, everywhere. Known formats and private keys keep the
+             * policy's action. */
+            if (!strcmp(BUILTIN_SECRETS[i].name, "generic_secret_assign") ||
+                !strcmp(BUILTIN_SECRETS[i].name, "password_assign"))
+                p->rules[p->nrules - 1].action = KAI_ACT_WARN;
+            static const char *const TOKENS[] = {"github_token", "gitlab_token", "slack_token", "stripe_key",
+                                                 "openai_key", "anthropic_key", "openrouter_key"};
+            for (size_t k = 0; k < sizeof TOKENS / sizeof TOKENS[0]; k++)
+                if (!strcmp(BUILTIN_SECRETS[i].name, TOKENS[k])) p->rules[p->nrules - 1].validate = kai_plausible_token;
+            if (!strcmp(BUILTIN_SECRETS[i].name, "db_url_with_password"))
+                p->rules[p->nrules - 1].validate = kai_plausible_db_url;
+            if (strcmp(BUILTIN_SECRETS[i].name, "private_key_block") == 0)
+                p->rules[p->nrules - 1].validate = kai_pem_rule_validate;
         }
     }
     return p;
@@ -887,8 +946,9 @@ const char *kai_default_policy(void) {
 
 /* $KAI_POLICY, else <kai home>/policy. */
 const char *kai_policy_file(void) {
-    static char buf[1200];
-    if (buf[0]) return buf;
+    static _Thread_local char buf[1200];
+    static _Thread_local unsigned seen;
+    if (!kai_home_stale(&seen) && buf[0]) return buf;
     const char *env = KAI_ENV_OVERRIDES ? getenv("KAI_POLICY") : NULL;   /* dev/test only */
     if (env && *env) kai_strlcpy(buf, env, sizeof buf);
     else snprintf(buf, sizeof buf, "%s/policy", kai_home());
@@ -909,6 +969,7 @@ static int under_dir(const char *path, const char *dir) {
 int kai_path_is_control_store(const char *path) {
     if (!path || !*path) return 0;
     if (strcmp(path, kai_policy_file()) == 0) return 1;
+    if (strcmp(path, kai_state_off_path()) == 0) return 1;   /* L3: Off, app only */
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/grants", kai_home());
     if (under_dir(path, dir)) return 1;
@@ -927,6 +988,7 @@ int kai_path_is_control_store(const char *path) {
 int kai_path_is_policy_store(const char *path) {
     if (!path || !*path) return 0;
     if (strcmp(path, kai_policy_file()) == 0) return 1;
+    if (strcmp(path, kai_state_off_path()) == 0) return 1;   /* L3: Off, app only */
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/grants", kai_home());
     if (under_dir(path, dir)) return 1;
@@ -944,6 +1006,95 @@ int kai_path_is_approval_key(const char *path) {
     char fp[1300];
     snprintf(fp, sizeof fp, "%s/approval.key", kai_home());
     return strcmp(path, fp) == 0;
+}
+
+/* preview.2: "<path>.tmp.<pid>" / "<path>.kai-tmp.<pid>" -> "<path>" (an
+ * atomic write's temp file is the same file for records and dedupe). */
+void kai_path_strip_tmp(const char *path, char *out, size_t n) {
+    if (!out || !n) return;
+    kai_strlcpy(out, path ? path : "", n);
+    size_t len = strlen(out), i = len;
+    while (i > 0 && isdigit((unsigned char)out[i - 1])) i--;
+    if (i == len) return;
+    if (i >= 5 && !strncmp(out + i - 5, ".tmp.", 5)) out[i - 5] = '\0';
+    else if (i >= 9 && !strncmp(out + i - 9, ".kai-tmp.", 9)) out[i - 9] = '\0';
+}
+
+/* preview.2: a file directly in <home>/registry/activity/ (or that folder
+ * itself), checked on the RESOLVED folder so ".." or a symlinked folder can't
+ * point elsewhere; the name is plain (letters, digits, - _ .), ends .json or
+ * .json.tmp.<pid>, and isn't a symlink. The signed kai CLI writes only these
+ * under an agent (its session activity); everything else in Kai's home stays
+ * closed to it. */
+int kai_path_is_activity_record(const char *path) {
+    if (!path || path[0] != '/' || strstr(path, "/../") || strstr(path, "/./")) return 0;
+    char want[PATH_MAX], wreal[PATH_MAX];
+    if (snprintf(want, sizeof want, "%s/registry/activity", kai_home()) >= (int)sizeof want) return 0;
+    if (!realpath(want, wreal)) kai_strlcpy(wreal, want, sizeof wreal);
+    char preal[PATH_MAX];
+    if (realpath(path, preal) && !strcmp(preal, wreal)) return 1;   /* the folder itself (mkdir) */
+    if (!strcmp(path, want) || !strcmp(path, wreal)) return 1;
+    const char *b = strrchr(path, '/');
+    if (!b || !b[1]) return 0;
+    char dir[PATH_MAX];
+    size_t dl = (size_t)(b - path);
+    if (dl >= sizeof dir) return 0;
+    memcpy(dir, path, dl); dir[dl] = '\0';
+    char dreal[PATH_MAX];
+    if (!realpath(dir, dreal) || strcmp(dreal, wreal)) return 0;
+    b++;
+    for (const char *c = b; *c; c++)
+        if (!isalnum((unsigned char)*c) && *c != '-' && *c != '_' && *c != '.') return 0;
+    if (b[0] == '.') return 0;
+    char base[256];
+    kai_path_strip_tmp(b, base, sizeof base);
+    size_t bl = strlen(base);
+    if (bl < 6 || strcmp(base + bl - 5, ".json")) return 0;
+    struct stat st;
+    if (lstat(path, &st) == 0 && !S_ISREG(st.st_mode)) return 0;     /* a symlink or a folder: no */
+    return 1;
+}
+
+/* preview.2: the words for a stopped Kai component (the record and the card's
+ * Why line): what kind of Kai file and why. Returns 1 for a routine stop (a
+ * Kai tool touching Kai's session records: diagnostics only, never Activity
+ * or a notification), 0 for one the person should see. */
+int kai_component_block_words(const char *path, const char *why, char *kind, size_t kn, char *rule, size_t rn) {
+    char p[PATH_MAX];
+    kai_path_strip_tmp(path, p, sizeof p);
+    const char *w = why ? why : "";
+    const char *k = "a file your rules protect", *r = NULL;
+    char rbuf[300] = "";
+    int routine = 0;
+    char reg[PATH_MAX];
+    snprintf(reg, sizeof reg, "%s/registry/", kai_home());
+    const char *b = strrchr(p, '/');
+    b = b ? b + 1 : p;
+    if (!strncmp(w, "approval-key", 12) || kai_path_is_approval_key(p)) {
+        k = "Kai's approval key"; r = "only the Kai app may open it";
+    } else if (!strcmp(p, kai_state_off_path())) {
+        k = "Kai's On/Off setting"; r = "only the Kai app turns Kai off";
+    } else if (!strncmp(w, "policy", 6) || kai_path_is_policy_store(p)) {
+        k = "Kai's rules and permissions"; r = "only the Kai app changes them";
+    } else if (!strncmp(p, reg, strlen(reg)) && !strncmp(b, "pause-", 6)) {
+        k = "Kai's pause setting"; r = "an agent may not pause Kai, even through Kai's own tools";
+    } else if (!strncmp(p, reg, strlen(reg))) {
+        k = strstr(p + strlen(reg), "activity/") == p + strlen(reg) ? "Kai's session activity records" : "Kai's session records";
+        r = "an agent may not change Kai's records of its sessions, even through Kai's own tools";
+        routine = 1;
+    } else {
+        const char *rr = !strncmp(w, "kai-component-own-state-only: ", 30) ? w + 30 : w;
+        if (kai_rule_is_trust_store(rr)) {
+            k = "a system trust settings file"; r = "Kai's parts may read it, never change it";
+        } else {
+            snprintf(rbuf, sizeof rbuf, "your rule %s%s%s protects it, and a Kai tool an agent runs gets no more access than the agent",
+                     *rr ? "\"" : "", *rr ? rr : "for it", *rr ? "\"" : "");
+            r = rbuf;
+        }
+    }
+    if (kind && kn) kai_strlcpy(kind, k, kn);
+    if (rule && rn) kai_strlcpy(rule, r, rn);
+    return routine;
 }
 
 kai_policy *kai_policy_from_string(const char *text, char *err, size_t errlen) {
@@ -1063,6 +1214,7 @@ void kai_policy_free(kai_policy *p) {
     for (int i = 0; i < p->nprotect; i++) free(p->protect[i]);
     for (int i = 0; i < p->nallow; i++) free(p->allow[i]);
     for (int i = 0; i < p->negress; i++) free(p->egress_allow[i]);
+    for (int i = 0; i < p->negress_block; i++) free(p->egress_block[i]);
     for (int i = 0; i < p->nagents; i++) free(p->agents[i].pattern);
     for (int i = 0; i < p->nexempt; i++) free(p->exempt[i].pattern);
     free(p);
@@ -1106,11 +1258,19 @@ kai_egress_mode kai_policy_egress_requested(const kai_policy *p) {
     return p ? p->egress_mode : KAI_EGRESS_OFF;
 }
 
+/* 0.5.1: "Watch + block my list" (KAI_EGRESS_BLOCKLIST) is effective in
+ * release builds; only strict BLOCK (only allowed hosts) is clamped to Watch. */
 kai_egress_mode kai_policy_egress_mode(const kai_policy *p) {
     kai_egress_mode m = kai_policy_egress_requested(p);
     if (m == KAI_EGRESS_BLOCK && !kai_internet_protect_available()) return KAI_EGRESS_LOG;
     return m;
 }
+
+const char *kai_policy_egress_block_entry(const kai_policy *p, int i) {
+    return p && i >= 0 && i < p->negress_block ? p->egress_block[i] : NULL;
+}
+
+unsigned kai_policy_storage_groups_off(const kai_policy *p) { return p ? p->storage_groups_off : 0; }
 
 kai_storage_mode kai_policy_storage_mode(const kai_policy *p) {
     return p ? p->storage_mode : KAI_STORAGE_OFF;

@@ -3,6 +3,8 @@
 *.a
 /kai
 tests/run_tests
+tests/preview4_tests
+tests/preview5_tests
 *.kai-bak
 /build/
 /build-*/
@@ -32,3 +34,6 @@ src/kai_commit.h
 /dist/
 bin/
 obj/
+tests/network/release_egress
+/kai-mask
+tests/mask/run_mask_tests

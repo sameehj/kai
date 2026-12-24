@@ -10,6 +10,7 @@
 // never points the hooks into the app bundle: trashing the app must not leave
 // them calling a missing program.
 import AppKit
+import KaiCore
 import Foundation
 
 enum Lifecycle {
@@ -30,6 +31,9 @@ enum Lifecycle {
     /// program it runs is gone. (No launcher at all is a different install:
     /// `kai snapshot` reports those hooks as failing when they can't run.)
     static var programMissing: Bool {
+        #if DEBUG
+        if ScreenshotFixture.active { return false }   // the fixture describes a healthy install
+        #endif
         let fm = FileManager.default
         if fm.fileExists(atPath: launcherPath) { return !fm.isExecutableFile(atPath: programPath) }
         // No launcher, but the hooks still call it: every hook fails (C1 lets
@@ -96,6 +100,25 @@ enum Lifecycle {
         }
         let r = await KaiCLI.run(["doctor", "--fix"])
         out.append(r.ok ? "Hooks checked and repaired." : "Hooks weren't repaired: \(r.message)")
+        // L4: respect a person who switched Kai off in Login Items; say so.
+        if AppLifecycle.disabledInLoginItems {
+            out.append(AppLifecycleText.loginItemsOff)
+        }
+        out += storageReadinessLines(hooksOK: r.ok)
         return out
+    }
+
+    /// 2.0 Storage Wall slice: in a build that carries Files protection, Repair
+    /// ends with the readiness rows (StorageReadiness), measured from the
+    /// extensions' heartbeats, and a header that claims protection only when
+    /// every required row is verified. Nothing in a build without it.
+    @MainActor
+    static func storageReadinessLines(hooksOK: Bool) -> [String] {
+        guard StorageWall.included else { return [] }
+        let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
+        let m = StorageReadiness.measure(storageHealth: hb, networkLevel: Int(kai_wall_observed_level("network")),
+                                         hooksOK: hooksOK,
+                                        bundledBuild: Int(kai_bundled_extension_build(Bundle.main.bundlePath, KAI_FILES_EXTENSION_ID)))
+        return StorageReadiness.lines(StorageReadiness.evaluate(m), m)
     }
 }

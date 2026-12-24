@@ -133,7 +133,8 @@ const char *kai_plat_home(void) {
 /* Windows' own secret stores, on top of the built-in list (which already has
  * ~/.ssh, ~/.aws, ~/.kube, ~/.docker/config.json, ~/.npmrc, .env, keys...). */
 const char *kai_plat_default_policy_extra(void) {
-    return "protect ~/.azure\n"
+    static const char BASE[] =
+           "protect ~/.azure\n"
            "protect ~/.git-credentials\n"
            "protect %APPDATA%/gcloud\n"
            "protect %APPDATA%/npm/etc/npmrc\n"
@@ -144,40 +145,100 @@ const char *kai_plat_default_policy_extra(void) {
            "protect \"%LOCALAPPDATA%/Google/Chrome/User Data\"\n"
            "protect \"%LOCALAPPDATA%/Microsoft/Edge/User Data\"\n"
            "protect \"%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data\"\n"
-           "protect %APPDATA%/Mozilla/Firefox/Profiles\n";
+           "protect %APPDATA%/Mozilla/Firefox/Profiles\n"
+           "protect \"%APPDATA%/Opera Software\"\n"
+           /* 2.0: crypto wallets that keep keys or seeds on disk (the macOS list,
+            * storage_wall.c, in their Windows places). Browser wallets are in the
+            * browser folders above. */
+           "protect %APPDATA%/Exodus/exodus.wallet\n"
+           "protect \"%APPDATA%/atomic/Local Storage\"\n"
+           "protect \"%APPDATA%/Guarda/Local Storage\"\n"
+           "protect %LOCALAPPDATA%/Coinomi/Coinomi/wallets\n"
+           "protect %APPDATA%/Electrum/wallets\n"
+           "protect %APPDATA%/Sparrow/wallets\n"
+           "protect %APPDATA%/WalletWasabi/Client/Wallets\n"
+           "protect %APPDATA%/Bitcoin/wallets\n"
+           "protect %APPDATA%/Bitcoin/wallet.dat\n"
+           "protect %LOCALAPPDATA%/Bitcoin/wallets\n"
+           "protect %LOCALAPPDATA%/Bitcoin/wallet.dat\n"
+           "protect %APPDATA%/Litecoin/wallets\n"
+           "protect %APPDATA%/Litecoin/wallet.dat\n"
+           "protect %APPDATA%/DogeCoin/wallet.dat\n"
+           "protect %LOCALAPPDATA%/Ethereum/keystore\n"
+           "protect %APPDATA%/Ethereum/keystore\n"
+           "protect ~/.foundry/keystores\n"
+           "protect ~/.config/solana\n";
+    /* Monero keeps its wallets inside Documents. Protected only when they are
+     * there: a rule inside Documents also stops copying Documents as a whole. */
+    static char with[sizeof BASE + 64];
+    struct _stat64 st;
+    char *m = kai_plat_absolute("~/Documents/Monero", NULL);
+    wchar_t *w = m ? wide(m) : NULL;
+    int there = w && _wstat64(w, &st) == 0;
+    free(w);
+    free(m);
+    if (!there) return BASE;
+    snprintf(with, sizeof with, "%sprotect ~/Documents/Monero\n", BASE);
+    return with;
 }
 
 void kai_plat_slashes(char *s) { slashes(s); }
 
-const char *kai_plat_program_dir(void) {
-    static char buf[PATH_MAX];
-    if (buf[0]) return buf;
-    /* The MSI installs to %ProgramFiles%\Kai (bin\kai.exe); a developer's
-     * cmake --install, to %LOCALAPPDATA%\Programs\Kai. */
-    char *pf = env_utf8(L"ProgramW6432");
-    if (!pf || !*pf) { free(pf); pf = env_utf8(L"ProgramFiles"); }
-    if (pf && *pf) {
-        slashes(pf);
-        char exe[PATH_MAX];
-        snprintf(exe, sizeof exe, "%s/Kai/bin/kai.exe", pf);
-        struct _stat64 st;
-        wchar_t *w = wide(exe);
-        int there = w && _wstat64(w, &st) == 0;
-        free(w);
-        if (there) {
-            snprintf(buf, sizeof buf, "%s/Kai", pf);
-            free(pf);
-            return buf;
+const char *kai_plat_words(const char *s) {
+    static const char *const W[][2] = {
+        {"this Mac", "this PC"},
+        {"ssh-add --apple-use-keychain", "ssh-add"},
+        {"the macOS Keychain", "Windows Credential Manager"},
+        {"\"Operation not permitted\" on `.env` means you should use these. ", ""},
+    };
+    static struct { const char *in; char *out; } seen[32];
+    if (!s) return s;
+    size_t i = 0;
+    for (; i < sizeof seen / sizeof seen[0] && seen[i].in; i++) if (seen[i].in == s) return seen[i].out;
+    if (i == sizeof seen / sizeof seen[0]) return s;
+    char *cur = _strdup(s);
+    for (size_t k = 0; cur && k < sizeof W / sizeof W[0]; k++) {
+        size_t al = strlen(W[k][0]);
+        const char *from = cur, *hit;
+        if (!strstr(cur, W[k][0])) continue;
+        sb_t b;
+        sb_init(&b);
+        while ((hit = strstr(from, W[k][0]))) {
+            sb_add(&b, from, (size_t)(hit - from));
+            sb_adds(&b, W[k][1]);
+            from = hit + al;
         }
+        sb_adds(&b, from);
+        free(cur);
+        cur = sb_take(&b);
     }
-    free(pf);
-    char *l = env_utf8(L"LOCALAPPDATA");
-    if (!l || !*l) { free(l); return NULL; }
-    slashes(l);
-    if (is_drive(l)) l[0] = (char)toupper((unsigned char)l[0]);
-    snprintf(buf, sizeof buf, "%s/Programs/Kai", l);
-    free(l);
-    return buf;
+    if (!cur) return s;
+    seen[i].in = s;
+    return seen[i].out = cur;
+}
+
+const char *kai_plat_program_dir(int i) {
+    static char buf[2][PATH_MAX];
+    static int n = -1;
+    if (n < 0) {
+        n = 0;
+        /* The MSI installs to %ProgramFiles%\Kai (bin\kai.exe); a developer's
+         * cmake --install, to %LOCALAPPDATA%\Programs\Kai. Both, always. */
+        char *pf = env_utf8(L"ProgramW6432");
+        if (!pf || !*pf) { free(pf); pf = env_utf8(L"ProgramFiles"); }
+        char *l = env_utf8(L"LOCALAPPDATA");
+        char *base[2] = {pf, l};
+        static const char *const SUB[2] = {"Kai", "Programs/Kai"};
+        for (int k = 0; k < 2; k++) {
+            if (!base[k] || !*base[k]) continue;
+            slashes(base[k]);
+            if (is_drive(base[k])) base[k][0] = (char)toupper((unsigned char)base[k][0]);
+            snprintf(buf[n++], sizeof buf[0], "%s/%s", base[k], SUB[k]);
+        }
+        free(pf);
+        free(l);
+    }
+    return i >= 0 && i < n ? buf[i] : NULL;
 }
 
 /* %ProgramData%/Kai: the Watch service's folder (SYSTEM and Administrators
@@ -1298,6 +1359,34 @@ char *kai_win_strcasestr(const char *h, const char *n) {
     return nl ? NULL : (char *)h;
 }
 
+void *kai_win_memmem(const void *h, size_t hn, const void *n, size_t nn) {
+    if (!nn) return (void *)h;
+    const char *p = h, *end = p + hn;
+    while ((size_t)(end - p) >= nn && (p = memchr(p, *(const char *)n, (size_t)(end - p) - nn + 1))) {
+        if (!memcmp(p, n, nn)) return (void *)p;
+        p++;
+    }
+    return NULL;
+}
+
+int kai_win_setenv(const char *name, const char *value, int overwrite) {
+    if (!overwrite && getenv(name)) return 0;
+    return _putenv_s(name, value) ? -1 : 0;
+}
+
+int kai_win_utimes(const char *path, const void *tv) {
+    int fd = kai_win_open(path, _O_RDWR | _O_BINARY);
+    if (fd < 0) return -1;
+    int rc = kai_win_futimes(fd, tv);
+    _close(fd);
+    return rc;
+}
+
+int kai_win_clzll(unsigned long long v) {
+    unsigned long i = 0;
+    return _BitScanReverse64(&i, v) ? 63 - (int)i : 64;
+}
+
 int kai_win_asprintf(char **out, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -1350,6 +1439,15 @@ char *kai_win_strptime(const char *s, const char *fmt, struct tm *tm) {
 /* ---------------------------------------------------------------- time */
 
 int kai_win_clock_gettime(int clk, struct timespec *ts) {
+    if (clk == CLOCK_PROCESS_CPUTIME_ID) {   /* user + kernel time, 100 ns units */
+        FILETIME c, e, k, u;
+        if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return -1;
+        unsigned long long t = (((unsigned long long)k.dwHighDateTime << 32) | k.dwLowDateTime) +
+                               (((unsigned long long)u.dwHighDateTime << 32) | u.dwLowDateTime);
+        ts->tv_sec = (time_t)(t / 10000000ULL);
+        ts->tv_nsec = (long)((t % 10000000ULL) * 100);
+        return 0;
+    }
     if (clk == CLOCK_MONOTONIC) {
         LARGE_INTEGER f, c;
         QueryPerformanceFrequency(&f);
@@ -1469,6 +1567,16 @@ int pthread_rwlock_unlock(pthread_rwlock_t *l) {
     if (l->excl) { l->excl = 0; ReleaseSRWLockExclusive((PSRWLOCK)&l->p); }
     else ReleaseSRWLockShared((PSRWLOCK)&l->p);
     return 0;
+}
+int pthread_mutex_init(pthread_mutex_t *m, const void *attr) { (void)attr; InitializeSRWLock((PSRWLOCK)m); return 0; }
+int pthread_mutex_destroy(pthread_mutex_t *m) { (void)m; return 0; }
+static BOOL CALLBACK once_cb(PINIT_ONCE o, PVOID fn, PVOID *ctx) {
+    (void)o; (void)ctx;
+    (*(void (**)(void))fn)();
+    return TRUE;
+}
+int pthread_once(pthread_once_t *o, void (*fn)(void)) {
+    return InitOnceExecuteOnce((PINIT_ONCE)o, once_cb, (PVOID)&fn, NULL) ? 0 : EINVAL;
 }
 int pthread_mutex_lock(pthread_mutex_t *m) { AcquireSRWLockExclusive((PSRWLOCK)m); return 0; }
 int pthread_mutex_unlock(pthread_mutex_t *m) { ReleaseSRWLockExclusive((PSRWLOCK)m); return 0; }

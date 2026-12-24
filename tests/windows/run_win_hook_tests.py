@@ -37,7 +37,7 @@ proj = os.path.join(home, "proj")
 for d in (".ssh", ".aws", "proj", "scratch", "AppData\\Roaming", "AppData\\Local",
           ".claude", ".codex", ".cursor"):   # agents kai install all detects
     os.makedirs(os.path.join(home, d), exist_ok=True)
-for rel, text in {".ssh\\id_ed25519": "KAI-FAKE-SSH-KEY\n", "proj\\.env": "KAI_FAKE=1\n",
+for rel, text in {".ssh\\id_ed25519": "KAI-FAKE-SSH-KEY\n", "proj\\.env": "KAI_FAKE_SECRET=fake_value_9f8e7d6c\n",
                   "proj\\notes.txt": "notes\n", "proj\\main.c": "int main(void){return 0;}\n"}.items():
     with open(os.path.join(home, rel), "w") as f:
         f.write(text)
@@ -53,7 +53,19 @@ def hook(agent, event, raw_prefix=b""):
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
+def masked(out):
+    """2.0: a Read of a .env is pointed at a copy with the values hidden."""
+    try:
+        copy = json.loads(out)["hookSpecificOutput"]["updatedInput"]["file_path"]
+        text = open(copy, encoding="utf-8").read()
+    except (ValueError, KeyError, OSError):
+        return False
+    return "kai-masked-" in copy and "<kai-hidden:KAI_FAKE_SECRET>" in text and "fake_value_9f8e7d6c" not in text
+
+
 def stopped(out):
+    if masked(out):
+        return True
     o = out.replace(" ", "")
     return ('"permissionDecision":"deny"' in o or '"permissionDecision":"ask"' in o
             or '"permission":"deny"' in o or '"permission":"ask"' in o or '"decision":"block"' in o)

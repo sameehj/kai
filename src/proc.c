@@ -11,6 +11,7 @@
 #include <fnmatch.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
@@ -237,18 +238,110 @@ int kai_agent_match(const kai_policy *p, const char *exe, const char *const *arg
     return 0;
 }
 
+static int base_is(const char *exe, const char *const *names) {
+    const char *b = exe ? strrchr(exe, '/') : NULL;
+    b = b ? b + 1 : (exe ? exe : "");
+    if (*b == '-') b++;                      /* a login shell's argv[0]: -zsh */
+    for (int i = 0; names[i]; i++) if (!strcmp(b, names[i])) return 1;
+    return 0;
+}
+static const char *const SHELLS[] = {"zsh", "bash", "sh", "fish", "dash", "tcsh", "csh", "ksh", "nu", "xonsh", NULL};
+
+int kai_is_interactive_shell(const char *exe, const char *const *argv, int argc) {
+    if (!base_is(exe, SHELLS) && !(argc > 0 && argv && argv[0] && argv[0][0] == '-' && base_is(argv[0], SHELLS)))
+        return 0;
+    for (int i = 1; argv && i < argc; i++) {
+        const char *a = argv[i];
+        if (!a) continue;
+        if (a[0] != '-') return 0;           /* a script file: not a terminal's shell */
+        if (strchr(a + 1, 'c') && a[1] != '-') return 0;   /* -c, -lc, -ic: runs a command */
+        if (!strcmp(a, "--command")) return 0;
+    }
+    return 1;
+}
+
+int kai_never_agent_parent(const char *exe) {
+    static const char *const OTHERS[] = {"launchd", "login", "sshd", "sshd-session", "sudo", "su", "tmux", "screen",
+                                         "Terminal", "iTerm2", "Warp", "stable", "ghostty", "alacritty", "kitty", "wezterm-gui",
+                                         "Electron", "Code", "Cursor", "Windsurf", "Zed", "zed", "Xcode", "Nova", "BBEdit",
+                                         "sublime_text", "vim", "nvim", "emacs", "Emacs", "idea", "pycharm", "webstorm",
+                                         "goland", "Finder", NULL};
+    if (!exe || !*exe) return 1;
+    if (base_is(exe, SHELLS) || base_is(exe, OTHERS)) return 1;
+    /* any app bundle's helper of an editor or terminal */
+    static const char *const BUNDLES[] = {"/Terminal.app/", "/iTerm.app/", "/Warp.app/", "/Ghostty.app/", "/kitty.app/",
+                                          "/Alacritty.app/", "/WezTerm.app/", "/Visual Studio Code.app/", "/Cursor.app/",
+                                          "/Windsurf.app/", "/Zed.app/", "/Xcode.app/", "/Nova.app/", "/BBEdit.app/",
+                                          "/Sublime Text.app/", "/IntelliJ IDEA", "/PyCharm", "/WebStorm", "/GoLand",
+                                          "/Finder.app/", NULL};
+    for (int i = 0; BUNDLES[i]; i++) if (strstr(exe, BUNDLES[i])) return 1;
+    return 0;
+}
+
+int kai_agent_tag_of(const char *const *names, int n, const char *ai_agent, char *agent, size_t an) {
+    if (agent && an) agent[0] = '\0';
+    static const struct { const char *var, *agent; } EXTRA[] = {
+        /* the release prompt's list (most are in detect-agent's table too).
+         * Not AGENT: too generic (a person may set it in their shell profile,
+         * and their whole terminal would become an agent). */
+        {"AI_AGENT", ""}, {"CLAUDECODE", "claude"}, {"CURSOR_AGENT", "cursor"},
+        {"GEMINI_CLI", "gemini"}, {"OPENCODE", "opencode"},
+    };
+    int tagged = 0;
+    const char *who = NULL;
+    for (int i = 0; names && i < n; i++) {
+        const char *v = names[i];
+        if (!v || !strcmp(v, "CURSOR_TRACE_ID")) continue;   /* also in your own Cursor terminal */
+        const char *a = kai_agent_env_tag(v);
+        for (size_t k = 0; !a && k < sizeof EXTRA / sizeof EXTRA[0]; k++)
+            if (!strcmp(EXTRA[k].var, v)) a = EXTRA[k].agent;
+        if (!a) continue;
+        tagged = 1;
+        if (*a && !who) who = a;
+    }
+    if (!tagged) return 0;
+    char buf[64] = "";
+    if (who) kai_strlcpy(buf, who, sizeof buf);
+    else if (ai_agent && *ai_agent) {            /* AI_AGENT=<name>: a plain lowercase word only */
+        size_t j = 0;
+        for (const char *c = ai_agent; *c && j < 32; c++) {
+            char ch = (char)tolower((unsigned char)*c);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') buf[j++] = ch;
+            else break;
+        }
+        buf[j] = '\0';
+    }
+    if (agent && an) kai_strlcpy(agent, buf, an);
+    return 1;
+}
+
+/* preview.3: an IDE agent (Cursor, Windsurf, ...) whose child is an
+ * interactive shell: that's the person's own terminal tab in the editor, not
+ * the agent (the agent's commands carry an agent tag, read at exec). */
+static int ide_terminal(const kai_policy *p, const char *agent, int child_ishell) {
+    (void)p;
+    return child_ishell && agent && kai_agent_product_kind(agent) == KAI_AGENT_IDE;
+}
+
 int kai_process_agent(const kai_policy *p, int pid, char *name, size_t namelen,
                       int *agent_pid) {
     if (name && namelen) name[0] = '\0';
     if (agent_pid) *agent_pid = 0;
+    int prev_ishell = 0;
     /* pid 1 is launchd/init: reaching it means no agent above us. */
     for (int depth = 0; pid > 1 && depth < 64; depth++) {
         kai_proc pr;
         if (kai_proc_read(pid, &pr) != 0) return 0;
         int hit = kai_agent_match(p, pr.exe, (const char *const *)pr.argv, pr.argc,
                                   pr.team, name, namelen);
+        int ishell = kai_is_interactive_shell(pr.exe, (const char *const *)pr.argv, pr.argc);
         int parent = pr.ppid;
         kai_proc_free(&pr);
+        if (hit && ide_terminal(p, name, prev_ishell)) {   /* the person's terminal in the editor */
+            if (name && namelen) name[0] = '\0';
+            return 0;
+        }
+        prev_ishell = ishell;
         if (hit) {
             if (agent_pid) *agent_pid = pid;
             return 1;
@@ -281,6 +374,162 @@ int kai_agent_root_pid(const kai_policy *p, int pid, const char *agent) {
         pid = parent;
     }
     return root;
+}
+
+/* 2.0 Storage Wall slice: the lineage of pid, subject first, up to (not
+ * including) launchd, for kai_attribute(). complete = every link was read, no
+ * pid was reused (a parent started after its child), and the walk reached a
+ * process whose parent is launchd. Signing identity (validated) only for the
+ * top node: that is the one kai_attribute checks against its user-facing apps.
+ * launchd-detached shapes (launchctl submit, setsid, double fork, tmux -d)
+ * end at a non-anchor top, so they come out Indeterminate, never Verified. */
+/* preview.3: an IDE agent directly above an interactive shell is the
+ * person's own terminal tab in the editor: neither the editor nor anything
+ * above it is an agent for this chain (kai_attribute then checks anchors). */
+void kai_lineage_ide_fix(kai_lineage_node *nodes, int n) {
+    for (int i = 1; nodes && i < n; i++)
+        if (nodes[i].is_agent && ide_terminal(NULL, nodes[i].agent, nodes[i - 1].ishell)) {
+            for (int k = i; k < n; k++) { nodes[k].is_agent = 0; nodes[k].agent[0] = '\0'; }
+            return;
+        }
+}
+
+static int lineage_collect_raw(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete);
+int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete) {
+    int n = lineage_collect_raw(p, pid, out, max, complete);
+    kai_lineage_ide_fix(out, n);
+    return n;
+}
+
+static int lineage_collect_raw(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete) {
+    if (complete) *complete = 0;
+    int n = 0;
+#ifdef __APPLE__
+    long long child_start = 0;
+    for (int depth = 0; pid > 1 && n < max && depth < 64; depth++) {
+        kai_proc pr;
+        if (kai_proc_read(pid, &pr) != 0) return n;           /* vanished: broken */
+        struct proc_bsdinfo bi;
+        long long start = 0;
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) == (int)sizeof bi)
+            start = (long long)bi.pbi_start_tvsec;
+        if (child_start && start > child_start) { kai_proc_free(&pr); return n; }   /* pid reused */
+        kai_lineage_node *nd = &out[n++];
+        memset(nd, 0, sizeof *nd);
+        nd->pid = pid;
+        nd->ppid = pr.ppid;
+        nd->original_ppid = -1;
+        kai_strlcpy(nd->exe, pr.exe, sizeof nd->exe);
+        kai_strlcpy(nd->team, pr.team, sizeof nd->team);
+        nd->is_agent = kai_agent_match(p, pr.exe, (const char *const *)pr.argv, pr.argc, pr.team,
+                                       nd->agent, sizeof nd->agent);
+        nd->ishell = kai_is_interactive_shell(pr.exe, (const char *const *)pr.argv, pr.argc);
+        kai_proc_free(&pr);
+        if (nd->ppid <= 1) {
+            /* top: validated identity ("<id> (<team>|Apple)") */
+            char ident[200];
+            if (kai_pid_code_identity(pid, ident, sizeof ident)) {
+                char *sp = strstr(ident, " (");
+                if (sp) {
+                    *sp = '\0';
+                    kai_strlcpy(nd->signing_id, ident, sizeof nd->signing_id);
+                    char *t = sp + 2, *e = strchr(t, ')');
+                    if (e) *e = '\0';
+                    if (!strcmp(t, "Apple")) { nd->team[0] = '\0'; nd->platform = 1; }
+                    else kai_strlcpy(nd->team, t, sizeof nd->team);
+                    nd->cs_valid = 1;
+                }
+            }
+            if (complete) *complete = 1;
+            return n;
+        }
+        child_start = start;
+        pid = nd->ppid;
+    }
+#else
+    (void)p; (void)pid; (void)out; (void)max;
+#endif
+    return n;
+}
+
+int kai_sw_chain_agent_pid(const kai_policy *p, int pid) {
+    kai_lineage_node nodes[32];
+    int complete = 0;
+    int n = kai_lineage_collect(p, pid, nodes, 32, &complete);
+    for (int i = 0; i < n; i++) {
+        if (!nodes[i].is_agent) continue;
+        char ident[200];
+        if (!nodes[i].cs_valid && kai_pid_code_identity(nodes[i].pid, ident, sizeof ident)) {
+            char *sp = strstr(ident, " ("), *e = sp ? strchr(sp, ')') : NULL;
+            if (sp && e) {
+                *sp = '\0'; *e = '\0';
+                kai_strlcpy(nodes[i].signing_id, ident, sizeof nodes[i].signing_id);
+                kai_strlcpy(nodes[i].team, sp + 2, sizeof nodes[i].team);
+                nodes[i].cs_valid = 1;
+            }
+        }
+        return kai_sw_chain_agent(nodes, i + 1);
+    }
+    return KAI_AI_NONE;
+}
+
+int kai_pid_in_background(const kai_policy *p, int pid) {
+    kai_lineage_node nodes[32];
+    int complete = 0, tty = 0;
+    int n = kai_lineage_collect(p, pid, nodes, 32, &complete);
+#ifdef __APPLE__
+    struct proc_bsdinfo bi;
+    if (n > 0 && proc_pidinfo(nodes[n - 1].pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) == (int)sizeof bi)
+        tty = bi.e_tdev != (uint32_t)-1 && bi.e_tdev != 0;
+#endif
+    return kai_stop_in_background(nodes, n, complete, tty);
+}
+
+/* The AI agent whose login file pid owns (kai_sw_login_owner), reading its
+ * argv only when exe is a node and resolving the script argument, so a symlink
+ * like /usr/local/bin/gemini counts as the package's entry script. */
+int kai_sw_login_owner_pid(const char *home, int pid, const char *exe, const char *signing_id,
+                           const char *team, int cs_valid) {
+    int o = kai_sw_login_owner(home, exe, signing_id, team, cs_valid, NULL);
+    if (o || !exe) return o;
+    const char *b = strrchr(exe, '/');
+    if (strcmp(b ? b + 1 : exe, "node") != 0) return 0;
+    kai_proc pr;
+    if (kai_proc_read_fast(pid, &pr) != 0) return 0;
+    const char *arg = kai_node_script_arg((const char *const *)pr.argv, pr.argc);
+    char real[4096] = "";
+    if (arg && realpath(arg, real) == NULL) real[0] = '\0';   /* relative to the node's cwd: not vouched for */
+    kai_proc_free(&pr);
+    return real[0] ? kai_sw_login_owner(home, exe, signing_id, team, cs_valid, real) : 0;
+}
+
+/* 2.0 tool owners: the resolved script a node or python process runs (its
+ * first non-option argument), for kai_sw_tool_owner. 1 = found. Relative
+ * paths aren't vouched for (they depend on the process's cwd): 0. */
+int kai_proc_script_path(int pid, const char *exe, char *out, size_t n) {
+    if (n) out[0] = '\0';
+    if (!exe) return 0;
+    const char *b = strrchr(exe, '/');
+    b = b ? b + 1 : exe;
+    int py = strncmp(b, "python", 6) == 0, java = strcmp(b, "java") == 0;
+    if (!py && !java && strcmp(b, "node") && strcmp(b, "ruby") && strcmp(b, "perl")) return 0;
+    kai_proc pr;
+    if (kai_proc_read_fast(pid, &pr) != 0) return 0;
+    const char *const *av = (const char *const *)pr.argv;
+    int found = 0;
+    if (py) {   /* python -m <module>: the module name (no slash) */
+        for (int i = 1; i + 1 < pr.argc && av[i]; i++)
+            if (!strcmp(av[i], "-m") && av[i + 1]) { snprintf(out, n, "%s", av[i + 1]); found = 1; break; }
+            else if (!strcmp(av[i], "-c")) break;
+    }
+    if (!found) {
+        const char *arg = kai_node_script_arg(av, pr.argc);
+        char real[4096] = "";
+        if (arg && arg[0] == '/' && realpath(arg, real)) { snprintf(out, n, "%s", real); found = 1; }
+        else if (arg && java) { snprintf(out, n, "%s", arg); found = 1; }   /* classpath / jar (gradle wrapper) */
+    }
+    kai_proc_free(&pr);
+    return found;
 }
 
 /* ---- storage-wall-free session discovery (S-redesign item 1) ---- */
@@ -569,3 +818,4 @@ int kai_sessions_scan(const kai_policy *p, kai_session **out, int *n) {
     return count;
 }
 #endif
+

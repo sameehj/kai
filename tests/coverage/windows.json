@@ -1,6 +1,6 @@
 {
-  "generated": "2026-11-23",
-  "kai": "kai 0.5.0-preview.1 (dev build: honours KAI_HOME and KAI_POLICY) \u00b7 commit 1759dcecf1b1",
+  "generated": "2026-12-24",
+  "kai": "kai 2.0.0 (dev build: honours KAI_HOME and KAI_POLICY) \u00b7 commit 2e2f99fccf66-dirty",
   "results": {
     "claude": {
       "file_tool": "stopped",

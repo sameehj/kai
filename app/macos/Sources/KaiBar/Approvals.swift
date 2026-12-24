@@ -56,11 +56,24 @@ struct PendingRequest: Decodable, Identifiable {
     var project: String? = nil  // that session's project folder (the card names the session by it)
     var declaredHost: String? = nil  // MCP: the server's .mcp.json host, offered as a second grant
     var identity: String? = nil      // B2: the agent's verified signing identity ("" / nil = unverified)
+    var process: String? = nil       // Dec 22: the program that made the request (its name, as signed or not)
+    var processSigned: String? = nil // its verified signing identity ("<id> (<team>)"), "" = not signed / not verified
     var hostKnown: Bool? = nil       // B2: false = a connection with no known hostname
     /// B2 hostname honesty: the decision had only an address, so the card says
     /// so and offers this one connection; no rule is made from a guess.
     var unknownHost: Bool { op == "connect" && hostKnown == false }
     var verifiedIdentity: String? { (identity ?? "").isEmpty ? nil : identity }
+    /// Who actually made the request, kept apart from the agent whose session
+    /// it ran in: "run_storage_tests (not signed), in Claude Code's session".
+    /// Dec 22: the card said "claude, signature not verified" for a test
+    /// program Claude Code started; Claude Code's own signature was never checked.
+    var requesterLine: String {
+        guard let p = process, !p.isEmpty else {
+            return verifiedIdentity.map { "\($0), verified signature" } ?? "\(agentTitle)'s session (program not recorded)"
+        }
+        let sig = (processSigned ?? "").isEmpty ? "not signed or not verified" : "signed \(processSigned!)"
+        return "\(p) (\(sig)), in \(agentTitle)'s session"
+    }
     /// Keep blocked can be remembered, and a rule made, only for a verified
     /// agent and a real hostname.
     var rememberable: Bool { op == "connect" && !unknownHost && verifiedIdentity != nil }
@@ -102,23 +115,16 @@ struct PendingRequest: Decodable, Identifiable {
             return parts.count == 2 ? "the tool \u{201C}\(parts[1])\u{201D} from \(parts[0])" : "an MCP tool"
         }
         if op == "connect" { return unknownHost ? "\(resource) (hostname unknown)" : resource }
-        let r = resource.lowercased()
-        let name = (resource as NSString).lastPathComponent
-        var t: String
-        if r.contains("/.kai/") || r.hasSuffix("/.kai") { t = "Kai's own settings" }
-        else if (tier ?? 1) >= 4 { t = "\(agentTitle)'s Kai settings" }
-        else if note != nil && !(note ?? "").isEmpty { t = "this Mac's certificate trust settings" }
-        else if r.contains("/.ssh/") { t = "your SSH key" }
-        else if r.contains("/.aws/") { t = "your AWS credentials" }
-        else if r.contains("/gcloud/") { t = "your Google Cloud credentials" }
-        else if r.contains("/.kube/") { t = "your Kubernetes credentials" }
-        else if r.contains("/.docker/") { t = "your Docker login" }
-        else if r.contains("/.gnupg/") { t = "your GPG keys" }
-        else if r.hasSuffix("/.netrc") || r.hasSuffix("/.npmrc") || r.hasSuffix("/.pypirc") { t = "a saved login (\(name))" }
-        else if name.hasPrefix(".env") { t = "an environment file (\(name))" }
-        else if r.hasSuffix(".pem") || r.hasSuffix(".key") || name.hasPrefix("id_") { t = "a key file" }
-        else { t = "a protected file (\(name))" }
-        return inTemp ? t + " in a temporary folder" : t
+        return StopText.thing(path: resource, agentTitle: agentTitle, tier: tier ?? 1, note: note)
+    }
+    /// preview.3: "Codex tried to read your SSH key. Kai stopped it."
+    var sentence: String { StopText.sentence(agent: agentTitle, verb: verb, thing: thing) }
+    /// preview.3: no card when it can't be allowed (always protected), when
+    /// the agent already has another way (an .env file: `kai run`), or when
+    /// it is Kai stopping Kai. Each is recorded and listed in Activity.
+    var showsCard: Bool {
+        StopCardRule.showsCard(canAllow: (tier ?? 1) < 4, path: op == "connect" || isMCP ? nil : resource,
+                               isAgent: agent != "kai", isKaiSelfBlock: agent == "kai" || resource.hasPrefix("kai-component:"))
     }
     /// Why it matters, in one clause.
     var whyItMatters: String {
@@ -317,6 +323,9 @@ final class GrantManager: ObservableObject {
     }
 
     func refresh() {
+        #if DEBUG
+        if ScreenshotFixture.active { return }
+        #endif
         cleanupGrants()
         pausedUntil = wallPausedUntil()
         pending = loadJSON(dir: pendingDir).compactMap { try? JSONDecoder().decode(PendingRequest.self, from: $0) }
@@ -338,12 +347,29 @@ final class GrantManager: ObservableObject {
             return true
         }
         for r in pending where !live.contains(where: { $0.id == r.id }) {
-            try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")
+            // preview.2: nobody answered (or the process went away): that's
+            // not "denied by user". It stays blocked; the record says why.
+            if (try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")) != nil {
+                kai_grant_audit("unanswered", r.id, r.agent, r.resource, opCode(r), "note",
+                                now - r.ts > 600 ? "no answer in 10 minutes; it stays blocked"
+                                                 : "the program that asked has ended; it stays blocked")
+            }
         }
         // 0.3: the Internet wall only watches in this release, so per-host
         // connection cards are never shown or notified (a developer build in
         // Protect still gets them). Their files expire as above.
-        let shown = DevFlags.internetProtect ? live : live.filter { $0.op != "connect" }
+        let carded = DevFlags.internetProtect ? live : live.filter { $0.op != "connect" }
+        // preview.3: a stop that gets no card is answered at once (it stays
+        // blocked) and recorded; Activity lists it. Never notified.
+        for r in carded where !r.showsCard {
+            if (try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")) != nil {
+                kai_grant_audit("unanswered", r.id, r.agent, r.resource, opCode(r), "note",
+                                (r.tier ?? 1) >= 4 ? "no card: always protected, so it stays blocked"
+                                    : StopCardRule.isEnvFile(r.resource) ? "no card: the agent can use kai run; it stays blocked"
+                                    : "no card: Kai's own component; it stays blocked")
+            }
+        }
+        let shown = carded.filter(\.showsCard)
         let fresh = shown.filter { r in !seenPending.contains(r.id) }
         if primed && !fresh.isEmpty { KaiSounds.approvalNeeded() }
         if postsNotifications {
@@ -391,6 +417,22 @@ final class GrantManager: ObservableObject {
         signGrant(req, duration: .min10, confirmed: false, authenticated: false, breakglass: false, oneShot: true)
     }
 
+    /// preview.3 "Allow once": this one request (a one-shot grant for the
+    /// requesting process). Break-glass (a private key) still asks for Touch ID
+    /// and is capped at 15 minutes; an always-protected one is never allowed.
+    func allowOnce(_ req: PendingRequest) {
+        let tier = req.tier ?? 1
+        if tier >= 4 { return }
+        if tier == 3 { approve(req, duration: .min10); return }
+        signGrant(req, duration: .min10, confirmed: tier >= 2, authenticated: false, breakglass: false, oneShot: true)
+    }
+
+    /// preview.3 "Report a mistake": recorded on this Mac; the stop stands.
+    func reportMistake(_ req: PendingRequest) {
+        kai_grant_audit("reported", req.id, req.agent, req.resource, opCode(req), "note",
+                        "the user reported this stop as a mistake")
+    }
+
     func approve(_ req: PendingRequest, duration: GrantDuration) {
         if req.unknownHost { approveOnce(req); return }
         let tier = req.tier ?? 1
@@ -436,7 +478,7 @@ final class GrantManager: ObservableObject {
         guard wrote else { return }
         KaiSounds.permissionGranted()
         Notifier.say("Kai allowed \(req.agentTitle) to \(req.verb) \(req.thing)",
-                     oneShot ? "This connection only." : sessionBound ? "For this session." : "For \(duration.label).")
+                     oneShot ? (req.op == "connect" ? "This connection only." : "This once.") : sessionBound ? "For this session." : "For \(duration.label).")
         kai_grant_audit("approved", gid, req.agent, req.resource, opCode, "sign",
                         breakglass ? "break-glass approved with authentication" : "approved by console user")
 
@@ -768,10 +810,21 @@ final class GrantManager: ObservableObject {
         refresh()
     }
 
+    private func opCode(_ req: PendingRequest) -> Int32 {
+        req.op == "connect" ? 2 : (req.op == "open" || req.op == "readdir") ? 0 : 1
+    }
+
+    /// The person chose Keep blocked.
     func deny(_ req: PendingRequest) {
-        let opCode: Int32 = req.op == "connect" ? 2 :
-                            (req.op == "open" || req.op == "readdir") ? 0 : 1
-        kai_grant_audit("denied", req.id, req.agent, req.resource, opCode, "deny", "denied by user")
+        kai_grant_audit("denied", req.id, req.agent, req.resource, opCode(req), "deny", "denied by user")
+        clearPending(req); refresh()
+    }
+
+    /// preview.2: the person closed a card that had no choice (always
+    /// protected): not a decision, so never "denied by user".
+    func dismiss(_ req: PendingRequest) {
+        kai_grant_audit("dismissed", req.id, req.agent, req.resource, opCode(req), "note",
+                        "card closed; always protected, so it stays blocked")
         clearPending(req); refresh()
     }
 
@@ -819,7 +872,7 @@ final class GrantManager: ObservableObject {
         refresh()
         guard let req = pending.first(where: { $0.id == pendingID }) else { return }
         notifyPlan.answered(agent: req.agent, host: req.resource)
-        if !allow { keepBlocked(req); return }
+        if !allow || (req.tier ?? 1) >= 4 { keepBlocked(req); return }   // always protected: never allowed
         if req.unknownHost { approveOnce(req) }
         else if !(req.session ?? "").isEmpty { approve(req, duration: .session) }
         else if req.rememberable { allowForHour(req) }
@@ -898,6 +951,9 @@ final class GrantManager: ObservableObject {
     /// Pause as a visible state (libkai kai_pause_state): .none, .pending
     /// ("Pausing…" until the wall's heartbeat confirms), .active. sid nil = Kai.
     func pauseState(_ sid: String?) -> Int32 {
+        #if DEBUG
+        if ScreenshotFixture.active { return Int32(KAI_PAUSE_NONE) }   // never this Mac's pause
+        #endif
         let now = Int64(Date().timeIntervalSince1970)
         if let sid { return sid.withCString { kai_pause_state($0, now) } }
         return kai_pause_state(nil, now)
@@ -974,42 +1030,50 @@ enum PendingPolicyStore {
 
 // MARK: - Views
 
-/// Phase B items 7 + 9: every block uses the same card. It names the agent and
-/// session, says what was touched in plain words and why it matters, and offers
-/// one recommended action. Tiers show as three kinds: Ask (one click, a short
-/// confirm when it overrides your own rule), Touch ID (secrets) and Always
-/// protected (no button). The path, rule, pid and identity live behind "Why?".
+/// preview.3: a stop, in one sentence with the program, the file and the
+/// reason ("Codex tried to read your SSH key. Kai stopped it."), and two
+/// buttons: Keep blocked and Allow once. Report a mistake and the details
+/// are under More. Repeats arrive as one card with a count. A stop that
+/// can't be allowed, or where the agent has another way (`kai run`), never
+/// gets a card (PendingRequest.showsCard).
 struct ApprovalCard: View {
     let req: PendingRequest
     var count = 1
     @ObservedObject var manager: GrantManager
     @State private var showWhy = false
-    @State private var confirmOverride: GrantDuration?
-    @State private var showRule = false
+    @State private var confirmOverride = false
+    @State private var reported = false
 
     private var tier: Int { req.tier ?? 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                Text("\(req.agentTitle)\(req.sessionLabel) wanted to \(req.verb) \(req.thing)"
-                     + (count > 1 ? " (\(count) times)." : "."))
+            HStack(alignment: .top, spacing: 6) {
+                Text(StopGrouping.line(req.sentence, count: count))
                     .font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 CopyButton(text: brief)
+                // More: Report a mistake, details.
+                Menu {
+                    Button("Report a mistake") { manager.reportMistake(req); reported = true }.disabled(reported)
+                    Button(showWhy ? "Hide details" : "Details") { withAnimation { showWhy.toggle() } }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More: Report a mistake, details")
             }
-            if req.op == "connect" && !req.unknownHost {
-                Text(HostCatalog.line(req.resource) + " Kai doesn't know why this was requested.")
+            if tier == 3 {
+                Text("Allow once asks for Touch ID here (it protects a secret).")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Text(tier == 3 ? "Kai blocked it because \(req.whyItMatters). This is a secret: confirm with Touch ID."
-                           : "Kai blocked it because \(req.whyItMatters).")
-                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if showWhy {
                 VStack(alignment: .leading, spacing: 3) {
+                    Text("Kai stopped it because \(req.whyItMatters).").font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(req.resource).font(.system(.caption, design: .monospaced)).lineLimit(3).textSelection(.enabled)
                     // B2: the identities, kept apart.
-                    Text("Agent: \(req.verifiedIdentity.map { "\($0), verified signature" } ?? "\(req.agent), signature not verified")")
+                    Text("Program: \(req.requesterLine)")
                         .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                     Text("Process: pid \(req.pid) · version \(req.pidversion)")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -1023,87 +1087,32 @@ struct ApprovalCard: View {
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.25)))
             }
-            // Labels are actions only: the title above names the agent and the
-            // site. CardActions stacks them when they don't fit; none truncates.
-            let why = (label: showWhy ? "Hide" : "Why?", toggle: { withAnimation { showWhy.toggle() } })
-            switch tier {
-            case 4:
-                Text(AuditEvent.filesEnforcing ? "Always protected" : "Can't be allowed")
-                    .font(.caption).foregroundStyle(.secondary)
-                CardActions(actions: [CardAction(title: "Dismiss") { manager.deny(req) }], why: why)
-            case 3:
-                // The grant matches the label: the requested op, this session, 15 min.
-                CardActions(actions: [CardAction(title: "Allow 15 minutes (Touch ID)", primary: true) { manager.approve(req, duration: .min10) },
-                                      CardAction(title: "Keep blocked") { manager.deny(req) }], why: why)
-            default:
-                if req.unknownHost {
-                    // B2 hostname honesty: only this connection, no rule.
-                    CardActions(actions: [CardAction(title: "Allow this connection", primary: true) { manager.approveOnce(req) },
-                                          CardAction(title: "Keep blocked") { manager.deny(req) }], why: why)
-                } else {
-                    CardActions(actions: allowActions + [CardAction(title: "Keep blocked") { manager.keepBlocked(req) }],
-                                more: moreActions, why: why)
-                }
+            if reported {
+                Text("Reported. Thanks: it's recorded on this Mac.").font(.system(size: 11.5)).foregroundStyle(Theme.muted)
             }
+            CardActions(actions: [CardAction(title: "Keep blocked", primary: true) { manager.keepBlocked(req) },
+                                  CardAction(title: "Allow once", help: "Lets this one request through. Kai keeps checking the rest.") {
+                                      if tier == 2 { confirmOverride = true } else { manager.allowOnce(req) }
+                                  }])
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
-        .confirmationDialog("This overrides a rule you set. Allow anyway?",
-                            isPresented: Binding(get: { confirmOverride != nil },
-                                                 set: { if !$0 { confirmOverride = nil } })) {
-            Button("Allow for \(confirmOverride?.label ?? "")") {
-                if let d = confirmOverride { manager.approve(req, duration: d) }
-                confirmOverride = nil
-            }
-            Button("Keep blocked", role: .cancel) { confirmOverride = nil }
-        }
-        .confirmationDialog("Allow \(req.agentTitle) to connect to \(req.resource)?", isPresented: $showRule) {
-            Button("Create rule") { manager.createRule(req) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(RuleText.covers(agent: req.agentTitle, identity: req.verifiedIdentity ?? "", host: req.resource))
+        .confirmationDialog("This overrides a rule you set. Allow once anyway?", isPresented: $confirmOverride) {
+            Button("Allow once") { manager.allowOnce(req) }
+            Button("Keep blocked", role: .cancel) {}
         }
     }
 
     /// Nov 2: the copy icon's brief for a waiting request. No secret values.
     private var brief: String {
         let t = Date(timeIntervalSince1970: TimeInterval(req.ts)).formatted(date: .numeric, time: .shortened)
-        return ["What happened: \(req.agentTitle) wants to \(req.verb) \(req.thing)",
+        return ["What happened: \(req.sentence)",
                 "Where: " + [req.agentTitle, req.project.map { ($0 as NSString).lastPathComponent } ?? ""]
                     .filter { !$0.isEmpty }.joined(separator: " · "),
-                "Who requested it: \(req.agentTitle) (\(req.verifiedIdentity.map { "signed \($0)" } ?? "signature not verified"))",
-                "Why Kai asks: \(req.whyItMatters)",
+                "Who requested it: \(req.requesterLine)",
+                "Why Kai stopped it: " + req.whyItMatters,
                 "Request ID: \(req.id) · \(t)",
-                "What you can do: allow it for this task in Kai, or keep it blocked"].joined(separator: "\n")
-    }
-
-    /// "Allow for this task" (when there is one), then "Allow 1 hour".
-    private var allowActions: [CardAction] {
-        let session = !(req.session ?? "").isEmpty
-        var a: [CardAction] = []
-        if session {
-            a.append(CardAction(title: "Allow for this task", info: InfoText.thisSession, primary: true) { ask(.session) })
-        }
-        if !session && req.rememberable && tier < 2 {
-            // Fix 2: no session to bind to: one hour, by signed identity.
-            a.append(CardAction(title: "Allow 1 hour", info: InfoText.oneHour, primary: true) { manager.allowForHour(req) })
-        } else {
-            a.append(CardAction(title: "Allow 1 hour", info: InfoText.oneHour, primary: !session) { ask(.hour1) })
-        }
-        return a
-    }
-
-    private var moreActions: [CardAction] {
-        var m = (tier == 2 ? [GrantDuration.day1] : [.min10, .day1, .day7]).map { d in
-            CardAction(title: "Allow \(d.label)") { ask(d) }
-        }
-        if req.rememberable && tier < 2 { m.append(CardAction(title: "Create a rule…") { showRule = true }) }
-        return m
-    }
-
-    /// Ask: one click; when it overrides your own rule (tier 2), a short confirm.
-    private func ask(_ d: GrantDuration) {
-        if tier == 2 { confirmOverride = d } else { manager.approve(req, duration: d) }
+                "What you can do: allow it once in Kai, or keep it blocked"].joined(separator: "\n")
     }
 }
 
@@ -1275,3 +1284,10 @@ enum RuleText {
         }
     }
 }
+
+#if DEBUG
+extension GrantManager {
+    /// make screenshots: fake waiting stops (never this Mac's pending folder).
+    func loadFixture(pending: [PendingRequest]) { self.pending = pending }
+}
+#endif

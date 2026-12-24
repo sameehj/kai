@@ -8,11 +8,26 @@ and the Codex app, Cursor 2.6.21. Kai commit: the head of `windows/phase2`
 (2026-11-23). No secret contents appear here: the "secrets" are fake files
 made for the tests.
 
+## Kai 2.0.0 on Windows (2026-12-24)
+
+The suites in the table below were rerun after moving the port to 2.0.0.
+**Not run again since 0.5:** the live Kai Watch tests and the MSI round trip
+(both need an elevated shell). **Not run at all:** a live agent session with
+2.0's hiding (whether Claude Code uses the cleaned tool results Kai sends back
+is untested), and macOS and Linux builds of the code this port moved into
+`src/maskrun_posix.c`. The unit tests skipped the generated-key checks
+(`openssl` and `ssh-keygen` weren't on the PATH).
+
+The unsigned `Kai-2.0.0-x64-UNSIGNED.msi` builds, holds `kai.exe`,
+`kai-mask.exe` and `kaisvc.exe`, and its app starts. It hasn't been installed.
+
 ## Automated
 
 | Suite | Result |
 |---|---|
-| Shared C unit tests (`tests/run_tests.c`) | 107 checks, 0 failures |
+| Shared C unit tests (`tests/run_tests.c`) | 841 checks, 0 failures |
+| 2.0's suites (`tests/preview4_tests.c`, `preview5_tests.c`, `mask/run_mask_tests.c`) | all pass; the check of `kai-mask`'s one allowed write is macOS only and left out |
+| Windows hiding tests (`tests/windows/run_win_env_tests.py`) | 110 checks, 0 failures: `kai run`, `kai show`, `kai env add`, values written a letter at a time, UTF-16 output, exit codes, masked Reads and tool results, which commands are stopped, the wallets, and no value in Kai's own records |
 | Windows unit tests (`tests/windows/run_win_tests.c`) | 82 checks, 0 failures (the file-symlink check is skipped without Developer Mode; the junction and 8.3 checks run). Includes the Codex/Cursor hook command when the volume has no 8.3 names (PowerShell-quoted). |
 | Kai Watch unit tests (`tests/windows/run_watch_tests.c`) | 41 checks, 0 failures: spawn chains, nested agents, PID reuse, lost stop events, out-of-order ETW delivery (a late parent, a connect before its process' start), snapshot resync, DNS attribution (the process' own lookup, the agent's, the machine's, none), protected-path filtering with libkai's real policy |
 | Escape suite (`tests/escape/run_escape.py`) | 0 mismatches. Shared cases: 29 of 65 stopped, the same answers as macOS. Windows cases: 40 of 53 stopped; the 13 that get through are documented: run-time paths, a `.ps1` script, a plain download, a variable body, `Remove-Item -Recurse` without `-Force`, and the 8 destructive commands that are off by default (`on_destructive_command`) |

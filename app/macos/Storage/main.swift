@@ -13,4 +13,10 @@ import Foundation
 
 let client = StorageClient()
 client.start()   // self-retries if Full Disk Access isn't granted yet
+// 2.0 slice (G5): a clean stop (deactivation sends SIGTERM) clears the run
+// marker, so only a crash or an ES kill is recorded as a restart.
+signal(SIGTERM, SIG_IGN)
+let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+termSource.setEventHandler { client.stopCleanly(); exit(0) }
+termSource.resume()
 dispatchMain()

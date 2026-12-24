@@ -2,14 +2,110 @@
 
 ## Kai for Windows (preview)
 
-The same version as the macOS release (0.5.0-preview.1); `kai version` prints the commit. Details: [docs/windows/README.md](docs/windows/README.md), test results: [docs/windows/TEST-RESULTS.md](docs/windows/TEST-RESULTS.md).
+The same version as the macOS release (2.0.0); `kai version` prints the commit. Details: [docs/windows/README.md](docs/windows/README.md), test results: [docs/windows/TEST-RESULTS.md](docs/windows/TEST-RESULTS.md).
 
 - **Kai runs on Windows 10 and 11**, natively: the agent hooks for Claude Code, Codex and Cursor, the `kai` command, and a Kai app with the tray icon, Now, Activity, Ask Kai and Settings, as on macOS.
 - **Hooks stop things**, with Windows paths understood (either slash, any case, 8.3 names, `\\?\`, admin shares, alternate data streams, `%VAR%` and `$env:`), Windows' secret stores protected by default, and PowerShell and cmd.exe commands read the way those shells read them.
+- **`.env`: use, not see:** `kai run`, `kai show` and `kai env add`, and Claude Code reads a `.env` with its values hidden. Commands that read a `.env` directly stay stopped (Windows has no Files protection behind the hooks).
+- **Crypto wallets** are protected at their Windows locations.
+- **The free check** of saved chats runs on Windows (with Git for Windows).
+- **Fixed on every platform:** a `.env` saved with a byte-order mark or as UTF-16 wasn't fully recognised, so values could show.
 - **Kai Watch** (a Windows service) lists the hosts agents connect to, with their host names, and can note when a program an agent runs opens one of your protected files. It only watches: nothing is blocked at the system level on Windows. When it stops, Kai says "Internet watching stopped" and offers Restart.
 - **One installer** (MSI, one administrator prompt) with everything included; uninstalling removes the service and your agents' Kai hooks.
 - **Fixes on every platform:** `kai status --json` read freed memory; a policy file saved with Windows line endings wasn't read correctly.
 - Not yet: blocking at the system level, a signed release.
+## 2.0.0
+
+Notes: [docs/release/2.0.0.md](docs/release/2.0.0.md). Everything in 2.0.0-preview.5 (not published), and:
+
+- **Files protection no longer stops Kai's own updates.** Build 54 stopped macOS's installer from replacing Kai's program, so an update failed halfway. Files extension build 55; Internet stays at 34.
+- **Updating reopens Kai,** so the new version and its extensions take over. A release installs over its previews.
+- **Setup says when part of Kai is missing,** and a development copy can't uninstall the installed Kai.
+- `kai status` and the installer describe Files protection as it is.
+
+## 2.0.0-preview.5 (not published; it ships in 2.0.0)
+
+Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Includes previews 2, 3 and 4 (none was published). Files extension build 54, Internet extension build 34.
+
+- **Kai updates both extensions itself** when it opens after an update, only where that protection is on, and confirms it from the running extension's own heartbeat (which now carries its build).
+- **Honest status:** never "On" or "Protected" while an old build runs.
+- **Kai never relaxes a check by itself.** Earlier previews could switch some blocks to recording only when Kai was slow or its app was closed. That is gone: every check stays on. Slow periods are only noted in the diagnostics.
+- **Much less CPU:** an agent opening files 59.9 → about 5 µs per event; no check removed.
+- **Crypto wallets are protected:** Exodus, Atomic, Guarda, Coinomi, Electrum, Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry keystores, Solana keys, and what browser extensions such as MetaMask and Phantom store. Also Opera's logins and Slack's session. Their own apps keep working. One new group in Settings: Crypto wallets.
+- **Removing Kai no longer breaks Claude Code:** uninstall keeps one small pass-through script for open sessions, and Kai removes its own left-over setting when that script is missing.
+- **A free check** for secrets in saved chats, and where they are: https://sameehj.github.io/kai/check.sh
+- **Fewer false stops:** example keys and passwords in scripts and docs (`$PASSWORD`, `sk-your-key-here`, a key cut off by a variable) no longer stop a prompt or a file. Whole keys still do.
+- **A copied stop says why.**
+- **Fixed:** the Internet extension's bundled version could be read from the Files extension; the Full Disk Access page opened when access was already there.
+
+## 2.0.0-preview.4 (not published; it ships in 2.0.0-preview.5)
+
+Notes: [docs/release/2.0.0-preview.4.md](docs/release/2.0.0-preview.4.md). Includes preview.2 and preview.3 (neither was published). Storage extension build 51.
+
+- **`.env` values stay hidden on a busy Mac.** `.env` stays denied when the safety valve switches to recording only, and `kai-mask` always reads the project's own `.env` files first.
+- **No more false stops:** Kai's hook never opens a `.env`; signed Claude Code keeps its session keys; `~/.codex` is protected by a precise list, and Codex's updater works.
+- **Calm stops:** one row with a count, one notification at most, distinct stops counted, repeats logged after 1 minute and then every 10. Background stops are in Activity only.
+- **The agent is told once** what was stopped and what to do instead (Claude Code's failed commands, Codex, Cursor, `kai run`).
+- **Plain wording:** "Codex tried to change its own configuration. Kai stopped it."
+
+## 2.0.0-preview.3 (not published; it ships in 2.0.0-preview.5)
+
+Notes: [docs/release/2.0.0-preview.3.md](docs/release/2.0.0-preview.3.md). Includes 2.0.0-preview.2's fixes (preview.2 wasn't published).
+
+- **Kai keeps your keys and passwords away from your AI agents.** Your agents can use your `.env` without seeing the values.
+- **`.env` in any agent:** `kai run -- <command>` and `kai show <file>` (through the verified `kai-mask`); `kai env add` works under an agent. Kai tells each installed agent how, in its own instructions file. Codex and Cursor: a `.env` read is stopped with the way that works and the file's names.
+- **Recognising agents:** a bundled list (ACP registry, detect-agent; never downloaded at runtime), name tags read at exec, and a one-time question for a program that talks to an AI service. Your own terminal inside Cursor or VS Code is you.
+- **Hidden in other results:** Claude Code's search, file, web and MCP results have known `.env` values and token formats hidden.
+- **What Kai did:** "Today: N values hidden · N stopped". Stops are one sentence with Keep blocked and Allow once; a stop with no choice shows no card.
+- **Settings in three pages:** Protection, Agents, General.
+
+## 2.0.0-preview.2 (not published; its fixes ship in 2.0.0-preview.3)
+
+Notes: [docs/release/2.0.0-preview.2.md](docs/release/2.0.0-preview.2.md). Bug fixes only; storage extension build 49.
+
+- **A masked command reads only the `.env` files `kai-mask` hides.** The storage extension remembers each `.env` the signed `kai-mask` opened (path, modification time, size); its commands may read only those, unchanged. Another project's, a new or changed one, one deeper than 4 folders: blocked. In `/tmp` too, and for `kai-mask --view`.
+- **Kai no longer stops itself.** The signed `kai` CLI may write its session activity records (`~/.kai/registry/activity/`, resolved path) under an agent; nothing else in Kai's home. `kai-mask` and `kai hook` read Kai's state from the storage extension's verified heartbeat, never the pause markers or the approval key. Routine self-stops go to diagnostics; repeats combine; past ones aren't counted today.
+- **A stop of Kai's own part says which kind of file and why**, never "Kai's rule: Confirmed".
+- **Uninstall deactivates the Files extension too**, removes the login agent, moves Kai.app to the Trash and shows one result, with Restart when macOS needs it.
+- **A closed or unanswered card isn't "denied by user"**, and reading Kai's records isn't "changing its settings".
+
+## 2.0.0-preview.1 (2026-12-22, withdrawn to draft)
+
+Notes: [docs/release/2.0.0-preview.1.md](docs/release/2.0.0-preview.1.md).
+
+- **Claude Code can use your `.env` without seeing the values.** Commands run through Kai's shell wrapper, which hides the values in their output; the programs your agent runs get the real ones. Reading `.env` shows names only. `kai env add NAME=value` adds a setting. Codex and Cursor: `.env` stays blocked.
+- **Kai no longer stops work because something looks like a secret.** Generic guesses are recorded, never blocked. Known token formats and private keys keep today's behaviour.
+- **After updating, restart open Claude Code sessions.**
+- **Kai no longer blocks your agents from signing in.** Claude Code, Codex and Gemini CLI can read, save, refresh and delete their own logins, wherever they're installed. Another agent or program asking for an agent's login is stopped.
+- **A stopped command says why.** "Kai stopped gh auth token: it prints your login token." Ask explains the "Killed: 9" (exit 137) the terminal shows.
+- **Quitting Kai now turns protection off. If Kai crashes, it reopens and stays on.** Quit asks first: **Pause for 15 minutes** (the default), **Quit and Turn Off** (asks for your password or Touch ID) or **Cancel**. Kai opens when you log in.
+- **Storage protection keeps your Mac fast.** If checking files ever slows your Mac (a missed system deadline, or file checks or Kai's own CPU staying high for a minute), storage protection records only for 10 minutes and says so in amber. Your keys and AI logins stay protected meanwhile. Copy diagnostics includes the numbers.
+
+## 0.5.3-preview.1 (2026-12-17)
+
+Notes: [docs/release/0.5.3-preview.1.md](docs/release/0.5.3-preview.1.md).
+
+- **Copy buttons everywhere.** Activity rows and their details, the stop details and the latest stop on a Now card, every error, health and Repair message, and each Ask answer have a Copy button; ⌘C copies the row under the pointer. Settings → App → **Copy diagnostics** copies versions, readiness and each agent's connection. Copied text is plain: version, time, agent, session, a project-relative path, action, decision, reason, rule, evidence and event ID. Never a secret, a command line, a prompt or file contents.
+- **A stop says why.** "Kai stopped Claude Code's prompt · looked like a private key". The same words on the Now card, in Activity, in the popover and in notifications. Never the value.
+- **Session state is true.** A card follows the agent's own conversation, not the terminal tab or process, so a resumed agent no longer shows "started 17 days ago". "Just started" only in the first 2 minutes with no actions. Idle after 30 minutes without a hook event; a session ends when its agent exits or after 12 hours without an event, and moves to Activity.
+- **Ask about this answers at once.** The new chat opens with Kai's answer to "What is this, and why did it happen?": what happened, why, what Kai did, what you can do and the evidence. Built from Kai's records, offline, in under a second. Follow-ups: "Is this safe?", "How do I allow it?" (where an allow exists) and "Show related activity".
+
+## 0.5.2-preview.1 (2026-12-17)
+
+Notes: [docs/release/0.5.2-preview.1.md](docs/release/0.5.2-preview.1.md).
+
+- **Fixed: Kai no longer stops edits to files that only mention a private-key header.** Reading detector code, docs or a grep for `BEGIN … PRIVATE KEY`, or mentioning the header in a prompt or a tool call, is no longer treated as a private key. A real private key is still stopped, including one inside a JSON string, with Windows line endings or indented in a YAML file.
+
+## 0.5.1-preview.1 (2026-11-22)
+
+Notes: [docs/release/0.5.1-preview.1.md](docs/release/0.5.1-preview.1.md).
+
+- **Numbers in the menu bar.** The popover shows today's actions, stops and connections, and each session's last action and counts.
+- **Clearer stops: Kai always says it stopped the action** ("Kai stopped Claude Code's command"), in the popover, Now, Activity, Ask and notifications.
+- **Card counts match Activity.** When a session started before recording, its card says what Activity holds ("Recorded in Activity since 09:14: …"), and Open → always shows All.
+- **Shorter paths.** Activity shows paths relative to the project, "outside project" with the file name otherwise, and groups temporary files.
+- **Ask about this opens a new chat**, titled after the item, starting with it quoted.
+- **Codex icon fixed** (it showed a blank grey tile on Now).
 
 ## 0.5.0-preview.1 (2026-11-21)
 

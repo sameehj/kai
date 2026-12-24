@@ -28,6 +28,9 @@ final class ModelController: ObservableObject {
 
     /// The state from what's chosen and on disk (a download in progress wins).
     func sync() {
+        #if DEBUG
+        if ScreenshotFixture.active { return }
+        #endif
         if case .failed = state, ModelDownloads.shared.progress == nil { return }
         state = ModelChip.state(chosen: AskController.shared.kind, localInstalled: localInstalled,
                                 appleAvailable: appleAvailable, progress: ModelDownloads.shared.progress)
@@ -126,7 +129,7 @@ struct ModelChooser: View {
             Text(o.detail + (o.status.isEmpty || inUse ? "" : " · " + o.status))
                 .font(.system(size: 11.5)).foregroundStyle(o.available ? Theme.muted : Theme.amber)
                 .fixedSize(horizontal: false, vertical: true)
-            if o.kind == .local, !c.localInstalled, downloads.progress == nil {
+            if o.kind == .local, !c.localInstalled, downloads.progress == nil, ModelChooserFlags.offerDownload {
                 Text(ModelChip.consentLine).font(.system(size: 11)).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -145,7 +148,7 @@ struct ModelChooser: View {
             } else if c.localInstalled {
                 if o.status != "In use" { Button("Use") { c.choose(.local) }.buttonStyle(LimeButtonStyle(subtle: true)) }
                 Button("Delete") { c.delete() }.buttonStyle(GhostButtonStyle())
-            } else {
+            } else if ModelChooserFlags.offerDownload {
                 Button("Download") { c.download() }.buttonStyle(LimeButtonStyle(subtle: true))
             }
         default:
@@ -156,13 +159,17 @@ struct ModelChooser: View {
     }
 }
 
+/// 2.0.0-preview.1: Ask Kai doesn't offer the model download. Built-in answers
+/// and an already installed model keep working.
+enum ModelChooserFlags { static let offerDownload = false }
+
 /// The first-run card in the chat: once, dismissible, when no model is set.
 struct ModelFirstRunCard: View {
     @ObservedObject private var c = ModelController.shared
     @ObservedObject private var downloads = ModelDownloads.shared
     @AppStorage("askModelCardDismissed") private var dismissed = false
     var body: some View {
-        if !dismissed && c.state == .none && downloads.progress == nil && !c.appleAvailable {
+        if ModelChooserFlags.offerDownload && !dismissed && c.state == .none && downloads.progress == nil && !c.appleAvailable {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "sparkles").foregroundStyle(Theme.purple)
                 VStack(alignment: .leading, spacing: 6) {
@@ -185,3 +192,9 @@ struct ModelFirstRunCard: View {
         }
     }
 }
+
+#if DEBUG
+extension ModelController {
+    func loadFixture(_ s: ModelChip.State) { state = s }
+}
+#endif

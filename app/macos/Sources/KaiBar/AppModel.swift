@@ -56,6 +56,9 @@ final class AppModel: ObservableObject {
     init() {
         notifyOnBlock = UserDefaults.standard.object(forKey: "notifyOnBlock") as? Bool ?? true
         playSounds = UserDefaults.standard.object(forKey: "playSounds") as? Bool ?? true
+        #if DEBUG
+        if ScreenshotFixture.active { return }   // make screenshots: no CLI, no timers, no side effects
+        #endif
         AppModel.ensureGroupContainer()
         Task { await refresh() }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -137,6 +140,9 @@ final class AppModel: ObservableObject {
     var menuBarSymbol: String {
         if kai_any_pause_active(Int64(Date().timeIntervalSince1970)) != 0 { return "pause.circle" }
         if let t = lastBlockAt, Date().timeIntervalSince(t) < 30 { return "xmark.shield.fill" }
+        // Needs attention: the storage safety valve paused itself, or a part of
+        // Kai disagrees (StorageReadiness names it; Repair fixes it).
+        if StorageValveGlance.needsAttention { return "exclamationmark.shield" }
         switch health {
         case .protecting: return "shield"   // 0.4: never a checkmark: Kai doesn't claim "protected"
         case .partial: return "shield.lefthalf.filled"
@@ -199,11 +205,18 @@ final class AppModel: ObservableObject {
     // MARK: refresh
 
     func refresh() async {
+        #if DEBUG
+        if ScreenshotFixture.active { return }
+        #endif
         async let s = KaiCLI.decode(KaiStatus.self, ["status", "--json"])
         async let p = KaiCLI.decode(PolicyInfo.self, ["policy", "show", "--json"])
         let (newStatus, newPolicy) = await (s, p)
         if newStatus != status { status = newStatus }
         if newPolicy != policy { policy = newPolicy }
+        // 0.5.1: the Internet setting as the words read it (running extension + policy mode).
+        InternetMode.current = InternetMode.from(egress: newPolicy?.switches["egress"],
+                                                 extensionOn: kai_wall_observed_level("network") >= 0)
+        BlockList.shared.refresh(policy: newPolicy)
         if !correctedMigration {
             correctedMigration = true
             let fixed = GrantManager().correctEarlierMigration()
@@ -347,7 +360,7 @@ final class AppModel: ObservableObject {
     }
 
     private func tick() {
-        AuditEvent.filesEnforcing = kai_wall_observed_level("storage") == 2   // verified block, not the policy
+        AuditEvent.filesEnforcing = kai_wall_observed_level("storage") == 2 && kai_wall_truth("storage") == Int32(KAI_WALL_TRUE_OK)   // verified block, not the policy
         pollAudit()
         ticks += 1
         // The CLI is cheap but not free: check full status every 10 seconds.
@@ -369,7 +382,7 @@ final class AppModel: ObservableObject {
                 userDisabledAgents = AutoConnect.disabled(userDisabledAgents, agent: k, enabled: false)
             }
         }
-        let blocks = fresh.filter { $0.isBlock && !$0.isSilent }
+        let blocks = fresh.filter { $0.interrupts }
         if !blocks.isEmpty {
             lastBlockAt = Date()
             if notifyOnBlock { notify(blocks) }
@@ -377,10 +390,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// C4: one notification per incident (agent, reason, target). Repeats
-    /// within 10 minutes update that notification with a count instead of
-    /// posting another; the sound plays only for a new incident.
-    private var incidents = IncidentPlan(window: 600)
+    /// C4, preview.4: one notification at most per distinct stop (agent,
+    /// reason, target) a day. Repeats only count, in the menu and Activity.
+    private var incidents = IncidentPlan(window: 24 * 3600)
     private func notify(_ blocks: [AuditEvent]) {
         var groups: [String: [AuditEvent]] = [:]
         var order: [String] = []
@@ -393,8 +405,8 @@ final class AppModel: ObservableObject {
         for key in order {
             let g = groups[key]!
             let p = incidents.add(key: key, n: g.count)
-            Notifier.post(g.last!, count: p.count, id: p.id,
-                          sound: p.isNew && KaiSounds.blockedEnabled ? .blocked : nil)
+            guard p.isNew else { continue }
+            Notifier.post(g.last!, count: p.count, id: p.id, sound: KaiSounds.blockedEnabled ? .blocked : nil)
         }
     }
 
@@ -602,12 +614,13 @@ final class AppModel: ObservableObject {
 
     // MARK: launch at login
 
+    /// L4: Kai's LaunchAgent (opens at login, reopens after a crash), not the
+    /// old main-app login item.
     var launchAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
+        get { AppLifecycle.openAtLogin }
         set {
             do {
-                if newValue { try SMAppService.mainApp.register() }
-                else { try SMAppService.mainApp.unregister() }
+                try AppLifecycle.setOpenAtLogin(newValue)
             } catch {
                 errorMessage = "Launch at login: \(error.localizedDescription)"
             }
@@ -627,18 +640,23 @@ enum Notifier {
         let allow = UNNotificationAction(identifier: "ALLOW", title: "Allow for this task", options: [])
         let keep = UNNotificationAction(identifier: "KEEP", title: "Keep blocked", options: [])
         UNUserNotificationCenter.current().setNotificationCategories(
-            [UNNotificationCategory(identifier: cardCategory, actions: [allow, keep], intentIdentifiers: [], options: [])])
+            [UNNotificationCategory(identifier: cardCategory, actions: [allow, keep], intentIdentifiers: [], options: []),
+             // Always protected (Kai's own settings): no allow, ever.
+             UNNotificationCategory(identifier: neverCategory, actions: [], intentIdentifiers: [], options: [])])
     }
+    static let neverCategory = "KAI_CARD_NEVER"
 
     /// Dogfood: one notification per waiting card per agent and host.
     static func card(_ r: PendingRequest) {
         guard available else { return }
         let c = UNMutableNotificationContent()
         c.title = "\(r.agentTitle) wants to \(r.verb) \(r.thing)"
-        c.body = r.op == "connect" && !r.unknownHost
+        let never = (r.tier ?? 1) >= 4
+        c.body = never ? "Kai stopped it. This is always protected; no agent can be allowed here."
+            : r.op == "connect" && !r.unknownHost
             ? HostCatalog.line(r.resource) + " If it is still waiting, it continues when you choose."
             : "Kai stopped it until you choose."
-        c.categoryIdentifier = cardCategory
+        c.categoryIdentifier = never ? neverCategory : cardCategory
         c.userInfo = ["pending": r.id]
         let req = UNNotificationRequest(identifier: NotifyPlan.cardID(agent: r.agent, host: r.resource), content: c, trigger: nil)
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
@@ -691,9 +709,9 @@ enum Notifier {
     static func post(_ e: AuditEvent, count: Int = 1, id: String? = nil, sound: KaiSound.Cue? = nil) {
         guard available else { return }
         let c = UNMutableNotificationContent()
-        c.title = "Kai stopped \(e.agentName)" + (count > 1 ? " · \(count) times" : "")
-        var body = e.detail.isEmpty ? e.rule : e.detail
-        if let t = e.excerpt { body += "\n" + (t.split(separator: "\n").first.map(String.init) ?? t) }
+        c.title = (e.stopSentence ?? StopWords.line(e)) + (count > 1 ? " · \(count) times" : "")
+        var body = e.stopSentence != nil ? "See it in Kai, under Activity." : e.detail.isEmpty ? e.rule : e.detail
+        if e.stopSentence == nil, let t = e.excerpt { body += "\n" + (t.split(separator: "\n").first.map(String.init) ?? t) }
         c.body = body
         if let sound { c.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: sound.fileName)) }
         let req = UNNotificationRequest(identifier: id ?? e.id, content: c, trigger: nil)
@@ -703,3 +721,14 @@ enum Notifier {
         }
     }
 }
+
+#if DEBUG
+extension AppModel {
+    /// make screenshots only: the fixture's status, policy and records.
+    func loadFixture(status: KaiStatus?, policy: PolicyInfo?, events: [AuditEvent]) {
+        self.status = status
+        self.policy = policy
+        self.events = events
+    }
+}
+#endif

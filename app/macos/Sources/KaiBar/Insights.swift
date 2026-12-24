@@ -41,7 +41,7 @@ extension AppModel {
     var importantEvents: [AuditEvent] {
         // a block of a kept-blocked host shows too (with Unblock); telemetry and the QUIC fallback don't
         AuditEvent.droppingAllowedBlocks(events).filter { ($0.isBlock || $0.decision == "redact" || $0.decision == "replace")
-            && (!$0.isSilent || $0.isKeptBlocked) && !$0.isGrant }
+            && (!$0.isSilent || $0.isKeptBlocked) && !$0.isGrant && !$0.isKaiSelfBlock }
     }
 
     /// Identical incidents collapsed with a count, for the menu's Recent list.
@@ -53,7 +53,7 @@ extension AppModel {
             if map[key] == nil { order.append(key) }
             map[key, default: []].append(e)
         }
-        return order.map { k in EventGroup(event: map[k]!.first!, count: map[k]!.count) }
+        return order.map { k in EventGroup(event: map[k]!.first!, count: map[k]!.reduce(0) { $0 + $1.tries }) }
     }
 
     /// Prompt-injection suspicions in the last 7 days (shown in Activity).

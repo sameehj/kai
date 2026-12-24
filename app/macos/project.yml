@@ -28,15 +28,15 @@ settings:
     # it in the developer portal: that needs a live login and makes Xcode
     # report "profile doesn't support the App Groups capability" when it can't.
     REGISTER_APP_GROUPS: NO
-    MARKETING_VERSION: "0.5.0"   # the release without its pre-release suffix (checked by make release)
+    MARKETING_VERSION: "2.0.0"   # the release without its pre-release suffix (checked by make release)
     # The app's build number. Bump freely for app changes (menu bar, signing);
     # this does NOT touch the network extension, so app updates never replace
     # it and never drop agents' live connections.
-    CURRENT_PROJECT_VERSION: "12"
+    CURRENT_PROJECT_VERSION: "24"
     # The network extension's own build number. Bump ONLY when the extension's
     # code (app/macos/Network) changes: macOS replaces an activated extension
     # when this differs, which tears down the content filter.
-    KAI_EXT_VERSION: "32"
+    KAI_EXT_VERSION: "34"
     SWIFT_VERSION: "5.9"
 
 targets:
@@ -55,6 +55,7 @@ targets:
       - path: ../../src/net.c
       - path: ../../src/storage.c
       - path: ../../src/storage_prof.c
+      - path: ../../src/storage_wall.c
       - path: ../../src/grant.c
       - path: ../../src/approval_store.c
       - path: ../../src/proc.c
@@ -117,6 +118,13 @@ targets:
     sources:
       - Sources/KaiBar
       - Sources/Assets.xcassets
+      # L4: the LaunchAgent that runs Kai (SMAppService.agent): opens at login,
+      # reopens after a crash or kill, not after Quit.
+      - path: LaunchAgents/io.github.sameehj.kai.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
       # Step 3: the app hosts the one control service, so it compiles the policy
       # and grant WRITE logic (and their deps) and calls it in-process. The
       # extensions keep the slim libkai; these CLI modules live only in the app.
@@ -197,9 +205,6 @@ targets:
           cp "$SRCROOT/../../kai-sfx/"*.wav "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
           # Chrome support was removed: drop a browser folder an older build left.
           rm -rf "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/browser"
-          # v1 has no control service: remove a LaunchAgents folder an older
-          # build left in the product.
-          rm -rf "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Library/LaunchAgents"
           if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
             codesign --force --options runtime --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$dest"
           else

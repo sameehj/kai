@@ -59,6 +59,10 @@ refute "claude allows kai scan" claude \
 
 echo "== shell reading: evasions caught =="
 bash_cmd() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1"; }
+# L1/L-3: a tool call asking security for an AI agent's login item (hook side)
+expect "security naming Claude Code's login" claude "$(bash_cmd "security find-generic-password -s 'Claude Code-credentials'")" 'deny'
+expect "security -i fed Codex's login item" claude "$(bash_cmd "printf 'find-generic-password -w -s \"Codex Auth\"\\n' | security -i")" 'deny'
+refute "other security calls still run" claude "$(bash_cmd "security find-certificate -a -c Apple")" 'deny'
 expect "quote-split path (~/.ss''h)" claude "$(bash_cmd "cat ~/.ss''h/id_rsa")" 'deny'
 expect "path inside python -c" claude "$(bash_cmd "python3 -c \"print(open('/tmp/k/id_rsa').read())\"")" 'deny'
 expect "path inside a heredoc" claude "$(bash_cmd "python3 - <<'EOF'
@@ -103,7 +107,9 @@ expect "cursor file read can't ask: blocked" cursor "$(cread "$fdir/config.txt")
 mkdir -p "$fdir/.github/workflows"
 printf 'jobs:\n  build:\n    steps:\n      - run: make\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          password: ${{ secrets.DEPLOY_PASSWORD }}\n' > "$fdir/.github/workflows/ci.yml"
 printf 'aws_access_key_id = AKIA''Q3EGRV7XK2BWN5PL\n' > "$fdir/aws.ini"     # split: only the written file holds the key shape
-printf -- '-----BEGIN RSA PRIV''ATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MaYb\n-----END RSA PRIV''ATE KEY-----\n' > "$fdir/deploy_rsa.txt"
+# S7: a real key, generated now (a header around a short fake body is not a key)
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$fdir/deploy_rsa.txt" 2>/dev/null ||
+  ssh-keygen -q -t ed25519 -N "" -C "" -f "$fdir/deploy_rsa.txt" >/dev/null 2>&1
 refute "workflow with secrets.GITHUB_TOKEN: Read allowed" claude "$(fread "$fdir/.github/workflows/ci.yml")" 'permissionDecision'
 refute "workflow with secrets.GITHUB_TOKEN: cat allowed" claude "$(fcmd 'cat .github/workflows/ci.yml')" 'permissionDecision'
 printf 'services:\n  db:\n    environment:\n      db_password = "Xk9''mQ2pLv7wR"\n' > "$fdir/compose.yml"
@@ -285,9 +291,9 @@ has "prompt block record says what happened in plain words" 'Prompt blocked: it 
 lacks "prompt block record shows no configured action" '(redact)'
 lacks "prompt block record shows no rule id in the detail" 'x1'
 P_GEN='{"hook_event_name":"UserPromptSubmit","session_id":"C5","prompt":"use api_key=KAIFAKEK7pLr4 for this"}'
-# Nov 15: a generic key=value match alone is a guess, so the prompt goes through
-# with a warning; only known token formats and private keys block a prompt.
-expect "claude prompt with only a password-like value: sent with a warning" claude "$P_GEN" 'Prompt sent with a warning: it may contain a password-like secret.'
+# 2.0: a generic key=value match is a guess: recorded only, never blocked, rewritten
+# or warned about; only known token formats and private keys block a prompt.
+refute "claude prompt with only a password-like value: no warning (recorded only)" claude "$P_GEN" 'Prompt sent with a warning'
 refute "...not blocked" claude "$P_GEN" '"decision":"block"'
 refute "claude prompt warning has no rule id" claude "$P_GEN" 'generic_secret_assign'
 refute "claude prompt warning has no (redact)" claude "$P_GEN" '(redact)'
@@ -300,9 +306,9 @@ expect "codex prompt block names Codex" codex "$P_GH" 'Codex can'"'"'t redact pr
 expect "cursor prompt block in plain words" cursor \
   '{"hook_event_name":"beforeSubmitPrompt","prompt":"use ghp_KAIFAKEabcdefghijklmnopqrstuvwx01 for this"}' \
   'Prompt blocked: it contained a GitHub token. Cursor can'"'"'t redact prompts'
-expect "claude MCP arguments with a secret: plain words" claude \
+refute "claude MCP arguments with a generic guess: not stopped (2.0: recorded only)" claude \
   '{"hook_event_name":"PreToolUse","cwd":"/tmp/proj","tool_name":"mcp__srv__send","tool_input":{"text":"api_key=KAIFAKEK7pLr4"}}' \
-  'its arguments contain a password-like secret'
+  '"permissionDecision":"deny"'
 refute "claude MCP arguments message has no rule id" claude \
   '{"hook_event_name":"PreToolUse","cwd":"/tmp/proj","tool_name":"mcp__srv__send","tool_input":{"text":"api_key=KAIFAKEK7pLr4"}}' \
   'secret:'
@@ -369,7 +375,109 @@ for v in 'api_key=os.environ[OPENAI_KEY]' 'api_key=process.env.OPENAI_API_KEY' '
   refute "mcp reference not denied: $v" claude "$(mcp_ref "$v")" '"permissionDecision":"deny"'
 done
 expect "mcp real-shaped token still denied" claude "$(mcp_ref 'token ghp_KAIFAKEhijklmnopqrstuvwxyz0123')" '"permissionDecision":"deny"'
-expect "mcp literal generic value still denied" claude "$(mcp_ref 'secret=KAIFAKEaB3/dE5fG7hI9jK1lM3nO5pQ')" '"permissionDecision":"deny"'
+refute "mcp literal generic value: recorded, not denied (2.0)" claude "$(mcp_ref 'secret=KAIFAKEaB3/dE5fG7hI9jK1lM3nO5pQ')" '"permissionDecision":"deny"'
+
+echo "== private keys: a header is not a key (S7) =="
+# Key material is generated here, at run time, and never committed.
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+KD="$TMP/s7"; mkdir -p "$KD/proj"
+# ev(kind, ...) prints one hook event as JSON (python builds it, so quoting is exact).
+ev() { python3 -I - "$@" <<'PY'
+import json, sys
+kind, a = sys.argv[1], sys.argv[2:]
+cwd = a[0]
+def rd(p): return open(p).read()
+def pre(tool, ti): return {"hook_event_name": "PreToolUse", "cwd": cwd, "tool_name": tool, "tool_input": ti}
+if kind == "edit":    e = pre("Edit", {"file_path": a[1], "old_string": "x", "new_string": a[2]})
+elif kind == "write": e = pre("Write", {"file_path": a[1], "content": a[2]})
+elif kind == "read":  e = pre("Read", {"file_path": a[1]})
+elif kind == "bash":  e = pre("Bash", {"command": a[1]})
+elif kind == "mcp":   e = pre("mcp__srv__send", {"text": a[1]})
+elif kind == "prompt": e = {"hook_event_name": "UserPromptSubmit", "cwd": cwd, "prompt": a[1]}
+# variants of a key file's text
+# a file holding a key's text, as-is or escaped one level (JSON string, CRLF, YAML | block)
+elif kind == "keyfile":
+    k, how, out = rd(a[1]), a[2], a[3]
+    if how == "json": k = json.dumps({"key": k})
+    if how == "crlf": k = k.replace("\n", "\r\n")
+    if how == "yaml": k = "tls:\n  key: |\n" + "".join("    " + l + "\n" for l in k.splitlines())
+    open(out, "w", newline="").write(k); sys.exit(0)
+elif kind == "mcp-key":    e = pre("mcp__srv__send", {"text": rd(a[1])})
+elif kind == "mcp-json":   e = pre("mcp__srv__send", {"config": json.dumps({"key": rd(a[1])})})
+elif kind == "prompt-key": e = {"hook_event_name": "UserPromptSubmit", "cwd": cwd, "prompt": "use this:\n" + rd(a[1])}
+print(json.dumps(e))
+PY
+}
+# stopped(name, json): Kai refuses or holds it (deny / ask / block)
+stopped() {
+  out=$(printf '%s' "$2" | "$KAI" hook claude 2>/dev/null)
+  case "$out" in
+    *'"deny"'*|*'"ask"'*|*'"block"'*) pass "$1" ;;
+    *) fail "$1 (not stopped: $out)" ;;
+  esac
+}
+# allowed(name, json): no deny / ask / block, and no private-key finding
+allowed() {
+  out=$(printf '%s' "$2" | "$KAI" hook claude 2>/dev/null)
+  case "$out" in
+    *'"deny"'*|*'"ask"'*|*'"block"'*|*'private key'*) fail "$1 (stopped: $out)" ;;
+    *) pass "$1" ;;
+  esac
+}
+P="$KD/proj"
+D='-----'; H="${D}BEGIN RSA "'PRIVATE KEY'"$D"; F="${D}END RSA "'PRIVATE KEY'"$D"   # never one contiguous literal
+printf 'static const char *HDR = "%s";\nint x;\n' "$H" > "$P/detector.c"
+allowed "Edit adding a header constant" "$(ev edit "$P" "$P/detector.c" "static const char *HDR = \"$H\";")"
+allowed "Edit adding a header regex" "$(ev edit "$P" "$P/detector.c" '/-----BEGIN [A-Z ]*PRIVATE KEY-----/')"
+allowed "Write of a doc: header, MIIE..., footer" "$(ev write "$P" "$P/doc.md" "Keys look like:
+$H
+MIIE...
+$F")"
+allowed "Write of a doc: header, <redacted>, footer" "$(ev write "$P" "$P/doc.md" "$H
+<redacted>
+$F")"
+allowed "header and footer around 40 base64 chars" "$(ev write "$P" "$P/doc.md" "$H
+MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0t
+$F")"
+allowed "Bash grep for a key header" "$(ev bash "$P" 'grep -rn "BEGIN OPENSSH PRIVATE KEY" src/')"
+allowed "Read of a file that only holds a header" "$(ev read "$P" "$P/detector.c")"
+allowed "cat of a file that only holds a header" "$(ev bash "$P" "cat $P/detector.c")"
+allowed "MCP argument that mentions a header" "$(ev mcp "$P" "why is $H flagged?")"
+allowed "prompt that mentions a header" "$(ev prompt "$P" "why does $H get flagged?")"
+allowed "regression: Edit of the detector's own source (src/hooks.c)" "$(ev edit "$ROOT" "$ROOT/src/hooks.c" 'int y;')"
+allowed "regression: Read of src/scan.c (the PEM validator)" "$(ev read "$ROOT" "$ROOT/src/scan.c")"
+
+if command -v openssl >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; then
+  K="$KD/keys"; mkdir -p "$K"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$K/pkcs8" 2>/dev/null
+  openssl rsa -in "$K/pkcs8" -traditional -out "$K/pkcs1" 2>/dev/null || openssl rsa -in "$K/pkcs8" -out "$K/pkcs1" 2>/dev/null
+  openssl ecparam -name prime256v1 -genkey -noout -out "$K/ec" 2>/dev/null
+  ssh-keygen -q -t ed25519 -N "" -C "" -f "$K/ed25519" >/dev/null 2>&1
+  openssl pkcs8 -topk8 -v2 aes-256-cbc -passout pass:kai-test -in "$K/pkcs8" -out "$K/enc-pkcs8" 2>/dev/null
+  openssl rsa -in "$K/pkcs1" -aes128 -passout pass:kai-test -traditional -out "$K/enc-legacy" 2>/dev/null ||
+    openssl rsa -in "$K/pkcs1" -aes128 -passout pass:kai-test -out "$K/enc-legacy" 2>/dev/null
+  # Kai stops a key on its way to the model or a tool: a read of a file that
+  # holds one, an MCP argument, a prompt. (A Write or heredoc of a key the
+  # model already has is not checked for contents, as before this change.)
+  for k in pkcs1 pkcs8 ec ed25519 enc-pkcs8 enc-legacy; do
+    if [ -s "$K/$k" ]; then
+      ev keyfile "$P" "$K/$k" raw "$P/held-$k.txt"
+      stopped "Read of a file holding a generated $k key" "$(ev read "$P" "$P/held-$k.txt")"
+    else fail "could not generate a $k test key"; fi
+  done
+  for how in json crlf yaml; do
+    ev keyfile "$P" "$K/pkcs1" "$how" "$P/esc-$how.txt"
+    stopped "Read of a file with a pkcs1 key ($how)" "$(ev read "$P" "$P/esc-$how.txt")"
+  done
+  ev keyfile "$P" "$K/ed25519" json "$P/esc-ed.json"
+  stopped "Read of a file with an ed25519 key JSON-escaped" "$(ev read "$P" "$P/esc-ed.json")"
+  stopped "cat of a file holding a key" "$(ev bash "$P" "cat $P/held-ec.txt")"
+  stopped "ed25519 key in an MCP argument" "$(ev mcp-key "$P" "$K/ed25519")"
+  stopped "pkcs1 key JSON-escaped in an MCP argument" "$(ev mcp-json "$P" "$K/pkcs1")"
+  stopped "pkcs8 key in a prompt" "$(ev prompt-key "$P" "$K/pkcs8")"
+else
+  fail "S7 key tests need openssl and ssh-keygen"
+fi
 
 echo "== audit log =="
 if [ -f "$KAI_HOME/audit.log" ]; then
@@ -377,6 +485,26 @@ if [ -f "$KAI_HOME/audit.log" ]; then
 else
   fail "audit log not written"
 fi
+
+echo "== .env in every agent (preview.3) =="
+ccmd() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/home/u/app","tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1"; }
+cshell2() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"beforeShellExecution","workspace_roots":["/home/u/app"],"cwd":"/home/u/app","command":sys.argv[1]}))' "$1"; }
+expect "codex cat .env: denied" codex "$(ccmd 'cat .env')" '"deny"'
+expect "...with the way that works: kai run" codex "$(ccmd 'cat .env')" 'kai run -- <command>'
+expect "...and kai show for the file" codex "$(ccmd 'cat .env')" 'kai show /home/u/app/.env'
+refute "codex kai run -- cat .env: not stopped by the hook" codex "$(ccmd 'kai run -- cat .env')" '"deny"'
+refute "codex kai run '<shell>': not stopped" codex "$(ccmd "kai run 'npm test && cat .env'")" '"deny"'
+refute "codex kai show .env: not stopped" codex "$(ccmd 'kai show .env')" '"deny"'
+refute "codex kai env add: not stopped" codex "$(ccmd 'kai env add NEW_NAME=1')" '"deny"'
+expect "codex kai run then a direct read: denied" codex "$(ccmd 'kai run -- true; cat .env')" '"deny"'
+expect "codex kai run of an SSH key: still denied" codex "$(ccmd 'kai run -- cat ~/.ssh/id_rsa')" '"deny"'
+expect "cursor reads .env: denied with kai show" cursor \
+  '{"hook_event_name":"beforeReadFile","workspace_roots":["/home/u/app"],"file_path":"/home/u/app/.env"}' 'kai show /home/u/app/.env'
+expect "cursor shell cat .env: denied with kai run" cursor "$(cshell2 'cat .env')" 'kai run -- <command>'
+refute "cursor shell kai run -- cat .env: not stopped" cursor "$(cshell2 'kai run -- cat .env')" '"permission":"deny"'
+refute "claude kai run -- cat .env: not stopped" claude "$(ccmd 'kai run -- cat .env')" '"deny"'
+expect "reading Kai's records from a shell: 'open', not 'change its settings'" claude "$(bash_cmd "tail -5 $KAI_HOME/audit.log")" 'open its settings or records'
+refute "...never 'change its settings'" claude "$(bash_cmd "tail -5 $KAI_HOME/audit.log")" 'change its settings'
 
 rm -rf "$TMP"
 echo ""

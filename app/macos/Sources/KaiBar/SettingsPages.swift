@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 //
-// 0.5 Settings pages that were window pages or sub-sections before:
-// Agents (0.4's Agents page: the switches, coverage, the Codex /hooks step),
-// Rules (exceptions and checks, which lived under Decisions and Advanced),
-// and Ask Kai (the same model control as the chat's model chip).
+// Settings → Agents (0.4's Agents page: the switches, coverage, the Codex
+// /hooks step); preview.3 adds Add agent and Programs you answered for
+// (SettingsPreview3.swift). The Rules and Ask Kai pages are gone: their
+// policy keys and the CLI stay.
 import SwiftUI
 import KaiCore
 
@@ -19,7 +19,7 @@ struct AgentsSettingsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PageHeader(icon: "person.2", title: "Agents",
-                       subtitle: "Kai's connection to each agent on this Mac, and what each one reports.")
+                       subtitle: "The agents Kai found on this Mac, their connection and what each one reports.")
             if let note = model.connectedNote { ConnectedNote(text: note) }
             CodexTrustRow()
             let rows = model.displayAgents(agents)
@@ -36,8 +36,10 @@ struct AgentsSettingsPage: View {
             Text("Kai connects every agent it finds on this Mac. On adds Kai's checks to the agent's settings file "
                  + "(its hooks) and keeps a backup; Off removes them, and Kai won't connect that agent again on its own. "
                  + "Restart open agent sessions to pick up a change. Connected is about Kai's integration only; "
-                 + "working means a connected agent ran something in the last 15 minutes.")
+                 + "working means a connected agent ran something in the last 30 minutes.")
                 .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            AddAgentCard()
+            AnsweredProgramsSection()
         }
     }
 }
@@ -94,32 +96,3 @@ struct AgentSettingsRow: View {
     }
 }
 
-struct RulesSettingsPage: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeader(icon: "list.bullet.clipboard", title: "Rules",
-                       subtitle: "What Kai's checks do, and the exceptions you made. Stops are in Activity → Stops.")
-            ProtectionPage()
-        }
-    }
-}
-
-struct AskSettingsPage: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeader(icon: "bubble.left.and.text.bubble.right", title: "Ask Kai",
-                       subtitle: "Answers come from Kai's records. A model is optional and only rewords them.")
-            Card(padding: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Model").font(.system(size: 14, weight: .semibold))
-                    Text("The same choice as the model menu next to the Ask button. A model only picks what kind of "
-                         + "question you asked (from a fixed list) and rewords Kai's answer. It never decides "
-                         + "anything, can't add buttons or change settings, and sees only your question and Kai's "
-                         + "short answer. Coverage limits are always shown by Kai, not by the model.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    ModelChooser(style: .settings)
-                }
-            }
-        }
-    }
-}

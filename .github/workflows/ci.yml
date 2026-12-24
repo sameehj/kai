@@ -1,32 +1,180 @@
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
-# Kai ships for macOS (macOS 13 or later). The macOS jobs are required. The
-# Windows job builds and tests the C core, CLI and hooks (dev preview, no app;
-# docs/windows/README.md); the Linux job checks the Makefile build still
-# compiles there.
+# Kai ships for macOS (macOS 13 or later). Windows 10/11 is a preview
+# (docs/windows/README.md); Linux isn't supported.
+#
+#  changes       (seconds, Linux) what changed, and whether this exact code
+#                (git tree) already passed release-gate
+#  release-gate  REQUIRED. compile, unit, storage, hook, masking and public-check
+#                tests and the self-scan (`make test-gate`, a few minutes). On
+#                Linux: the C core builds there, and a runner is always free.
+#                GitHub's Mac runners often never start (Dec 22-23). The
+#                macOS-only checks run on the release Mac and in nightly.yml.
+#  app-tests     app-model and release-script tests (`make test-app`)
+#  app-build     Kai.app + extensions (`make app`), Xcode packages and build
+#                output cached
+#  windows       the C core, kai.exe, kai-mask.exe, hooks and Kai Watch (MSVC)
+#  windows-app   the Windows app's tests and an unsigned MSI
+# The app jobs run in parallel with release-gate, only when app, source or
+# build files change. Docs-only changes (docs/, site/, top-level *.md,
+# LICENSE*) skip the builds and tests. After a merge, a tree that already
+# passed release-gate in this repository isn't tested again. The slow suites
+# run in nightly.yml (`make test`).
 name: ci
 on:
   push:
     branches: [master]
   pull_request:
 
-jobs:
-  build-test:
-    name: build + test (macos-latest)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: build
-        run: make
-      - name: unit + hook tests
-        run: make test
+permissions:
+  contents: read
+  actions: read   # find a passed run of the same tree (its marker artifact)
 
-  macos-app:
-    name: macOS app + network extension build
-    runs-on: macos-15   # macos-14 is retired on 2026-11-02
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.c.outputs.code }}
+      app: ${{ steps.c.outputs.app }}
+      passed: ${{ steps.c.outputs.passed }}
+      tree: ${{ steps.c.outputs.tree }}
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
-      - run: make app
+        with:
+          fetch-depth: 0
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # pull_request: HEAD is the merge of the PR into its base; its first
+          # parent is the base. push: the commit before the push.
+          if [ "$EVENT" = pull_request ]; then base=$(git rev-parse HEAD^1); else base="$BEFORE"; fi
+          code=false; app=false
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              echo "no base to compare: everything runs"; code=true; app=true
+          else
+              git diff --name-only "$base" HEAD > "$RUNNER_TEMP/changed.txt"
+              while IFS= read -r f; do
+                  case "$f" in
+                      site/dist/check.sh) code=true; continue ;;
+                      docs/*|site/*|LICENSE*) continue ;;
+                      */*) ;;
+                      *.md) continue ;;
+                  esac
+                  code=true
+                  case "$f" in
+                      app/*|src/*|include/*|third_party/*|kai-sfx/*|Makefile|scripts/release/*|tests/app/*|tests/release/*|.github/workflows/ci.yml) app=true ;;
+                  esac
+              done < "$RUNNER_TEMP/changed.txt"
+          fi
+          # The same tree passed release-gate here before (on its PR, or an
+          # earlier push): its marker artifact, from a run in this repository
+          # (never a fork's). Any API failure: run everything.
+          n=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=release-gate-pass-$tree&per_page=50" \
+                --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length' 2>/dev/null) || n=0
+          passed=false; [ "${n:-0}" -gt 0 ] && passed=true
+          echo "tree $tree: code=$code app=$app already-passed=$passed"
+          { echo "code=$code"; echo "app=$app"; echo "passed=$passed"; echo "tree=$tree"; } >> "$GITHUB_OUTPUT"
+
+  release-gate:
+    name: release-gate
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUN: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.passed != 'true' }}
+    steps:
+      - if: env.RUN != 'true'
+        run: |
+          if [ "${{ needs.changes.outputs.passed }}" = true ]; then
+              echo "tree ${{ needs.changes.outputs.tree }} already passed release-gate: not run again"
+          else
+              echo "docs-only change: no build or tests"
+          fi
+      - if: env.RUN == 'true'
+        uses: actions/checkout@v4
+      - name: libcurl, SQLite
+        if: env.RUN == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev sqlite3 openssh-client
+      - name: build
+        if: env.RUN == 'true'
+        run: make
+      - name: gate tests
+        if: env.RUN == 'true'
+        run: make test-gate
+      - name: fail if any tracked file contains a secret
+        if: env.RUN == 'true'
+        run: |
+          # exclude only files with deliberate fake secrets: tests, design docs
+          # with examples, and the browser test page
+          git ls-files | grep -v -e '^tests/' -e '^docs/' -e 'kai-browser-test\.html$' \
+            | xargs ./kai scan > scan.txt || true
+          grep -v ': no findings' scan.txt && exit 1 || echo "no secrets found"
+      - name: mark this tree as passed
+        if: env.RUN == 'true'
+        run: echo "${{ needs.changes.outputs.tree }}" > tree.txt
+      - if: env.RUN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-pass-${{ needs.changes.outputs.tree }}
+          path: tree.txt
+          retention-days: 30
+
+  app-tests:
+    name: app tests
+    needs: changes
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.passed != 'true'
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: app-model and release-script tests
+        run: make kai && make test-app
+
+  app-build:
+    name: app build
+    needs: changes
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.passed != 'true'
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: XcodeGen (pinned, cached)
+        uses: actions/cache@v4
+        with:
+          path: ~/xcodegen-2.46.0
+          key: xcodegen-2.46.0-${{ runner.os }}-${{ runner.arch }}
+      - name: install XcodeGen 2.46.0 (checksum pinned)
+        run: |
+          set -eu
+          d="$HOME/xcodegen-2.46.0"
+          if [ ! -x "$d/xcodegen/bin/xcodegen" ]; then
+              mkdir -p "$d"
+              curl -fsSL -o "$d/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+              echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $d/xcodegen.zip" | shasum -a 256 -c
+              unzip -q "$d/xcodegen.zip" -d "$d" && rm "$d/xcodegen.zip"
+          fi
+          echo "$d/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Xcode packages (cached)
+        uses: actions/cache@v4
+        with:
+          path: build/dd/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('app/macos/Packages/**/Package.swift') }}
+      - name: Xcode build output (cached)
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/dd
+            !build/dd/SourcePackages
+          key: dd-${{ runner.os }}-xcode16.4-${{ hashFiles('app/**', 'src/**', 'include/**') }}
+          restore-keys: dd-${{ runner.os }}-xcode16.4-
+      - name: app + extensions build
+        run: make app
 
   windows:
     name: build + test (windows-latest, dev preview)
@@ -66,26 +214,3 @@ jobs:
         with:
           name: kai-windows-unsigned
           path: dist/windows/
-
-  linux-build:
-    name: build (ubuntu-latest)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
-      - name: build
-        run: make
-
-  self-scan:
-    name: kai scans its own tree for secrets
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: make
-      - name: fail if any tracked file contains a secret
-        run: |
-          # exclude only files with deliberate fake secrets: tests, design docs
-          # with examples, and the browser test page
-          git ls-files | grep -v -e '^tests/' -e '^docs/' -e 'kai-browser-test\.html$' \
-            | xargs ./kai scan > scan.txt || true
-          grep -v ': no findings' scan.txt && exit 1 || echo "no secrets found"

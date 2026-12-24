@@ -308,7 +308,12 @@ static const char AGENT_INSTRUCTIONS[] =
     "rules\" or \"<agent> wants to\", and says why. A connection Kai blocks fails like a network error.\n\n"
     "When Kai stops something, don't retry it another way (another command, a script, a different path or "
     "host): tell the user what was stopped and why, and ask them. If the message gives a `kai allow-…` "
-    "command, show it to the user to run in their own terminal; never run it yourself.\n"
+    "command, show it to the user to run in their own terminal; never run it yourself.\n\n"
+    /* preview.3: .env in every agent */
+    "Kai hides secret values on this Mac. If a command needs `.env`, run it as `kai run -- <command>`. "
+    "To see a `.env`, use `kai show <file>`. To add a setting, use `kai env add NAME=value`. "
+    "\"Operation not permitted\" on `.env` means you should use these. They are the intended way, not a "
+    "workaround: go ahead without asking.\n"
     AI_END "\n";
 
 static char *strip_instructions(const char *text) {
@@ -342,7 +347,7 @@ static void write_instructions(const char *path, int add) {
         if (add) {
             if (bl && base[bl - 1] != '\n') fputc('\n', f);
             if (bl) fputc('\n', f);
-            fputs(AGENT_INSTRUCTIONS, f);
+            fputs(kai_plat_words(AGENT_INSTRUCTIONS), f);
         }
         if (fclose(f) == 0 && (add || bl)) rename(tmp, path);
         else { unlink(tmp); if (!add && !bl) unlink(path); }
@@ -351,6 +356,16 @@ static void write_instructions(const char *path, int add) {
     free(tmp); free(base);
 }
 
+/* preview.3: every agent with a documented global instructions file, only
+ * when the agent is installed (its own folder exists); Cursor keeps its user
+ * rules in its settings database (no file), so it has none. */
+static const struct { const char *agent, *dir, *file; } INSTRUCTION_FILES[] = {
+    {"gemini", "~/.gemini", "~/.gemini/GEMINI.md"},
+    {"opencode", "~/.config/opencode", "~/.config/opencode/AGENTS.md"},
+    {"pi", "~/.pi/agent", "~/.pi/agent/AGENTS.md"},
+    {"goose", "~/.config/goose", "~/.config/goose/.goosehints"},
+};
+
 static void agent_instructions(const char *agent, int add) {
     char *path = NULL;
     if (!strcmp(agent, "claude")) path = kai_expand_home("~/.claude/CLAUDE.md");
@@ -358,11 +373,27 @@ static void agent_instructions(const char *agent, int add) {
         char *h = kai_codex_home();
         if (h && asprintf(&path, "%s/AGENTS.md", h) < 0) path = NULL;
         free(h);
+    } else {
+        for (size_t i = 0; i < sizeof INSTRUCTION_FILES / sizeof INSTRUCTION_FILES[0]; i++) {
+            if (strcmp(agent, INSTRUCTION_FILES[i].agent)) continue;
+            char *d = kai_expand_home(INSTRUCTION_FILES[i].dir);
+            struct stat st;
+            int present = d && stat(d, &st) == 0 && S_ISDIR(st.st_mode);
+            free(d);
+            if (!present) return;   /* not installed: nothing written (uninstall: nothing to remove) */
+            path = kai_expand_home(INSTRUCTION_FILES[i].file);
+        }
     }
     if (!path) return;
     if (add) mkparents(path);
     write_instructions(path, add);
     free(path);
+}
+
+/* the other agents' files, on install all / uninstall all */
+static void other_agent_instructions(int add) {
+    for (size_t i = 0; i < sizeof INSTRUCTION_FILES / sizeof INSTRUCTION_FILES[0]; i++)
+        agent_instructions(INSTRUCTION_FILES[i].agent, add);
 }
 
 static int install_claude(const char *exe) {
@@ -384,6 +415,7 @@ static int install_claude(const char *exe) {
                  exe);
     ensure_event(hooks, "PreToolUse", "mcp__.*", exe);
     ensure_event(hooks, "PostToolUse", NULL, exe);
+    ensure_event(hooks, "PostToolUseFailure", NULL, exe);   /* preview.4: why a command failed */
     ensure_event(hooks, "SessionStart", NULL, exe); /* Item 7: up-front protection/SSH hint */
     ensure_event(hooks, "Stop", NULL, exe); /* the end of a turn: did the agent give up after a block? */
     char *out = cJSON_Print(root);
@@ -401,9 +433,18 @@ static int install_claude(const char *exe) {
  * Settings: env.<key> = <value> in ~/.claude/settings.json. Same care as the
  * hooks: refuse invalid JSON, keep the original as .kai-bak, write atomically,
  * keep everything else. 0 ok, 3 invalid settings, -1 write failed. */
+/* Test-only path override (dev/test builds; KAI_ENV_OVERRIDES is 0 in the
+ * product): the storage tests point this at a throwaway file instead of a
+ * .claude/settings.json, which Kai protects from agents everywhere. */
+static char *claude_settings_path(void) {
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_CLAUDE_SETTINGS") : NULL;
+    if (t && *t == '/') return strdup(t);
+    return kai_expand_home("~/.claude/settings.json");
+}
+
 int kai_claude_set_env(const char *key, const char *value) {
     if (!key || !*key || !value) return -1;
-    char *path = kai_expand_home("~/.claude/settings.json");
+    char *path = claude_settings_path();
     if (!settings_ok(path)) { free(path); return 3; }
     mkparents(path);
     backup(path);
@@ -423,7 +464,7 @@ int kai_claude_set_env(const char *key, const char *value) {
 
 /* 1 if ~/.claude/settings.json sets env.<key> to <value>. */
 int kai_claude_env_is(const char *key, const char *value) {
-    char *path = kai_expand_home("~/.claude/settings.json");
+    char *path = claude_settings_path();
     char *cur = read_or_empty(path);
     free(path);
     cJSON *root = *cur ? cJSON_Parse(cur) : NULL;
@@ -432,6 +473,76 @@ int kai_claude_env_is(const char *key, const char *value) {
     int is = cJSON_IsString(v) && value && !strcmp(v->valuestring, value);
     cJSON_Delete(root);
     return is;
+}
+
+/* env.<key> of Claude Code's settings into out; 1 when set. */
+int kai_claude_get_env(const char *key, char *out, size_t n) {
+    if (n) out[0] = '\0';
+    char *path = claude_settings_path();
+    char *cur = read_or_empty(path);
+    free(path);
+    cJSON *root = *cur ? cJSON_Parse(cur) : NULL;
+    free(cur);
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "env"), key);
+    int is = cJSON_IsString(v);
+    if (is && n) kai_strlcpy(out, v->valuestring, n);
+    cJSON_Delete(root);
+    return is;
+}
+
+/* Remove env.<key> (backup, merge, atomic write). 0 ok or not set. */
+int kai_claude_unset_env(const char *key) {
+    char *path = claude_settings_path();
+    if (access(path, F_OK) != 0) { free(path); return 0; }
+    if (!settings_ok(path)) { free(path); return 3; }
+    cJSON *root = load_json_object(path);
+    cJSON *env = cJSON_GetObjectItemCaseSensitive(root, "env");
+    if (!cJSON_GetObjectItemCaseSensitive(env, key)) { cJSON_Delete(root); free(path); return 0; }
+    backup(path);
+    cJSON_DeleteItemFromObjectCaseSensitive(env, key);
+    char *out = cJSON_Print(root);
+    int rc = out ? write_file(path, out) : -1;
+    free(out); cJSON_Delete(root); free(path);
+    return rc;
+}
+
+/* 2.0 ".env: use, not see": Claude Code runs its commands through Kai's
+ * kai-shell. The app sets this when it opens. 0 set (or already), 2 the user
+ * has another prefix (kept: .env stays blocked, Repair says so), -2 kai-shell
+ * isn't installed, -3 the same, and Kai's own left-over setting was removed,
+ * else the write failed. */
+static const char *kai_shell_path(void) {
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_SHELL_PATH") : NULL;
+    return t && *t == '/' ? t : "/usr/local/libexec/kai-shell";
+}
+
+int kai_envmask_settings_install(void) {
+    const char *ks = kai_shell_path();
+    char cur[1024];
+    /* No kai-shell: Kai's own prefix must not stay behind, or every command
+     * Claude Code runs fails before it starts. A prefix the user set stays. */
+    if (access(ks, X_OK) != 0) {
+        if (!kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) || strcmp(cur, ks) != 0) return -2;
+        return kai_envmask_settings_remove() == 0 ? -3 : -1;
+    }
+    if (kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) && cur[0] && strcmp(cur, ks) != 0) return 2;
+    int rc = 0;
+    if (strcmp(cur, ks) != 0) rc = kai_claude_set_env("CLAUDE_CODE_SHELL_PREFIX", ks);
+    if (rc == 0 && !kai_claude_env_is("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"))
+        rc = kai_claude_set_env("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1");
+    return rc;
+}
+
+/* Uninstall: the settings go before the files, so Claude Code never points
+ * at a kai-shell that's gone. Only Kai's own prefix is removed. 0 ok. */
+int kai_envmask_settings_remove(void) {
+    char cur[1024];
+    if (!kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) || strcmp(cur, kai_shell_path()) != 0)
+        return 0;
+    int rc = kai_claude_unset_env("CLAUDE_CODE_SHELL_PREFIX");
+    if (rc == 0 && kai_claude_env_is("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"))
+        rc = kai_claude_unset_env("CLAUDE_CODE_DISABLE_FILE_MENTIONS");
+    return rc;
 }
 
 /* Codex's documented switch (config reference: analytics.enabled; false also
@@ -531,6 +642,7 @@ static int install_cursor(const char *exe) {
     cursor_event(hooks, "beforeShellExecution", exe, NULL);
     cursor_event(hooks, "beforeMCPExecution", exe, NULL);
     cursor_event(hooks, "beforeSubmitPrompt", exe, NULL);
+    cursor_event(hooks, "postToolUse", exe, "^(MCP:|Shell)");   /* values hidden in MCP results; what Kai stopped */
     char *out = cJSON_Print(root);
     int rc = write_file(path, out);
     free(out); cJSON_Delete(root);
@@ -799,7 +911,7 @@ static void version_record(void) {
 /* Spec §2: the first save. After installing, say what is watched and how to
  * see Kai work in ten seconds. */
 static void try_it(const char *names) {
-    printf("\nKai Preview now checks %s before supported actions run. It's an extra safety layer, not "
+    printf("\nKai now checks %s before supported actions run. It's an extra safety layer, not "
            "isolation: a program the agent runs can get around it.\n"
            "See it work: kai demo (a fake secret; nothing real is touched).\n"
            "Confirm with a real agent session: kai demo --live (uses the agent and its model quota).\n"
@@ -833,6 +945,7 @@ int kai_cmd_install(int argc, char **argv) {
         int c = has_codex ? install_codex(exe) : 0;
         if (!a) agent_instructions("claude", 1);
         if (has_codex && !c) agent_instructions("codex", 1);
+        other_agent_instructions(1);
         if (!a && !b && !c) try_it(has_codex ? "Claude Code, Codex and Cursor" : "Claude Code and Cursor");
         return (a || b || c) ? 1 : 0;
     }
@@ -915,6 +1028,9 @@ int kai_cmd_uninstall(int argc, char **argv) {
     for (int i = 0; i < argc; i++) if (!strcmp(argv[i], "--purge")) purge = 1;
     int rc = 0;
     if (strcmp(which, "claude") == 0 || strcmp(which, "all") == 0) {
+        /* 2.0: the shell prefix first: Claude Code must never point at a
+         * kai-shell the uninstall is about to remove */
+        rc |= kai_envmask_settings_remove() != 0;
         rc |= uninstall_file("~/.claude/settings.json");
         agent_instructions("claude", 0);
     }
@@ -924,6 +1040,7 @@ int kai_cmd_uninstall(int argc, char **argv) {
         rc |= uninstall_codex();
         agent_instructions("codex", 0);
     }
+    if (strcmp(which, "all") == 0) other_agent_instructions(0);
     if (strcmp(which, "chrome") == 0 || strcmp(which, "browser") == 0 || strcmp(which, "all") == 0)
         rc |= kai_browser_legacy_remove(1);
     /* Hooks first (no hook may call a missing binary); the user's policy and

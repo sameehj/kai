@@ -108,6 +108,8 @@ int kai_win_chmod(const char *path, int mode);
 #define fchmod(fd, m) 0
 #define chown(p, u, g) 0
 #define fchown(fd, u, g) 0
+int kai_win_utimes(const char *path, const void *tv);
+#define utimes kai_win_utimes
 int kai_win_futimes(int fd, const void *tv);
 #define futimes kai_win_futimes
 int kai_win_symlink(const char *target, const char *path);
@@ -135,6 +137,10 @@ int kai_win_dprintf(int fd, const char *fmt, ...);
 #define strtok_r strtok_s
 char *kai_win_strcasestr(const char *h, const char *n);
 #define strcasestr kai_win_strcasestr
+void *kai_win_memmem(const void *h, size_t hn, const void *n, size_t nn);
+#define memmem kai_win_memmem
+int kai_win_clzll(unsigned long long v);
+#define __builtin_clzll kai_win_clzll
 int kai_win_asprintf(char **out, const char *fmt, ...);
 #define asprintf kai_win_asprintf
 char *kai_win_strndup(const char *s, size_t n);
@@ -152,10 +158,16 @@ char *kai_win_strptime(const char *s, const char *fmt, struct tm *tm);
 #ifndef CLOCK_MONOTONIC
 #define CLOCK_MONOTONIC 1
 #endif
+#ifndef CLOCK_PROCESS_CPUTIME_ID
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#endif
 int kai_win_clock_gettime(int clk, struct timespec *ts);
 #define clock_gettime kai_win_clock_gettime
 
 /* ---- process ---- */
+int kai_win_setenv(const char *name, const char *value, int overwrite);
+#define setenv kai_win_setenv
+#define unsetenv(n) _putenv_s((n), "")
 int kai_win_getppid(void);
 #define getppid kai_win_getppid
 #define getuid() 0u

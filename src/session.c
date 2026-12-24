@@ -11,6 +11,9 @@
 #include "cJSON.h"
 #include "platform.h"
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
@@ -32,8 +35,9 @@
 void kai_sha256_hex(const void *data, size_t n, char out[65]);  /* sha256.c */
 
 const char *kai_session_dir(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/registry", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/registry", kai_home());
     return buf;
 }
 
@@ -62,8 +66,9 @@ int kai_looks_like_agent(int contacted_model_api, int spawns_shells, int already
 }
 
 static const char *discovery_dir(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/discovery", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/discovery", kai_home());
     return buf;
 }
 
@@ -227,8 +232,9 @@ static int read_session(const char *path, kai_session *out);
  * and records the time per session and per working folder here, under the
  * registry (control store: an agent can't write its own activity). */
 const char *kai_session_activity_dir(void) {
-    static char buf[1200];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/registry/activity", kai_home());
+    static _Thread_local char buf[1200];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/registry/activity", kai_home());
     return buf;
 }
 
@@ -310,13 +316,61 @@ int kai_session_inflight_set(const char *sid, long long since) {
     return 0;
 }
 
+static int activity_save(const char *sid, cJSON *o) {
+    char *js = cJSON_PrintUnformatted(o);
+    if (!js) return -1;
+    char path[1300], tmp[1400];
+    mkdir(kai_home(), 0700);
+    mkdir(kai_session_dir(), 0700);
+    mkdir(kai_session_activity_dir(), 0700);
+    snprintf(path, sizeof path, "%s/%s.json", kai_session_activity_dir(), sid);
+    snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid());
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { free(js); return -1; }
+    int ok = fputs(js, f) >= 0;
+    ok = (fclose(f) == 0) && ok;
+    free(js);
+    if (!ok || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+int kai_session_agent_sid_set(const char *key, const char *asid, long long now) {
+    if (!id_ok(key) || !asid || !*asid || strlen(asid) > 120) return -1;
+    cJSON *o = activity_load(key);
+    if (!o) o = cJSON_CreateObject();
+    if (!o) return -1;
+    cJSON *cur = cJSON_GetObjectItem(o, "asid");
+    if (cJSON_IsString(cur) && !strcmp(cur->valuestring, asid)) { cJSON_Delete(o); return 0; }
+    cJSON_DeleteItemFromObject(o, "asid");
+    cJSON_DeleteItemFromObject(o, "asid_first");
+    cJSON_AddStringToObject(o, "asid", asid);
+    cJSON_AddNumberToObject(o, "asid_first", (double)now);
+    int rc = activity_save(key, o);
+    cJSON_Delete(o);
+    return rc;
+}
+
+long long kai_session_agent_sid_get(const char *key, char *out, size_t n) {
+    if (out && n) out[0] = '\0';
+    if (!id_ok(key)) return 0;
+    cJSON *o = activity_load(key);
+    cJSON *a = o ? cJSON_GetObjectItem(o, "asid") : NULL, *f = o ? cJSON_GetObjectItem(o, "asid_first") : NULL;
+    long long first = 0;
+    if (cJSON_IsString(a) && cJSON_IsNumber(f)) {
+        if (out && n) kai_strlcpy(out, a->valuestring, n);
+        first = (long long)f->valuedouble;
+    }
+    cJSON_Delete(o);
+    return first;
+}
+
 int kai_session_busy(const char *sid, long long now) {
     if (!id_ok(sid)) return 0;
     cJSON *o = activity_load(sid);
     cJSON *i = o ? cJSON_GetObjectItem(o, "inflight") : NULL;
     long long since = cJSON_IsNumber(i) ? (long long)i->valuedouble : 0;
     cJSON_Delete(o);
-    return since > 0 && now - since < 4 * 3600;   /* Step 6: idle 4 h+ leaves Working now, a stuck call too */
+    return since > 0 && now - since < KAI_WORKING_WINDOW;   /* 0.5.3: a stuck call leaves Working after 30 min */
 }
 
 long long kai_session_last_active(const char *sid, const char *workspace) {
@@ -421,7 +475,7 @@ int kai_heartbeat_level(const char *path, const char *wall, uid_t owner) {
      * stopped) says "running": false; that is not a verified level. */
     if (o && cJSON_IsFalse(cJSON_GetObjectItem(o, "running"))) m = NULL;
     if (w && !strcmp(w, wall) && m)
-        lvl = !strcmp(m, "block") ? 2 : (!strcmp(m, "log") || !strcmp(m, "warn")) ? 1 : 0;
+        lvl = !strcmp(m, "block") ? 2 : (!strcmp(m, "log") || !strcmp(m, "warn") || !strcmp(m, "blocklist")) ? 1 : 0;  /* blocklist: Watch + listed sites */
     cJSON_Delete(o);
     return lvl;
 }
@@ -509,6 +563,44 @@ int kai_component_may_touch(const char *signing_id, int under_agent, const char 
     return signing_id && !strcmp(signing_id, "kai") && !under_agent;   /* the user's own CLI */
 }
 
+int kai_component_of(const char *signing_id, const char *team, int cs_valid) {
+    if (!cs_valid || !signing_id || !team || strcmp(team, "KD446VDTM2") != 0) return KAI_COMP_NONE;
+    if (!strcmp(signing_id, "io.github.sameehj.kai")) return KAI_COMP_APP;
+    if (!strcmp(signing_id, "kai")) return KAI_COMP_CLI;
+    if (!strcmp(signing_id, "io.github.sameehj.kai.network")) return KAI_COMP_NETWORK;
+    if (!strcmp(signing_id, "io.github.sameehj.kai.storage")) return KAI_COMP_STORAGE;
+    return KAI_COMP_NONE;
+}
+
+const char *kai_component_name(int comp) {
+    switch (comp) {
+    case KAI_COMP_APP: return "Kai app";
+    case KAI_COMP_CLI: return "kai command-line tool";
+    case KAI_COMP_NETWORK: return "Kai network extension";
+    case KAI_COMP_STORAGE: return "Kai storage extension";
+    default: return "";
+    }
+}
+
+int kai_component_access(int comp, int under_agent, const char *rule, int write) {
+    if (comp == KAI_COMP_NONE) return 0;
+    if (!rule || !*rule || kai_rule_is_builtin(rule)) return 1;
+    if (comp == KAI_COMP_CLI && !under_agent) return 1;        /* the user's own CLI */
+    if (!write && kai_rule_is_trust_store(rule)) return 1;      /* TLS reads trust settings */
+    return 0;
+}
+
+/* preview.2: may this Kai component write path in Kai's control store?
+ * Outside the control store: not this rule's business (1). Under an agent,
+ * only the signed kai CLI writing its session activity records
+ * (kai_path_is_activity_record); pause markers, session records, policy,
+ * grants, the Off marker and the approval key stay closed. */
+int kai_component_write_allowed(int comp, int under_agent, const char *path) {
+    if (!kai_path_is_control_store(path)) return 1;
+    if (!under_agent) return 1;
+    return comp == KAI_COMP_CLI && kai_path_is_activity_record(path);
+}
+
 int kai_pause_state(const char *sid, long long now) {
     return kai_pause_state_at("/tmp/kai-storage-health.json", 0, sid, now);
 }
@@ -572,7 +664,9 @@ int kai_heartbeat_field(const char *wall, const char *key, char *out, size_t n) 
     char *txt = kai_read_file(path, 1 << 16, &len);
     cJSON *o = txt ? cJSON_Parse(txt) : NULL;
     free(txt);
-    const cJSON *v = o ? cJSON_GetObjectItem(o, key) : NULL;
+    const cJSON *v = NULL;
+    if (o && !strncmp(key, "valve.", 6)) v = cJSON_GetObjectItem(cJSON_GetObjectItem(o, "valve"), key + 6);
+    else if (o) v = cJSON_GetObjectItem(o, key);
     int ok = 1;
     if (cJSON_IsString(v)) kai_strlcpy(out, v->valuestring, n);
     else if (cJSON_IsNumber(v)) snprintf(out, n, "%lld", (long long)v->valuedouble);
@@ -580,6 +674,59 @@ int kai_heartbeat_field(const char *wall, const char *key, char *out, size_t n) 
     else ok = 0;
     cJSON_Delete(o);
     return ok;
+}
+
+int kai_wall_truth_of(int level, const char *running, int bundled, const char *es, const char *valve, int app_missing) {
+    if (level < 0) return KAI_WALL_TRUE_NONE;
+    if (es && !strcmp(es, "not_permitted")) return KAI_WALL_TRUE_NO_ACCESS;
+    if (bundled > 0 && (!running || atoi(running) < bundled)) return KAI_WALL_TRUE_OLD;
+    (void)valve; (void)app_missing;   /* slow checks or a closed app: every check still blocks */
+    return KAI_WALL_TRUE_OK;
+}
+
+int kai_wall_running_build(const char *wall) {
+    char b[32];
+    if (kai_wall_observed_level(wall) < 0) return -1;
+    return kai_heartbeat_field(wall, "build", b, sizeof b) && atoi(b) > 0 ? atoi(b) : 0;
+}
+
+int kai_bundled_extension_build(const char *app, const char *id) {
+    int build = 0;
+#ifdef __APPLE__
+    char p[1200];
+    if (!app || !id || snprintf(p, sizeof p, "%s/Contents/Library/SystemExtensions/%s.systemextension/Contents/Info.plist",
+                                app, id) >= (int)sizeof p) return 0;
+    size_t len = 0;
+    char *t = kai_read_file(p, 1 << 20, &len);
+    CFDataRef d = t ? CFDataCreate(NULL, (const UInt8 *)t, (CFIndex)len) : NULL;
+    free(t);
+    CFPropertyListRef pl = d ? CFPropertyListCreateWithData(NULL, d, kCFPropertyListImmutable, NULL, NULL) : NULL;
+    if (d) CFRelease(d);
+    if (pl && CFGetTypeID(pl) == CFDictionaryGetTypeID()) {
+        CFTypeRef i = CFDictionaryGetValue(pl, CFSTR("CFBundleIdentifier")), v = CFDictionaryGetValue(pl, CFSTR("CFBundleVersion"));
+        char is[128], vs[32];
+        if (i && v && CFGetTypeID(i) == CFStringGetTypeID() && CFGetTypeID(v) == CFStringGetTypeID() &&
+            CFStringGetCString(i, is, sizeof is, kCFStringEncodingUTF8) && !strcmp(is, id) &&
+            CFStringGetCString(v, vs, sizeof vs, kCFStringEncodingUTF8)) build = atoi(vs);
+    }
+    if (pl) CFRelease(pl);
+#else
+    (void)app; (void)id;
+#endif
+    return build > 0 ? build : 0;
+}
+
+int kai_wall_truth(const char *wall) {
+    int net = wall && !strcmp(wall, "network");
+    int level = kai_wall_observed_level(wall);
+    if (level < 0) return KAI_WALL_TRUE_NONE;
+    char run[32], es[32], valve[32], missing[8];
+    kai_heartbeat_field(wall, "build", run, sizeof run);
+    kai_heartbeat_field(wall, "es", es, sizeof es);
+    kai_heartbeat_field(wall, "valve.mode", valve, sizeof valve);
+    kai_heartbeat_field(wall, "app_missing", missing, sizeof missing);
+    return kai_wall_truth_of(level, run, kai_bundled_extension_build("/Applications/Kai.app",
+                             net ? KAI_INTERNET_EXTENSION_ID : KAI_FILES_EXTENSION_ID), es, valve, !strcmp(missing, "true"));
 }
 
 /* Reject an id that could escape the registry dir or hold a path separator. */
@@ -756,8 +903,9 @@ int kai_session_get(const char *id, kai_session *out) {
  * agent session id already bound to a different ES session is rejected+logged.
  */
 const char *kai_session_reports_dir(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/reports", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/reports", kai_home());
     return buf;
 }
 
@@ -972,4 +1120,142 @@ int kai_sessions_load(kai_session **out, int *n) {
     if (arr && count > 1) qsort(arr, (size_t)count, sizeof *arr, by_started_desc);
     *out = arr; *n = count;
     return count;
+}
+
+/* ---- One Kai, one state (L3) ------------------------------------------- */
+
+void kai_hmac_sha256(const unsigned char *key, size_t keylen, const char *msg, size_t msglen,
+                     unsigned char out[32]);   /* grant.c */
+
+const char *kai_state_off_path(void) {
+    static char fp[PATH_MAX];
+    snprintf(fp, sizeof fp, "%s/state-off", kai_home());
+    return fp;
+}
+
+static void off_mac(long long at, const unsigned char *key, size_t keylen, char hex[65]) {
+    char msg[64];
+    int n = snprintf(msg, sizeof msg, "kai-state-off:%lld", at);
+    unsigned char mac[32];
+    kai_hmac_sha256(key, keylen, msg, (size_t)n, mac);
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", mac[i]);
+}
+
+void kai_state_off_format(long long at, const unsigned char *key, size_t keylen, char *out, size_t n) {
+    char hex[65];
+    off_mac(at, key, keylen, hex);
+    snprintf(out, n, "off %lld %s\n", at, hex);
+}
+
+int kai_state_off_verify(const char *text, const unsigned char *key, size_t keylen) {
+    if (!text || !key || keylen < 16) return 0;
+    long long at = 0;
+    char got[80] = "";
+    if (sscanf(text, "off %lld %79s", &at, got) != 2 || at <= 0 || strlen(got) != 64) return 0;
+    char want[65];
+    off_mac(at, key, keylen, want);
+    unsigned diff = 0;
+    for (int i = 0; i < 64; i++) diff |= (unsigned)(got[i] ^ want[i]);
+    return diff == 0;
+}
+
+int kai_state_off_write(int off) {
+    const char *fp = kai_state_off_path();
+    if (!off) { unlink(fp); return 0; }
+    unsigned char key[64];
+    size_t klen = kai_approval_key_read(key, sizeof key);
+    if (klen < 16) return -1;                    /* no key: never write an unverifiable Off */
+    char line[128];
+    kai_state_off_format((long long)time(NULL), key, klen, line, sizeof line);
+    memset(key, 0, sizeof key);
+    mkdir(kai_home(), 0700);
+    int fd = open(fp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    ssize_t w = write(fd, line, strlen(line));
+    close(fd);
+    return w == (ssize_t)strlen(line) ? 0 : -1;
+}
+
+int kai_state_off(void) {
+    size_t n = 0;
+    char *t = kai_read_file(kai_state_off_path(), 256, &n);
+    if (!t) return 0;
+    unsigned char key[64];
+    size_t klen = kai_approval_key_read(key, sizeof key);
+    int ok = kai_state_off_verify(t, key, klen);
+    memset(key, 0, sizeof key);
+    free(t);
+    return ok;
+}
+
+int kai_state_current(long long now) {
+    if (kai_state_off()) return KAI_STATE_OFF;
+    if (kai_wall_paused("storage", now) || kai_wall_paused("network", now)) return KAI_STATE_PAUSED;
+    return KAI_STATE_ON;
+}
+
+int kai_state_observed(void) {
+    const char *hb = "/tmp/kai-storage-health.json";
+    uid_t owner = 0;
+    /* dev/test builds only: a heartbeat the tests write (owned by them) */
+    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_HEARTBEAT") : NULL;
+    if (t && *t) { hb = t; owner = getuid(); }
+    if (kai_heartbeat_level(hb, "storage", owner) < 0) return -1;
+    size_t len = 0;
+    char *txt = kai_read_file(hb, 1 << 16, &len);
+    cJSON *o = txt ? cJSON_Parse(txt) : NULL;
+    free(txt);
+    const char *st = o ? cJSON_GetStringValue(cJSON_GetObjectItem(o, "state")) : NULL;
+    int r = KAI_STATE_ON;
+    if (st && !strcmp(st, "Off")) r = KAI_STATE_OFF;
+    else if ((st && !strcmp(st, "Paused")) || (o && cJSON_IsTrue(cJSON_GetObjectItem(o, "paused")))) r = KAI_STATE_PAUSED;
+    cJSON_Delete(o);
+    return r;
+}
+
+const char *kai_state_word(int state) {
+    return state == KAI_STATE_OFF ? "Off" : state == KAI_STATE_PAUSED ? "Paused" : "On";
+}
+
+/* preview.5: "On" only when each running extension is current and complete. */
+const char *kai_state_word_shown(int state) {
+    if (state != KAI_STATE_ON) return kai_state_word(state);
+    static const char *const W[] = {"storage", "network"};
+    for (int i = 0; i < 2; i++) {
+        int t = kai_wall_truth(W[i]);
+        if (t != KAI_WALL_TRUE_OK && t != KAI_WALL_TRUE_NONE) return "not fully on";
+    }
+    return "On";
+}
+
+const char *kai_app_heartbeat_path(void) {
+    static char fp[PATH_MAX];
+    snprintf(fp, sizeof fp, "%s/registry/app-alive", kai_home());
+    return fp;
+}
+
+int kai_app_heartbeat_write(long long now) {
+    char rdir[PATH_MAX];
+    mkdir(kai_home(), 0700);
+    if (snprintf(rdir, sizeof rdir, "%s/registry", kai_home()) < (int)sizeof rdir) mkdir(rdir, 0700);
+    int fd = open(kai_app_heartbeat_path(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    dprintf(fd, "%lld\n", now);
+    close(fd);
+    return 0;
+}
+
+long long kai_app_heartbeat_age(long long now) {
+    size_t n = 0;
+    char *t = kai_read_file(kai_app_heartbeat_path(), 64, &n);
+    if (!t) return -1;
+    long long at = strtoll(t, NULL, 10);
+    free(t);
+    if (at <= 0) return -1;
+    return now >= at ? now - at : 0;
+}
+
+int kai_app_missing(long long now) {
+    long long age = kai_app_heartbeat_age(now);
+    return age < 0 || age > KAI_APP_MISSING_AFTER_S;
 }

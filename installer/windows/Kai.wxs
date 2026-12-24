@@ -5,6 +5,7 @@
 
     C:\Program Files\Kai\Kai.exe        the app (self-contained .NET: nothing else to install)
     C:\Program Files\Kai\bin\kai.exe    the CLI and the agent hooks (on the system PATH)
+    C:\Program Files\Kai\bin\kai-mask.exe hides .env values (kai run, kai show); kai.exe starts it
     C:\Program Files\Kai\bin\kaisvc.exe Kai Watch, a LocalSystem service started with Windows
 
   Uninstall stops and removes the service, and removes the hooks of the user
@@ -48,6 +49,11 @@
         <File Id="KaiExe" Source="$(var.BinDir)\kai.exe" KeyPath="yes" />
         <Environment Id="KaiPath" Name="PATH" Value="[BINFOLDER]" Action="set" Part="last" System="yes"
                      Permanent="no" />
+      </Component>
+
+      <!-- next to kai.exe, which looks for it there -->
+      <Component Id="KaiMask" Guid="A1C4E0B2-6F3D-4B7E-9A58-1D0E7C2F5B03">
+        <File Id="KaiMaskExe" Source="$(var.BinDir)\kai-mask.exe" KeyPath="yes" />
       </Component>
 
       <!-- Kai Watch: LocalSystem, starts with Windows, restarted on failure -->

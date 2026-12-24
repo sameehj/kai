@@ -40,6 +40,9 @@ int kai_path_protected(const kai_policy *p, const char *path, const char *cwd,
                        char *why, size_t whylen);
 int kai_rule_is_builtin(const char *rule);
 
+#define CLEAR_SLOTS 4096u          /* power of two */
+#define CLEAR_PATH_MAX 240
+
 struct kai_approval_store {
     char policy_path[1024];        /* "" = default location */
     char grants_dir[1024];
@@ -60,6 +63,14 @@ struct kai_approval_store {
     long long last_check;          /* epoch of last reload re-stat */
     long long policy_mtime;
     long long grants_mtime;
+
+    /* Paths this snapshot doesn't protect (kai_approval_store_protected_open):
+     * the exact path, for this snapshot and home only. A protected path is
+     * never remembered: it is always checked in full. */
+    pthread_mutex_t clear_mu;
+    struct clear_path { unsigned long snapshot; char path[CLEAR_PATH_MAX]; } *clear;
+    unsigned long snapshot;        /* changes with every load_snapshot */
+    char clear_home[1024];
 };
 
 /* A change signature for the grants folder (0 if missing / unreadable). B4: it
@@ -94,6 +105,7 @@ static long long file_mtime(const char *path) {
 
 /* load a fresh policy+grants snapshot into the store (caller holds wrlock) */
 static void load_snapshot(kai_approval_store *s, int first) {
+    s->snapshot++;                          /* paths remembered as unprotected no longer count */
     kai_policy *np = kai_policy_load(s->policy_path[0] ? s->policy_path : NULL, NULL, 0);
     if (np) {                               /* good policy: swap in */
         if (s->policy) kai_policy_free(s->policy);
@@ -182,6 +194,7 @@ static kai_approval_store *store_open(const char *policy_path, const char *grant
                          memcpy(s->key, key, keylen); s->keylen = keylen; }
     s->debounce = debounce_sec < 0 ? 0 : debounce_sec;
     pthread_rwlock_init(&s->lock, NULL);
+    pthread_mutex_init(&s->clear_mu, NULL);
     pthread_rwlock_wrlock(&s->lock);
     s->last_check = (long long)time(NULL);
     load_snapshot(s, 1);
@@ -196,6 +209,8 @@ void kai_approval_store_close(kai_approval_store *s) {
     free(s->consumed);
     free(s->spent);
     pthread_rwlock_destroy(&s->lock);
+    pthread_mutex_destroy(&s->clear_mu);
+    free(s->clear);
     free(s);
 }
 
@@ -359,6 +374,40 @@ int kai_approval_store_protected(kai_approval_store *s, const char *path,
     if (!s) return 0;
     pthread_rwlock_rdlock(&s->lock);
     int r = kai_path_protected(s->policy, path, cwd, why, whylen);
+    pthread_rwlock_unlock(&s->lock);
+    return r;
+}
+
+static unsigned clear_slot(const char *path, size_t n) {
+    unsigned h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)path[i]) * 16777619u;
+    return (h ^ (h >> 15)) & (CLEAR_SLOTS - 1);
+}
+
+int kai_approval_store_protected_open(kai_approval_store *s, const char *path, char *why, size_t whylen) {
+    if (why && whylen) why[0] = '\0';
+    if (!s || !path) return 0;
+    size_t n = strlen(path);
+    unsigned slot = n < CLEAR_PATH_MAX ? clear_slot(path, n) : 0;
+    const char *home = getenv("HOME");
+    if (!home) home = "";
+    pthread_rwlock_rdlock(&s->lock);
+    int known = 0;
+    pthread_mutex_lock(&s->clear_mu);
+    if (strcmp(s->clear_home, home) != 0) {          /* another person's rules: forget everything */
+        kai_strlcpy(s->clear_home, home, sizeof s->clear_home);
+        if (s->clear) memset(s->clear, 0, CLEAR_SLOTS * sizeof *s->clear);
+    }
+    if (!s->clear) s->clear = calloc(CLEAR_SLOTS, sizeof *s->clear);
+    if (s->clear && n < CLEAR_PATH_MAX)
+        known = s->clear[slot].snapshot == s->snapshot && !strcmp(s->clear[slot].path, path);
+    pthread_mutex_unlock(&s->clear_mu);
+    int r = known ? 0 : kai_path_protected_resolved(s->policy, path, why, whylen);
+    if (!known && !r && s->policy && n < CLEAR_PATH_MAX) {
+        pthread_mutex_lock(&s->clear_mu);
+        if (s->clear) { s->clear[slot].snapshot = s->snapshot; memcpy(s->clear[slot].path, path, n + 1); }
+        pthread_mutex_unlock(&s->clear_mu);
+    }
     pthread_rwlock_unlock(&s->lock);
     return r;
 }

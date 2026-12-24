@@ -77,12 +77,12 @@ function Verify([string[]]$files) {
 $bld = "build-release"
 Step "C build (release: ignores KAI_HOME / KAI_POLICY)"
 Run cmake @("-S", ".", "-B", $bld, "-G", "Visual Studio 17 2022", "-A", "x64", "-DKAI_RELEASE=ON")
-Run cmake @("--build", $bld, "--config", "Release", "--target", "kai", "kaisvc", "kaicore")
+Run cmake @("--build", $bld, "--config", "Release", "--target", "kai", "kai-mask", "kaisvc", "kaicore")
 
 $stage = Join-Path $root "build-release\stage"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force "$stage\bin", "$stage\app" | Out-Null
-Copy-Item "$bld\Release\kai.exe", "$bld\Release\kaisvc.exe" "$stage\bin"
+Copy-Item "$bld\Release\kai.exe", "$bld\Release\kai-mask.exe", "$bld\Release\kaisvc.exe" "$stage\bin"
 
 # ---------------------------------------------------------------- the app
 $appProj = "app\windows\Kai\Kai.csproj"
@@ -148,6 +148,6 @@ if (-not $signed) {
     Write-Host '  $env:KAI_SIGN_THUMBPRINT = "<that thumbprint>"'
     Write-Host '  powershell -ExecutionPolicy Bypass -File scripts\release\build-windows-msi.ps1 -RequireSigned'
     Write-Host ""
-    Write-Host "It signs kai.exe, kaisvc.exe, Kai.exe and every unsigned DLL, then the MSI (SHA-256, RFC 3161"
+    Write-Host "It signs kai.exe, kai-mask.exe, kaisvc.exe, Kai.exe and every unsigned DLL, then the MSI (SHA-256, RFC 3161"
     Write-Host "timestamp from $tsUrl), checks each with signtool verify /pa /v, and writes SHA256SUMS."
 }

@@ -8,6 +8,8 @@ What you get:
 
 - **The agent hooks** (`kai.exe`): every tool call an agent reports is checked
   before it runs. These stop things.
+- **`.env`: use, not see** (`kai-mask.exe`, Kai 2.0): your programs get the
+  real values, the agent sees `<kai-hidden:NAME>`.
 - **Kai Watch** (`kaisvc.exe`, a Windows service): lists the hosts agents
   connect to, and optionally notes when a program an agent runs opens one of
   your protected files. This only watches.
@@ -49,6 +51,7 @@ every account on the computer:
 |---|---|
 | The app | `C:\Program Files\Kai\Kai.exe` (Start menu: Kai) |
 | The `kai` command and the hooks | `C:\Program Files\Kai\bin\kai.exe` (on the system PATH) |
+| The program that hides `.env` values | `C:\Program Files\Kai\bin\kai-mask.exe` |
 | Kai Watch | `C:\Program Files\Kai\bin\kaisvc.exe`, service "Kai Watch", LocalSystem, starts with Windows |
 
 Open Kai once: it connects every agent it finds (`kai install`), shows three
@@ -61,6 +64,33 @@ reinstall).
 removes Kai Watch, removes your agents' Kai hooks (`kai uninstall all`, for
 the account that uninstalls) and your "Start with Windows" entry. Your Kai
 folder (`%USERPROFILE%\.kai`: policy, audit log) stays, as on macOS.
+
+## Using `.env` without seeing it
+
+| An agent wants to | It uses |
+|---|---|
+| run something that needs `.env` | `kai run -- npm test`. The program gets the real values; the output shows them hidden. Shell syntax goes in one string: `kai run "npm test; npm run lint"` (Git Bash when started from it, else Windows PowerShell). |
+| see what is in it | `kai show .env`: names and plain settings, secret values hidden |
+| add a setting | `kai env add NAME=value` (never replaces a hidden value) |
+
+Claude Code also gets this without asking: reading a `.env` with its Read tool
+opens a copy with the values hidden, and values from the project's `.env` are
+hidden in the results of its shell, search, web and MCP tools.
+
+**How this differs from the Mac.** On macOS, Files protection stops any program
+but Kai's own from reading `.env` under an agent. Windows has nothing like it,
+so Kai is stricter in the hooks instead:
+
+- A command that names a `.env` stays stopped, in Claude Code too (on macOS
+  Claude Code's commands may read it and are filtered).
+- `kai run` may name a `.env` only as the value of a flag that makes a program
+  load it (`--env-file`, `--env-file-if-exists`, `--env-path`, `--dotenv`).
+  `kai run -- copy .env x.txt` is stopped: the copy would hold the values.
+- If hiding can't be set up, `kai run` doesn't start the command.
+
+What it can't do: a script the agent writes can read `.env` directly, or change
+a value (reverse it, encode it) before printing it. Use test keys where you can.
+A program left running after `kai run` ends loses its output 2 seconds later.
 
 ### Where Kai keeps things
 
@@ -243,7 +273,14 @@ private keys...): `~\.azure`, `~\.git-credentials`, `%APPDATA%\gcloud`, the
 global npmrc (`%APPDATA%\npm\etc\npmrc`), PowerShell's history
 (`PSReadLine\ConsoleHost_history.txt`), the DPAPI and Credential Manager
 folders (`%APPDATA%\Microsoft\Protect`, `...\Credentials`), and the Chrome,
-Edge, Brave and Firefox profiles.
+Edge, Brave, Opera and Firefox profiles (which hold browser wallets such as
+MetaMask and Phantom).
+
+**Crypto wallets** (Kai 2.0): Exodus, Atomic, Guarda, Coinomi, Electrum,
+Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry
+keystores, and Solana keys, at their usual places. Monero keeps its wallets
+inside Documents, so copying the whole Documents folder is stopped when they are
+there.
 
 **PowerShell and cmd.exe commands.** `src/winshell.c` reads a command the way
 PowerShell and cmd.exe would (quotes, `` ` `` and `^` escapes, `%VAR%` and

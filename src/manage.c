@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -106,9 +107,10 @@ static const char *status_storage_mode_name(const kai_policy *p) {
 static const char *status_egress_mode_name(const kai_policy *p) {
     if (!p) return "unknown";
     switch (kai_policy_egress_mode(p)) {
-        case KAI_EGRESS_BLOCK: return "block";
-        case KAI_EGRESS_LOG:   return "log";
-        default:               return "off";
+        case KAI_EGRESS_BLOCK:     return "block";
+        case KAI_EGRESS_BLOCKLIST: return "blocklist";
+        case KAI_EGRESS_LOG:       return "log";
+        default:                   return "off";
     }
 }
 
@@ -132,6 +134,11 @@ int kai_cmd_status_json(void) {
     cJSON_AddStringToObject(o, "commit", KAI_COMMIT);
     cJSON_AddStringToObject(o, "exe", kai_exe_path());
     cJSON_AddStringToObject(o, "home", kai_home());
+    {   /* L3: one state, and the app's heartbeat (measured) */
+        long long now = (long long)time(NULL);
+        cJSON_AddStringToObject(o, "state", kai_state_word_shown(kai_state_current(now)));
+        cJSON_AddNumberToObject(o, "app_heartbeat_age", (double)kai_app_heartbeat_age(now));
+    }
     {   /* Nov 15: can any program the user runs switch Kai off? */
         cJSON *in = cJSON_AddObjectToObject(o, "install");
         int pkg = access(kai_launcher_path(), F_OK) == 0;
@@ -213,6 +220,16 @@ int kai_cmd_status_json(void) {
     cJSON *cfg = cJSON_AddObjectToObject(w, "configured");
     cJSON_AddStringToObject(cfg, "storage", status_storage_mode_name(p));
     cJSON_AddStringToObject(cfg, "network", status_egress_mode_name(p));
+    /* 0.5.1: what the Internet setting enforces. enforcing is true only in
+     * "Watch + block my list", and only for the listed sites. */
+    {
+        cJSON *in = cJSON_AddObjectToObject(o, "internet");
+        int bl = p && kai_policy_egress_mode(p) == KAI_EGRESS_BLOCKLIST;
+        cJSON_AddStringToObject(in, "mode", status_egress_mode_name(p));
+        cJSON_AddBoolToObject(in, "enforcing", bl);
+        cJSON_AddNumberToObject(in, "blocked_sites", kai_blocked_sites_count(p));
+        cJSON_AddStringToObject(in, "enforces", bl ? "listed sites only" : "nothing");
+    }
     cJSON *obs = cJSON_AddObjectToObject(w, "observed");
     cJSON *sh = status_read_health("/tmp/kai-storage-health.json", 30);
     cJSON *so = cJSON_AddObjectToObject(obs, "storage");
@@ -551,7 +568,7 @@ static const struct {
     {"on_destructive_command", "off", {"off", "ask", "block", NULL}},
     {"injection", "warn", {"warn", "off", NULL}},
     {"max_scan_bytes", "2000000", {NULL}},
-    {"egress", "log", {"log", "block", "off", NULL}},
+    {"egress", "log", {"log", "blocklist", "block", "off", NULL}},
     {"storage", "off", {"off", "log", "block", NULL}},
     {"gateway_port", "8787", {NULL}},
     {"audit_context", "on", {"on", "off", NULL}},
@@ -622,6 +639,7 @@ static int policy_show(int json) {
     cJSON *protect = cJSON_CreateArray(), *allow = cJSON_CreateArray();
     cJSON *terms = cJSON_CreateArray(), *rules = cJSON_CreateArray();
     cJSON *egress = cJSON_CreateArray();
+    cJSON *egress_block = cJSON_CreateArray();
     cJSON *channels = cJSON_CreateArray();
     cJSON *agents = cJSON_CreateArray();
     cJSON *exempt = cJSON_CreateArray();
@@ -643,12 +661,13 @@ static int policy_show(int json) {
             cJSON_AddItemToArray(channels, cJSON_CreateString(v));
             free(v);
         } else if (strcmp(dir, "protect") == 0 || strcmp(dir, "allow") == 0 ||
-                   strcmp(dir, "egress_allow") == 0) {
+                   strcmp(dir, "egress_allow") == 0 || strcmp(dir, "egress_block") == 0) {
             char *v = malloc(al + 1);
             if (!v) continue;
             memcpy(v, arg, al);
             v[al] = '\0';
-            cJSON *list = dir[0] == 'p' ? protect : (dir[0] == 'a' ? allow : egress);
+            cJSON *list = dir[0] == 'p' ? protect : (dir[0] == 'a' ? allow
+                          : !strcmp(dir, "egress_block") ? egress_block : egress);
             cJSON_AddItemToArray(list, cJSON_CreateString(v));
             free(v);
         } else if (strcmp(dir, "term") == 0) {
@@ -718,6 +737,7 @@ static int policy_show(int json) {
     cJSON_AddItemToObject(o, "protect", protect);
     cJSON_AddItemToObject(o, "allow", allow);
     cJSON_AddItemToObject(o, "egress_allow", egress);
+    cJSON_AddItemToObject(o, "egress_block", egress_block);
     cJSON_AddItemToObject(o, "channels", channels);
     cJSON_AddItemToObject(o, "terms", terms);
     cJSON_AddItemToObject(o, "rules", rules);
@@ -747,7 +767,7 @@ static int switch_rank(const char *key, const char *val) {
         {"on_fetch",         {"allow", "block", NULL}},
         {"on_destructive_command", {"off", "ask", "block", NULL}},
         {"injection",        {"off", "warn", NULL}},
-        {"egress",           {"off", "log", "block", NULL}},
+        {"egress",           {"off", "log", "blocklist", "block", NULL}},
         {"storage",          {"off", "log", "block", NULL}},
         {"audit_context",    {"off", "on", NULL}},
     };
@@ -1005,16 +1025,17 @@ static int policy_add(int argc, char **argv) {
     sb_t b;
     sb_init(&b);
     if (strcmp(kind, "protect") == 0 || strcmp(kind, "allow") == 0 ||
-        strcmp(kind, "egress_allow") == 0) {
+        strcmp(kind, "egress_allow") == 0 || strcmp(kind, "egress_block") == 0) {
         const char *path = argv[1];
         if (argc != 2 || strpbrk(path, " \t#") || has_newline(path)) {
             fprintf(stderr, "kai policy add %s: one path, no spaces or '#'\n", kind);
             lines_free(&L);
             return 1;
         }
-        if (strcmp(kind, "egress_allow") == 0 &&
+        if ((strcmp(kind, "egress_allow") == 0 || strcmp(kind, "egress_block") == 0) &&
             !kai_egress_entry_valid(strncmp(path, "*.", 2) == 0 ? path + 2 : path)) {
-            fprintf(stderr, "kai policy add egress_allow: expected a host, IP address or range, "
+            fprintf(stderr, "kai policy add %s: expected a host, IP address or range, ", kind);
+            fprintf(stderr, 
                             "optionally with :port (example.com, db.example.com:5432, "
                             "10.0.0.0/8, 203.0.113.5:22, [2001:db8::1]:22)\n");
             lines_free(&L);
@@ -1153,7 +1174,7 @@ static int policy_remove(int argc, char **argv) {
     if (argc < 2) goto usage;
     const char *kind = argv[0];
     if (strcmp(kind, "protect") && strcmp(kind, "allow") && strcmp(kind, "term") &&
-        strcmp(kind, "rule") && strcmp(kind, "egress_allow") && strcmp(kind, "agent") &&
+        strcmp(kind, "rule") && strcmp(kind, "egress_allow") && strcmp(kind, "egress_block") && strcmp(kind, "agent") &&
         strcmp(kind, "exempt") && strcmp(kind, "channel"))
         goto usage;
     lines_t L;
@@ -1174,7 +1195,7 @@ static int policy_remove(int argc, char **argv) {
     /* Removing a protect/rule/term/agent drops protection => loosening.
      * Removing an allow/egress_allow/exempt restores a block => tightening. */
     int loosens = !strcmp(kind, "protect") || !strcmp(kind, "rule") ||
-                  !strcmp(kind, "term") || !strcmp(kind, "agent");
+                  !strcmp(kind, "term") || !strcmp(kind, "agent") || !strcmp(kind, "egress_block");
     char summary[160];
     snprintf(summary, sizeof summary, "remove %s %s", kind, val);
     int rc = policy_commit_or_queue(&L, loosens, summary);
@@ -1268,7 +1289,8 @@ int kai_policy_dispatch(int argc, char **argv, int caller_is_agent) {
         char perr[256];
         kai_policy *ep = kai_policy_load(NULL, perr, sizeof perr);
         kai_egress_mode m = kai_policy_egress_mode(ep);
-        printf("%s\n", m == KAI_EGRESS_BLOCK ? "block" : m == KAI_EGRESS_LOG ? "log" : "off");
+        printf("%s\n", m == KAI_EGRESS_BLOCK ? "block" : m == KAI_EGRESS_BLOCKLIST ? "blocklist"
+                       : m == KAI_EGRESS_LOG ? "log" : "off");
         kai_policy_free(ep);
         return 0;
     }
@@ -1303,11 +1325,13 @@ const char *kai_settings_page_for(int argc, char **argv) {
     const char *sub = argc > 0 ? argv[0] : "";
     const char *what = argc > 1 ? argv[1] : "";
     if (!strcmp(sub, "create") || !strcmp(sub, "revoke")) return "agentControl";   /* kai grant */
+    if (!strcmp(sub, "group")) return "files";   /* kai storage group */
     if (!strcmp(sub, "set"))
         return !strcmp(what, "storage") ? "files" : !strcmp(what, "egress") ? "internet" : "advanced";
     if (!strcmp(sub, "add") || !strcmp(sub, "remove"))
         return (!strcmp(what, "protect") || !strcmp(what, "allow")) ? "files"
-             : (!strcmp(what, "egress_allow") || !strcmp(what, "channel")) ? "internet" : "advanced";
+             : (!strcmp(what, "egress_allow") || !strcmp(what, "egress_block") || !strcmp(what, "channel")) ? "internet"
+             : "advanced";
     return "advanced";
 }
 
@@ -1348,6 +1372,141 @@ static int policy_accept(void) {
     kai_audit("kai", "policy-accept", "note", "policy_accept", kai_policy_file());
     printf("Accepted the current policy (%s). Kai warns again if it changes outside Kai.\n", kai_policy_file());
     return 0;
+}
+
+/* ---------- kai storage group (2.0 protected groups) ---------- */
+
+/* Does line i hold `storage_off` with `key` among its words? With keep != NULL,
+ * also build the line without that key (NULL when nothing would be left). */
+static int storage_off_line_has(const lines_t *L, int i, const char *key, char **keep) {
+    char dir[32];
+    const char *arg;
+    size_t al;
+    if (keep) *keep = NULL;
+    if (!line_parts(L->v[i], dir, sizeof dir, &arg, &al) || strcmp(dir, "storage_off") != 0) return 0;
+    char *copy = strdup(arg);
+    if (!copy) return 0;
+    sb_t b;
+    sb_init(&b);
+    sb_adds(&b, "storage_off");
+    int hit = 0, left = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(copy, " \t\r", &save); t; t = strtok_r(NULL, " \t\r", &save)) {
+        if (t[0] == '#') break;
+        if (!strcasecmp(t, key)) { hit = 1; continue; }
+        sb_adds(&b, " ");
+        sb_adds(&b, t);
+        left++;
+    }
+    free(copy);
+    char *line = sb_take(&b);
+    if (keep && hit && left) *keep = line;
+    else free(line);
+    return hit;
+}
+
+static int storage_group_list(int json) {
+    char err[256];
+    kai_policy *p = kai_policy_load(NULL, err, sizeof err);
+    unsigned off = kai_policy_storage_groups_off(p);
+    kai_policy_free(p);
+    cJSON *arr = json ? cJSON_CreateArray() : NULL;
+    for (int g = 0; g < KAI_SWG_COUNT; g++) {
+        if (!*kai_sw_group_key(g)) continue;   /* retired group */
+        int on = !(off & (1u << g));
+        if (json) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "key", kai_sw_group_key(g));
+            cJSON_AddStringToObject(o, "label", kai_sw_group_label(g));
+            cJSON_AddBoolToObject(o, "on", on);
+            cJSON_AddBoolToObject(o, "locked", kai_sw_group_locked(g));
+            cJSON_AddItemToArray(arr, o);
+        } else {
+            printf("%-14s %-3s %-7s %s\n", kai_sw_group_key(g), on ? "on" : "off",
+                   kai_sw_group_locked(g) ? "locked" : "", kai_sw_group_label(g));
+        }
+    }
+    if (json) print_json(arr);
+    return 0;
+}
+
+static int storage_group_set(const char *key, const char *val) {
+    int g = kai_sw_group_from_key(key);
+    if (g < 0) {
+        fprintf(stderr, "kai storage group: unknown group '%s' (see: kai storage group list)\n", key);
+        return 1;
+    }
+    int off = !strcmp(val, "off");
+    if (!off && strcmp(val, "on") != 0) {
+        fprintf(stderr, "usage: kai storage group <key> on|off\n");
+        return 1;
+    }
+    const char *gk = kai_sw_group_key(g);
+    if (off && kai_sw_group_locked(g)) {
+        fprintf(stderr, "kai storage group: %s can't be switched off (%s are always protected)\n", gk,
+                kai_sw_group_label(g));
+        return 1;
+    }
+    lines_t L;
+    if (lines_load(&L) != 0) { fprintf(stderr, "kai policy: cannot read policy\n"); return 1; }
+    int changed = 0;
+    if (off) {
+        int present = 0;
+        for (int i = 0; i < L.n && !present; i++) present = storage_off_line_has(&L, i, gk, NULL);
+        if (!present) {
+            sb_t b;
+            sb_init(&b);
+            sb_addf(&b, "storage_off %s", gk);
+            add_line(&L, "storage_off", sb_take(&b));
+            changed = 1;
+        }
+    } else {
+        for (int i = 0; i < L.n; i++) {
+            char *keep;
+            if (!storage_off_line_has(&L, i, gk, &keep)) continue;
+            changed = 1;
+            if (keep) { free(L.v[i]); L.v[i] = keep; }
+            else lines_remove(&L, i--);
+        }
+    }
+    if (!changed) {
+        lines_free(&L);
+        printf("storage group %s = %s\n", gk, val);
+        return 0;
+    }
+    char summary[128];
+    snprintf(summary, sizeof summary, "storage group %s %s->%s", gk, off ? "on" : "off", val);
+    int rc = policy_commit_or_queue(&L, off, summary);   /* switching a group off loosens */
+    lines_free(&L);
+    if (rc == 0 && !off) printf("storage group %s = %s\n", gk, val);
+    return rc;
+}
+
+/* Testable core of `kai storage`, like kai_policy_dispatch: the app calls it
+ * in-process; caller_is_agent refuses a change. */
+int kai_storage_dispatch(int argc, char **argv, int caller_is_agent) {
+    if (argc >= 2 && !strcmp(argv[0], "group") && !strcmp(argv[1], "list"))
+        return storage_group_list(argc > 2 && !strcmp(argv[2], "--json"));
+    if (argc == 3 && !strcmp(argv[0], "group")) {
+        if (caller_is_agent) {
+            fprintf(stderr, "kai storage group: refused -- an agent-attributed process cannot "
+                            "change Kai's policy.\n");
+            return 3;
+        }
+        return storage_group_set(argv[1], argv[2]);
+    }
+    fprintf(stderr, "usage: kai storage group list [--json]\n"
+                    "       kai storage group <key> on|off\n");
+    return 1;
+}
+
+int kai_cmd_storage(int argc, char **argv) {
+    int is_write = argc == 3 && !strcmp(argv[0], "group") && strcmp(argv[1], "list") != 0;
+#ifndef KAI_TEST_DIRECT_POLICY
+    if (is_write) return kai_cli_change_in_kai(argc, argv);
+#endif
+    int is_agent = is_write && policy_caller_is_agent();
+    return kai_storage_dispatch(argc, argv, is_agent);
 }
 
 int kai_cmd_policy(int argc, char **argv) {

@@ -137,6 +137,10 @@ int kai_policy_audit_context(const kai_policy *p); /* store redacted excerpts? *
 int kai_plausible_secret_value(const char *match, size_t len);
 /* validator for explicit "password: …" fields: any non-placeholder value */
 int kai_plausible_password_value(const char *match, size_t len);
+/* validator for the private_key_block rule: real key material after the header? */
+int kai_pem_rule_validate(const char *match, size_t len);
+int kai_plausible_token(const char *match, size_t len);    /* 0: a cut-off, repeated or worded stand-in */
+int kai_plausible_db_url(const char *match, size_t len);   /* 0: a variable, a stock password or localhost */
 
 #define KAI_MAX_LIST 256
 
@@ -169,8 +173,11 @@ struct kai_policy {
     int failsafe;        /* G5: built-in defaults because no policy could be loaded */
     char *egress_allow[KAI_MAX_LIST];
     int negress;
+    char *egress_block[KAI_MAX_LIST];   /* 0.5.1 block list entries (egress_block lines) */
+    int negress_block;
     /* storage wall */
     kai_storage_mode storage_mode;
+    unsigned storage_groups_off;   /* 2.0: storage_off <group-key> lines (kai_sw_groups_off_mask) */
     /* agent identities: "exe", "arg" or "team" patterns */
     struct {
         char name[32];
@@ -219,6 +226,32 @@ int kai_sessions_working_count(void);
 
 
 /* C4: re-run the shell-command checks for `kai why` (hooks.c). */
+/* 2.0 ".env: use, not see" hooks (src/hooks_envmask.c), Claude Code only. */
+struct cJSON;
+int kai_envmask_tools(const char *source);   /* file tools and results masked (see hooks_envmask.c) */
+int kai_envmask_active(const char *source);   /* Claude Code runs commands through kai-shell */
+int kai_envmask_skips_rule(const char *source, const char *rule);
+int kai_envmask_pretool(const struct cJSON *root, const char *source, const char *cwd, const char *session);
+void kai_envmask_posttool(const struct cJSON *root);
+void kai_envmask_cleanup(const char *path);
+/* §3: the project's .env values and high-confidence token formats hidden in
+ * every string of v (in place, through kai-mask --filter run in cwd). The
+ * number of strings changed; 0 leaves v as it was. Never logs a value. */
+int kai_envmask_mask_json(struct cJSON *v, const char *cwd);
+/* Claude Code PostToolUse: a masked copy of tool_response for Grep, Glob,
+ * Read (not .env), WebFetch, WebSearch and mcp__* when it held a value, else
+ * NULL. Caller owns it (hookSpecificOutput.updatedToolOutput). */
+struct cJSON *kai_envmask_posttool_mask(const struct cJSON *root, const char *source, const char *cwd);
+int kai_cmd_env(int argc, char **argv);       /* kai env add NAME=value */
+int kai_cmd_run(int argc, char **argv);       /* preview.3: kai run -- <command> */
+int kai_cmd_show(int argc, char **argv);      /* preview.3: kai show <file> */
+int kai_stop_note(const char *agent, long long since, char *out, size_t n);   /* since 0: the last 2 minutes */
+int kai_cmd_stop_note(int argc, char **argv);   /* kai-mask, after a `kai run` that Kai stopped something in */
+int kai_cmd_mask_record(int argc, char **argv);   /* preview.3: kai-mask's record of what it hid */
+int kai_envmask_kai_command(const char *cmd);  /* kai run / show / env add: Kai's own way to .env */
+int kai_envmask_is_env_rule(const char *rule);
+int kai_envmask_env_token(const char *cmd, char *out, size_t n);
+void kai_envmask_agent_deny(const char *path, const char *cwd, char *out, size_t n);
 int kai_hook_recheck_command(const kai_policy *p, const char *agent, const char *cmd, const char *cwd,
                              char *rule, size_t n);
 /* Phase 5: kai not-right / kai stats (stats.c). */
@@ -240,5 +273,10 @@ int kai_cmd_stats(int argc, char **argv);
 
 /* S7: blank Kai's canonical fake test tokens in a file's text (scan.c). */
 void kai_blank_test_fakes(char *t);
+
+/* 0.5.1: is host (or a parent domain) blocked for agent by a live reach rule
+ * (kai block, agent "*" or this agent)? Cached on the rules file's identity,
+ * for the network extension's per-flow checks. Fills why with the rule's host. */
+int kai_agent_reach_blocked(const char *agent, const char *host, char *why, size_t whylen);
 
 #endif

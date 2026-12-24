@@ -1,191 +1,181 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial -->
 
 <div align="center">
-  <img src="assets/brand/kai-logo-purple-teal.png" alt="Kai shield logo" width="132" />
+  <img src="assets/brand/kai-logo-purple-teal.png" alt="Kai logo" width="112" />
 
   # Kai
 
-  ### Your Mac's local AI agent security guard.
+  ### Kai keeps your keys and passwords away from your AI agents.
 
-  **Kai checks what your agents do, and shows you where they connect.**
+  **Your agents can use your `.env` without seeing the values.**
 
-  **0.5.0-preview.1 · macOS 13+** · **Claude Code · Codex · Cursor** · **Open source**
+  **Designed for [Zero Trust · Zero Friction · Zero Exposure](#zero-trust--zero-friction--zero-exposure)**
+
+  [![Latest release](https://img.shields.io/github/v/release/sameehj/kai?label=release&color=14b8a6)](https://github.com/sameehj/kai/releases/latest)
+  [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-7c3aed)](LICENSE)
+  ![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-444?logo=apple)
+  ![Written in C and Swift](https://img.shields.io/badge/written_in-C_%2B_Swift-444)
+
+  **Works with**
+
+  <img src="app/macos/Sources/Assets.xcassets/AgentClaude.imageset/claude-spark@2x.png" height="18" alt="" /> Claude Code &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentOpenAI.imageset/openai-blossom-white@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentOpenAI.imageset/openai-blossom-black@2x.png" height="32" alt="" /></picture> Codex &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-dark@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-light@2x.png" height="18" alt="" /></picture> Cursor &nbsp;&nbsp;
+  [and others](#which-agents)
+
+  **[Check your chats](#are-your-keys-already-in-your-chats) · [Install Kai](#install) · [Limits](#what-kai-cant-do)**
 </div>
 
-**Kai is a guardrail, not a sandbox.** It checks the tool calls your agents report to it, through each agent's own hooks, and leaves everything else to the agent's own approvals. A program the agent writes and runs, or anything that doesn't go through the agent's tools, isn't checked.
+---
 
-## New in 0.5
+You want your agent to run the app, fix the deploy, finish the job. For that it needs your keys. But once a key shows up in what the agent reads, it's in the conversation: sent to the AI provider, and often saved in plain text on your computer.
 
-- **Now:** every agent session, live, with its project, what it's doing right now and what Kai stopped.
-- **One Activity timeline:** grouped by session, filtered by kind, project, agent or session.
-- **Real agent icons**, and **the model chip in Ask Kai**: pick Templates, Qwen 0.8B (downloaded only after you agree) or Apple Intelligence right in the chat.
+You shouldn't have to choose between a useful agent and a private key.
 
-## New in 0.4
+## Are your keys already in your chats?
 
-- **One Kai window:** what Kai recorded today, with the evidence behind each row, and Ask Kai.
-- **Ask Kai** answers from Kai's records only, such as "What did Kai stop?" or "Is Cursor connected?". Each answer says what it's based on, and "No matching record" never means it didn't happen. A model, if you pick one, only rewords the answer.
-- **Activity recording** (on by default since 0.4.1; turn it off in Settings → General): which files agents read or changed and which commands they asked to run. Kai records metadata only, kept for 7 days.
+Find out now. You don't need to install Kai.
 
-<!-- Screenshots for 0.4 (to add): assets/screenshots/window-activity.png, window-ask.png, popover-0.4.png -->
+```sh
+curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh && sh kai-check.sh
+```
 
-## What Kai does in this release
+On Windows, in PowerShell (needs [Git for Windows](https://git-scm.com/download/win), and Python for chats kept in a database, such as Cursor's):
 
-- **Agent checks enforce where the agent calls them.** When Claude Code, Codex or Cursor asks to read your keys, `.env` files or credentials, print a saved token, change Kai's or the agents' hook settings, or send a secret out, Kai stops that tool call before it runs, and says why, with a decision ID (`kai why <id>`).
-- **Kai stays out of ordinary work.** Routine MCP tools, Git, `gh`, builds and tests are left to the agent's own approvals. Kai asks only for destructive MCP tools and MCP calls that send to another host.
-- **A broken Kai never stops your agent.** If Kai's program is missing, the agent keeps working, and Kai says plainly that its checks are off and its settings aren't protected. Repair is one click in the app.
-- **Internet (preview), off by default.** If you switch it on, Kai records the connections agents open and blocks nothing.
+```powershell
+curl.exe -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh; & "C:\Program Files\Git\bin\bash.exe" kai-check.sh
+```
 
-| | Checked by Kai | Observed only | Not covered |
-|---|---|---|---|
-| Claude Code | file tools, shell commands, prompts, MCP and web-fetch calls | | scripts it writes and runs, subprocesses' own file access |
-| Codex | shell commands, prompts, MCP calls | | the same |
-| Cursor | shell commands, file reads, prompts, MCP arguments (secrets only) | | file writes, editor extensions |
-| Network (if switched on) | | connections from agent processes | encrypted contents |
+It looks through the chats that Claude Code, Codex and Cursor saved on your computer (macOS, Linux and Windows). It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
 
-Details per agent and operation: [docs/COVERAGE.md](docs/COVERAGE.md). What still gets through: [docs/ESCAPES.md](docs/ESCAPES.md).
+```text
+2 secrets in your AI agents' saved chats, in plain text
+  Claude Code  2 found in 1 file, oldest 2026-12-20
+  Types: 1 GitHub token, 1 private key
 
-## The menu-bar app
+Which ones, and where  (for you: don't share this part)
+  GitHub token  ...17gh
+     Claude Code, 2026-12-20
+     ~/.claude/projects/-app/a.jsonl
+```
 
-Kai lives in the menu bar. Click it to see:
+**Found some?** Replace each one at the service that issued it, then delete the old key. **Found none?** That's good, but not proof: it only knows secret formats that are hard to mistake.
+
+<details>
+<summary><b>Don't take our word for it</b></summary>
+
+<br />
+
+Read the script before you run it:
+
+```sh
+less kai-check.sh
+```
+
+Or have macOS itself block its network access:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' sh kai-check.sh
+```
+
+To share your result, use `sh kai-check.sh --share`. It prints counts only, with no file names.
+
+</details>
+
+The check shows what's already there. Kai helps keep new ones out.
+
+## What Kai does
+
+**Your agent uses your `.env`. It doesn't see it.** Your app gets the real value, and the agent gets a label:
+
+```text
+Your app gets:     DATABASE_URL=<the real value>
+Your agent sees:   DATABASE_URL=<kai-hidden:DATABASE_URL>
+```
 
 <p align="center">
-  <img src="assets/screenshots/popover.png" width="360" alt="Kai's menu-bar popover: the status reads Partly checking, with Claude Code and Cursor checked and Codex not checked; a link to the coverage screen; and a recent stop where Claude Code was stopped reading a demo secrets file, with Dismiss, Open Activity and Why? buttons." />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/kai-window-dark.png" />
+    <img src="docs/screenshots/kai-window-light.png" width="300" alt="Kai's window. Protecting your secrets. Files: On. Internet: Recording. Codex tried to read your SSH key. Kai stopped it." />
+  </picture>
+  <br /><sub>Example data.</sub>
 </p>
 
-- **Status:** **Checking** (every agent you set up is checked), **Partly checking** (some agents or checks aren't active, or only warn), or **Not checking** (Kai is paused or broken). The line under it says which.
-- **Recent stops:** what Kai stopped, in plain words. **Why?** opens the decision: what was stopped and why, **Retry would now be** (what Kai would decide if the agent tried again now), and the narrow way to allow it. **Not right** marks a stop you think was wrong, so it's counted for the study.
-- **Coverage: what Kai checks, and what it can't see:** per agent, what's checked, what's only observed, and what isn't covered.
-  <p align="center">
-    <img src="assets/screenshots/coverage.png" width="640" alt="Kai Settings, Agent Control: Coverage now lists Claude Code and Cursor as Checking, Codex as Not installed, Internet as Unknown, encrypted request contents as Not inspected and Files as Not included; below, each agent session Kai sees, with its coverage and permissions." />
-  </p>
+**With Files on, macOS blocks your agents from your keys, logins and wallets.** That covers SSH and GPG keys, cloud, GitHub and package logins, browser passwords and cookies, and crypto wallets. It also covers scripts an agent writes to get at them. `git`, `ssh`, `aws`, your browser and your wallet app keep working.
 
-- **Repair:** if the menu bar turns red ("Kai's checks are off"), one click puts back Kai's program and hook launcher. It may ask for your password once.
-- **Settings → Uninstall:** the only way to remove Kai (see [Uninstall](#uninstall)).
-
-The same from Terminal: `kai why <id>` explains a decision, `kai not-right <id>` marks it as wrong, and `kai stats --export` writes the study summary (counts only, no prompts, paths, commands or code) for you to review and send.
-
-## Privacy and safety
-
-**Ask Kai and the local model.** Ask Kai's answers are built from Kai's own records by fixed code. A model is optional and only rewords that answer, or picks which kind of question you asked from a fixed list. It can't make decisions, approve anything, change settings or add buttons. The local model (Qwen3.5 0.8B, about 500 MB) downloads only after you agree, from a pinned version, and Kai checks its SHA-256 before use. It runs on your Mac with no network access. It sees your question and Kai's short answer, never file contents or full commands. Nothing it reads or writes is logged. If the model fails or changes a number, Kai shows its own answer instead. Coverage limits are always shown by Kai, not by the model. Delete the model any time from the model menu in Ask Kai.
-
-*Current limit:* the model runs inside the Kai app process. A future version may move it into a separate sandboxed helper.
-
-## What it doesn't do in this release
-
-- Kai does not prevent other programs from reading files or sending data over HTTPS in this release. That includes scripts the agent writes and runs.
-- Planted SSH keys or login items.
-- Untagged editors such as VS Code.
-- Exfiltration through allowed services like GitHub or npm (`npm publish` included).
-- Encrypted request contents: not inspected.
-
-**Files protection: not included in this release.**
-
-How this release was verified: see the [release notes](https://github.com/sameehj/kai/releases). What each agent reports to Kai, and what Kai can stop: [docs/COVERAGE.md](docs/COVERAGE.md).
+**You see what happened.** Kai lives in your menu bar and shows what it hid or stopped, and why.
 
 ## Install
 
-**macOS 13 or later; Linux isn't supported.** Works with Claude Code, Codex and Cursor. Windows 10/11 has a preview (the hooks, Kai Watch and the app, in one MSI; Internet and file watching only, no system-level blocking): [docs/windows/README.md](docs/windows/README.md).
+1. **[Download Kai](https://github.com/sameehj/kai/releases/latest)** and open the `.pkg`.
+2. **Open Kai.** It connects the agents it finds. Turn on **Files** and **Internet**.
+3. **Approve what macOS asks for.** It may ask you to restart.
 
-1. **Download** `Kai-Preview-<version>.pkg` from the newest release on the [Releases page](https://github.com/sameehj/kai/releases), and double-click it. It installs the Kai app and the `kai` command.
-2. **Open Kai** (Applications → Kai). It lives in the menu bar. The agent checks work without anything else. Optional: in Settings, switch on **Internet (preview): Watching — nothing is blocked**.
-3. **If you switched Internet on, approve Kai's network extension** when macOS asks. This is what lets Kai see where your agents connect.
-   - macOS 13–14: System Settings → Privacy & Security, then click Allow next to Kai.
-   - macOS 15: System Settings → General → Login Items & Extensions → Network Extensions, then turn Kai on.
-4. **Add Kai's checks to your agents** in Terminal:
-   ```sh
-   kai install claude      # and/or: kai install codex, kai install cursor (or: kai install all)
-   kai doctor              # each agent should show a ✓
-   ```
-   Codex runs hooks only after you trust them: open Codex, run `/hooks`, and trust Kai's.
+**Windows 10/11:** a preview (hooks, Kai Watch and the app; no blocking at the system level): [docs/windows/README.md](docs/windows/README.md).
 
-`kai status` shows what's checked, per agent, at any time.
+In Codex, also run `/hooks` once and trust Kai's. Restart any agent sessions that are already open.
 
-### Verify the download (optional)
-
-Download `Kai-Preview-<version>.pkg.sha256` from the same release into the same folder, then:
+Then watch it stop a real agent hook, using a fake secret:
 
 ```sh
-shasum -a 256 -c Kai-Preview-<version>.pkg.sha256            # "Kai-Preview-<version>.pkg: OK"
-spctl --assess --type install -vv Kai-Preview-<version>.pkg  # "source=Notarized Developer ID"
+kai demo
 ```
 
-### When Kai stops something
+To remove Kai, use **Settings → Uninstall**. [More in the guide](docs/GUIDE.md).
 
-The message says what Kai stopped, why, and the narrow way to allow it if it was intended (one agent, one operation, one target, with an expiry); see [Allow and block, narrowly](#allow-and-block-narrowly). The agent is told the same, and to ask you instead of trying another way.
+## Which agents?
 
-### Uninstall
+| Agent | Connected by Kai | Using `.env` without seeing it |
+|---|---|---|
+| **Claude Code** | Automatically | Automatically |
+| **Codex** | Automatically, then trust it once with `/hooks` | With `kai run -- <command>` |
+| **Cursor** | Automatically | With `kai run -- <command>` |
+| Gemini CLI, OpenCode, Goose, Aider, Windsurf, Antigravity, Zed, Kiro | No, but Kai recognizes them and blocks their access to your keys, logins and wallets | With `kai run -- <command>` |
 
-**Uninstall only from Kai → Settings → Uninstall.** It removes your agents' hooks, the Internet filter and Kai's program, checks each step, and lists anything left (sometimes "Restart needed"). Then move Kai.app to the Trash.
+Kai tells Claude Code, Codex, Gemini CLI, OpenCode and Goose about `kai run`, so you usually don't have to. In the last row, we've checked only Gemini CLI against a real installed copy. Agents that run inside an editor extension, such as Copilot and Cline, are covered only for the programs they start. [Exactly what's checked for each agent](docs/COVERAGE.md).
 
-If the app is already gone, run `kai uninstall all` in Terminal to remove Kai's hooks from your agents, then reinstall Kai and uninstall from Settings, or [contact us](https://github.com/sameehj/kai/issues).
+## Zero Trust · Zero Friction · Zero Exposure
 
-**Don't delete Kai's files by hand** (for example `sudo rm` of `/usr/local/bin/kai` or the hook launcher). That leaves your agents' hooks behind: they keep working, but nothing is checked, and each call shows "Kai is missing: its checks are off".
+These are what we design for, not a guarantee.
 
-All releases: [github.com/sameehj/kai/releases](https://github.com/sameehj/kai/releases). From source: `make && sudo make install` (C compiler and `make`).
+| | What it means for you | What it doesn't mean |
+|---|---|---|
+| **Zero Trust** | An agent doesn't get your keys just because it runs as you. | Not a sandbox, and not a compliance claim. |
+| **Zero Friction** | Your agents and tools should keep working the way they do now. | Kai will sometimes stop something it shouldn't. It says why, and how to allow it. |
+| **Zero Exposure** | Your agents use a secret without seeing it. | A script can disguise a value, and Kai won't recognize it. |
 
-## See it work
+## What Kai can't do
 
-```sh
-kai demo          # each installed agent's real hook, on a temporary fake secret
-kai demo --live   # a real agent session reads the fake secret, and Kai's log confirms the stop
-                  # (uses the agent and its model quota)
-```
+- **Programs you run can read `.env`,** and could send it elsewhere. Use test keys where you can.
+- **A script can disguise a value** before printing it.
+- **An unknown agent that hides itself counts as you.**
+- **Internet connections are recorded, not blocked.**
+- **Kai doesn't cover the clipboard or the screen** against programs an agent writes, and doesn't detect malicious skills.
+- **Kai uses some CPU** while your agents are busy, and may stop a cleanup app from reading browser data.
 
-`kai demo` shows the hook works when called. `kai demo --live` also shows the agent calls it, and sets *Live verification* in `kai status`.
+We publish [the ways around Kai that we know of](docs/ESCAPES.md). If you find another, [tell us privately](SECURITY.md).
 
-## Allow and block, narrowly
+## How it's built
 
-Run these in your own terminal; agents can't.
+- **Open source.** Read every rule Kai uses.
+- **Runs on your Mac.** No account, no cloud, no telemetry.
+- **Fixed rules, not AI.** No model decides what to stop.
+- **The core is written in C,** with one small bundled library ([cJSON](https://github.com/DaveGamble/cJSON)). The app is Swift.
+- **Uses Apple's own security system** (Endpoint Security and Network Extension). No kernel extension.
+- **Signed and notarized.** [Check your download](docs/GUIDE.md#verify-the-download-optional).
 
-```sh
-kai allow-file ./.env --read --agent claude --for 1h      # the file tool may read this exact file
-kai allow-fetch docs.example.org --agent claude --for 1h  # the agent's fetch tool may use this host
-kai allow-mcp notion search --agent claude --for 1h       # one MCP tool (or every tool of a server)
-kai allow-upload ./report.pdf --to files.example.com --agent claude --for 1h
-kai allow-capture --app Safari --agent claude --for 15m   # screen and app control, one app
-kai block paste.example.org                               # stop commands and fetches that reach it
-kai rules                                                 # what each agent may do, and why
-kai undo                                                  # take back the last change
-```
+The app can also answer questions about what your agents did. An optional small model, run on your Mac with [llama.cpp](https://github.com/ggml-org/llama.cpp), only rewords those answers, and downloads only if you agree.
 
-Every grant is one agent, one operation, one target, with an expiry. A file grant follows that exact file: if it's replaced or re-linked, the grant stops applying. A read grant doesn't allow writing or uploading the file. `allow-fetch` governs only the agent's fetch tool, never other connections to that host.
+To build the command-line tool from source: `make && sudo make install`.
 
-## What's checked
+## Help make it better
 
-Exactly what each agent reports to Kai, at which stage, whether Kai can stop it, the known bypasses, and the evidence (live or synthetic): **[docs/COVERAGE.md](docs/COVERAGE.md)**. `kai status` shows the same per agent: Installed, Configured, Trusted, Self-test and Live verification.
+Did Kai stop something it shouldn't? [Open an issue](https://github.com/sameehj/kai/issues). Found a way around it? [Tell us privately](SECURITY.md). Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Known limits
+If the check found something, tell a friend who uses AI agents. They probably haven't looked.
 
-- Hooks run with your permissions. A program an agent writes and runs, or a detached process, can get around them.
-- Kai checks only what an agent reports to its hooks: not tool results, not the agent's other model traffic.
-- Kai's rules and policy are files a program with your permissions can edit. Kai notices some policy changes made outside Kai (`kai doctor`), never all, and prevents none.
-- Files protection: not included in this release. The Internet wall observes connections and blocks nothing in this release.
-- No browser coverage: Kai doesn't check AI chat sites in a browser (the Chrome extension was removed). `kai uninstall chrome` removes one an earlier Kai installed.
-- Screen and app control: Kai stops the commands and tools it recognizes (`screencapture`, `ffmpeg`/`sox` recording, `osascript` telling any app, computer-use tools) and names the app; you allow them per app. With the Kai app, those allows are made in the app (each agent's page), not with `kai allow-capture`. A program the agent writes can call the capture APIs directly. Kai can't change macOS privacy prompts: macOS grants these permissions per app, so every agent run in Terminal, iTerm or Cursor inherits what that app holds (`kai doctor` lists them where it can read them).
+## License
 
-## Design references
+Kai is free and open source under [GPL-3.0](LICENSE). A [commercial license](COMMERCIAL.md) is also available. "Kai" and its logo are [trademarks](TRADEMARKS.md).
 
-Kai is designed with reference to, and does not claim compliance with:
-
-- [NIST SP 800-207](https://csrc.nist.gov/pubs/sp/800/207/final) (Zero Trust Architecture): explicit, per-request decisions and least privilege;
-- the [Model Context Protocol specification](https://modelcontextprotocol.io/specification): MCP tool calls are named and checked per server and tool;
-- the [OWASP Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/): sensitive information disclosure, excessive agency, prompt injection;
-- [RFC 9325](https://www.rfc-editor.org/rfc/rfc9325) (TLS recommendations) and [RFC 9525](https://www.rfc-editor.org/rfc/rfc9525) (service identity in TLS): how the app's Internet protection names the site a connection is for.
-
-## Roadmap
-
-- **Next: Files protection.** OS-level protection for files, closing the gap left by scripts an agent writes, is not included in this release (in private testing).
-- **With the app: capture inside agent process trees.** Blocking screen, microphone and camera capture tools started inside an agent's process tree through Endpoint Security, and a notice when an agent host app's privacy permissions change, where macOS provides the event on the target version.
-- Later: team policy, Linux, and Windows.
-
-Roadmap items are plans, not delivered guarantees. The historical overview (pre-v0.2, including since-removed features): [docs/OVERVIEW.md](docs/OVERVIEW.md).
-
-## Contribute
-
-Contributions are welcome: detectors, integrations, documentation and adversarial test cases. See [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributors sign a CLA to support the open-source and commercial licensing options.
-
-## License and security
-
-Kai is offered under **GPL-3.0-only** or a separate commercial license. See [`LICENSE`](LICENSE) and [`COMMERCIAL.md`](COMMERCIAL.md). “Kai” and its logo are trademarks; see [`TRADEMARKS.md`](TRADEMARKS.md).
-
-Found a vulnerability? Please use the disclosure process in [`SECURITY.md`](SECURITY.md), not a public issue.
+Claude is a trademark of Anthropic, Codex and OpenAI of OpenAI, and Cursor of Anysphere. Kai isn't affiliated with or endorsed by them.

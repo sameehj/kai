@@ -33,8 +33,8 @@ struct KaiBarApp: App {
         }
         .defaultSize(width: 1080, height: 720)
 
-        // 0.5: first launch only (Onboarding.done).
-        Window("Welcome to Kai", id: "onboarding") {
+        // preview.3: Setup, on first launch (Onboarding.done) and from Fix.
+        Window("Kai Setup", id: "onboarding") {
             OnboardingView()
                 .environmentObject(model)
                 .environmentObject(wall)
@@ -51,7 +51,12 @@ enum KaiInstance {
     /// The release instance: /Applications/Kai.app with the release signature.
     /// Any other copy is a DEV copy (badge; the storage wall lets only the
     /// installed app write policy and permissions).
-    static let isRelease: Bool = kai_app_is_release(Bundle.main.bundlePath, ownTeamID()) == 1
+    static let isRelease: Bool = {
+        #if DEBUG
+        if ScreenshotFixture.active { return true }   // no DEV badge in README pictures
+        #endif
+        return kai_app_is_release(Bundle.main.bundlePath, ownTeamID()) == 1
+    }()
 
     static func ownTeamID() -> String {
         var code: SecCode?
@@ -88,11 +93,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         if Snapshot.requestedDir != nil { return }   // rendering only: no lock
+        #if DEBUG
+        if ScreenshotFixture.active { return }      // make screenshots: fixture only, no lock
+        #endif
         // One menu-bar Kai: an exclusive lock in Kai's home, held for the app's
         // life. A second copy that can't take it activates the running one and
         // quits.
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         lockFD = kai_app_lock_acquire(home + "/.kai/run/app.lock")
+        // L4: opened from Finder while Kai's LaunchAgent is enabled: hand off to
+        // the launchd job (it reopens Kai after a crash). The lock is released
+        // first so the job's copy can take it.
+        if lockFD >= 0 && KaiInstance.isRelease && !AppLifecycle.underLaunchd &&
+           AppLifecycle.service.status == .enabled {
+            close(lockFD); lockFD = -1
+            if AppLifecycle.handOffToLaunchd() { exit(0) }
+            lockFD = kai_app_lock_acquire(home + "/.kai/run/app.lock")
+        }
         if lockFD < 0 {
             let me = NSRunningApplication.current
             if let id = Bundle.main.bundleIdentifier {
@@ -108,15 +125,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Menu-bar only: no Dock icon even when run outside a bundle.
         NSApp.setActivationPolicy(.accessory)
         LocalModelChoice.register()
+        #if DEBUG
+        if let dir = ScreenshotFixture.outDir { Task { @MainActor in await ScreenshotRenderer.run(to: dir) }; return }
+        #endif
         if Snapshot.requestedDir == nil && Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().delegate = self
             Notifier.registerCategories()
             Notifier.requestPermission()   // Nov 2: ask on first launch (macOS asks once, then remembers)
             _ = GrantManager.shared   // cards notify from launch, popover opened or not
         }
+        if Snapshot.requestedDir == nil && Bundle.main.bundleIdentifier != nil {
+            AppLifecycle.didLaunch()   // L3/L4: On, heartbeat, LaunchAgent
+        }
         if let dir = Snapshot.requestedDir { Task { @MainActor in await Snapshot.run(to: dir) } }
         // v1 has no control service: this app writes policy and permissions
         // in-process; the CLI only reads them.
+    }
+
+    /// L4: Quit means Off, and Off needs the owner. Logout, restart and
+    /// shutdown are not a Quit: no sheet, state unchanged.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if AppLifecycle.quitApproved || AppLifecycle.terminationIsSystem() { return .terminateNow }
+        if Snapshot.requestedDir != nil || Bundle.main.bundleIdentifier == nil { return .terminateNow }
+        #if DEBUG
+        if ScreenshotFixture.active { return .terminateNow }
+        #endif
+        DispatchQueue.main.async { AppLifecycle.confirmQuit() }
+        return .terminateCancel
     }
 
     /// kai://settings/<page> (the CLI's "Change this in Kai"), kai://now,

@@ -6,8 +6,7 @@ vulnerabilities privately.
 ## Reporting
 
 - **Do not** open a public GitHub issue for a vulnerability.
-- Email **security@<domain>** (placeholder — set before launch), or use GitHub's
-  "Report a vulnerability" private advisory flow on this repository.
+- Use GitHub's private form: https://github.com/sameehj/kai/security/advisories/new
 - Include steps to reproduce, affected version/commit, and impact.
 
 We aim to acknowledge within 3 business days and to ship a fix or mitigation for
@@ -28,12 +27,9 @@ audit log. Especially valued:
 
 ## What Kai does not claim
 
-v0.1 protects **Claude Code** and **Cursor** through their hooks. It does not yet
-cover GUI chat apps, agents running on vendor servers, or apps Kai can't hook.
-The hook layer can be bypassed by a sufficiently clever script; the OS-level
-walls on the roadmap are what close that gap. These are documented limits, not
-vulnerabilities — but a bypass that defeats a documented protection *is* in
-scope.
+See the limits in [docs/ESCAPES.md](docs/ESCAPES.md) and [docs/COVERAGE.md](docs/COVERAGE.md). These are
+documented limits, not vulnerabilities, but a bypass that defeats a documented
+protection *is* in scope.
 
 ## Safe harbor
 

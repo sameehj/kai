@@ -33,6 +33,8 @@ struct ActivityGroups: Decodable, Equatable {
     var sessions: [SessionActivity]? = nil
     /// 0.5: the oldest record read (when recording began, within the window).
     var first_record: Double? = nil
+    /// 0.5.1: records since local midnight (the popover's "Today: N actions").
+    var today: Int? = nil
 
     static func parse(_ json: String) -> ActivityGroups? {
         guard let d = json.data(using: .utf8) else { return nil }
@@ -193,7 +195,7 @@ enum ActivityFeed {
         let cal = Calendar.current
         var seen = Set<String>()
         return events.filter { e in
-            guard e.isBlock, !e.isNote, !e.isSilent, !e.isGrant,
+            guard e.isBlock, !e.isNote, !e.isSilent, !e.isGrant, !e.isKaiSelfBlock,
                   let d = e.date, cal.isDate(d, inSameDayAs: now) else { return false }
             guard e.isNetwork || inWorkspace(e.cwd, workspace) else { return false }
             return seen.insert(e.decision_id ?? e.id).inserted
@@ -212,19 +214,24 @@ enum ActivityFeed {
         return "a command"
     }
 
-    static func stopItem(_ e: AuditEvent, workspace: String?) -> ActivityItem {
+    /// preview.4: the same agent, file and reason is one stop, however often it is tried.
+    static func stopKey(_ e: AuditEvent) -> String { "\(e.agentKey)|\(e.rule)|\(e.target ?? "")" }
+
+    static func stopItem(_ e: AuditEvent, workspace: String?, count: Int = 1, now: Date = Date()) -> ActivityItem {
         let what = e.excerpt.map { e.actionLabel == "Command" ? program($0) : shown($0, workspace: workspace) }
             ?? (e.actionLabel ?? "an action")
         let title: String
         if e.isPrompt { title = "Prompt stopped" }
-        else if e.isNetwork { title = "Connection stopped" }
+        else if e.isNetwork { title = e.blockedSite.map { "Connection to \($0) stopped (your block list)" } ?? "Connection stopped" }
         else if e.actionLabel == "File read" { title = "Sensitive file read stopped" }
         else if e.actionLabel == "File edit" { title = "File change stopped" }
         else if e.actionLabel == "Command" { title = "Command stopped" }
         else { title = "\(e.actionLabel ?? "Action") stopped" }
         let component = e.isNetwork ? "Network wall" : e.isStorage ? "Files wall" : "\(e.agentName) hook"
         return ActivityItem(id: "stop-\(e.decision_id ?? e.id)", kind: .stop, agentKey: e.agentKey, agent: e.agentName,
-                            title: title, detail: e.isPrompt ? "the prompt" : what, count: 1, countText: "1 stopped",
+                            title: title, detail: e.isPrompt ? "the prompt" : what, count: count,
+                            countText: count == 1 ? "1 stopped"
+                                : "\(count.formatted()) times" + (e.date.map { ", last " + LastAction.short(now.timeIntervalSince($0)) } ?? ""),
                             outcome: "Stopped", source: "Kai recorded decision (\(component))",
                             session: e.session.map { String($0.prefix(8)) } ?? "unknown",
                             scope: e.isPrompt ? "One prompt, not sent" : "This one request, at the agent's tool boundary",
@@ -246,20 +253,24 @@ enum ActivityFeed {
         let top = hosts.sorted { $0.value > $1.value }
         var ex = top.prefix(3).map { "\($0.key) · \($0.value.formatted())×" }
         if top.count > 3 { ex.append("+ \((top.count - 3).formatted()) more") }
+        let mode = InternetMode.current
         return [ActivityItem(id: "net-observed", kind: .connection, agentKey: "", agent: "Attribution partial",
-                             title: "Network destinations", detail: "\(n(top.count, "destination")) · watching only",
-                             count: seen.count, countText: n(seen.count, "connection"), outcome: "Observed",
-                             source: "Network wall (Watch only)", session: "Network watch",
+                             title: "Network destinations",
+                             detail: "\(n(top.count, "destination")) · " + (mode == .blocklist ? "watching" : "watching only"),
+                             count: seen.count, countText: n(seen.count, "connection"), outcome: "Seen",
+                             source: mode.evidence, session: "Network watch",
                              scope: "\(n(seen.count, "observed connection")) grouped by destination",
                              examples: ex,
-                             explanation: "Connections alone don't show what data was sent. Internet is Watch-only "
-                                + "in this release: nothing here was blocked by it.")]
+                             explanation: "Connections alone don't show what data was sent. "
+                                + (mode == .blocklist ? "None of these sites is on your block list, so they were only recorded."
+                                                      : "Internet is Watch only: nothing here was blocked by it."))]
     }
 
     static func build(groups: ActivityGroups?, events: [AuditEvent], workspace: String?,
                       internetWatching: Bool, now: Date = Date()) -> [ActivityItem] {
         var out: [ActivityItem] = []
-        out += stops(events, workspace: workspace, now: now).map { stopItem($0, workspace: workspace) }
+        out += StopGrouping.group(stops(events, workspace: workspace, now: now), tries: \.tries, key: stopKey)
+            .map { stopItem($0.rep, workspace: workspace, count: $0.count, now: now) }
         if let g = groups, g.recording || !g.groups.isEmpty {
             let order: [String] = ["edit", "write", "read", "command", "mcp", "tool"]
             out += g.groups.sorted {
