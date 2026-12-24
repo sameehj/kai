@@ -51,13 +51,3 @@ struct InfoHeading: View {
         HStack(spacing: 4) { CapsLabel(title); InfoButton(text: info) }
     }
 }
-
-/// Release batch 13: the app is a preview too.
-struct PreviewBadge: View {
-    var body: some View {
-        Text("Preview").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .overlay(Capsule().stroke(Theme.border))
-            .help("Kai Preview. Files protection: not included in this release.")
-    }
-}

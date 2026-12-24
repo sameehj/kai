@@ -31,6 +31,10 @@ check(row("Internet")?.info.contains("recorded, not blocked") == true, "...the l
 check(row("Encrypted request contents")?.state == "Not inspected" && row("Encrypted request contents")?.tone == .notIncluded,
       "encrypted contents: Not inspected, grey")
 check(row("Files")?.state == "Not included" && row("Files")?.tone == .notIncluded, "Files: Not included, grey")
+let withFiles = LiveCoverage.rows(agents: agents, internetLevel: 1, protectAvailable: false, filesLevel: 2)
+check(withFiles.first { $0.label == "Files" }?.state == "Blocking", "Files: Blocking when the extension blocks (2.0.0)")
+let onlyRecords = LiveCoverage.rows(agents: agents, internetLevel: 1, protectAvailable: false, filesLevel: 1)
+check(onlyRecords.first { $0.label == "Files" }?.tone == .problem, "Files that only records is a problem, never fine")
 check(rows.allSatisfy { $0.state.count <= 22 }, "every state fits on one line at the popover's width (≤ 22 characters)")
 rows = LiveCoverage.rows(agents: agents, internetLevel: -1, protectAvailable: false)
 check(row("Internet")?.state == "Unknown" && row("Internet")?.tone == .off, "no verified heartbeat: Unknown, never watching by assumption")

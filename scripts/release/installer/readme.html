@@ -6,25 +6,17 @@ h2{font-size:14px;margin:14px 0 4px} li{margin:3px 0}</style></head>
 <body>
 <h2>What this installer does</h2>
 <ul>
-<li>Installs <code>/Applications/Kai.app</code> with its Internet wall (a network system extension you approve in
-System Settings), and <code>/usr/local/bin/kai</code> (Universal, macOS 13 or later) with Kai's default policy.</li>
-<li>For the person signed in: removes an earlier Kai's Chrome helper, and refreshes Kai's hooks in Claude Code,
-Codex and Cursor <i>only where Kai's hooks are already installed</i>. Each settings file keeps your original as
-<code>.kai-bak</code> and the previous state as <code>.kai-bak.prev</code>. What changed is written to
-<code>/var/log/install.log</code>.</li>
+<li>Installs <code>/Applications/Kai.app</code> with its Files and Internet extensions, the <code>kai</code> command, and the small programs that hide <code>.env</code> values. macOS 13 or later.</li>
+<li>If Kai is already installed, updates its hooks in Claude Code, Codex and Cursor and reopens Kai. Your own settings are backed up as <code>.kai-bak</code>.</li>
 <li>Refuses to install over a newer Kai.</li>
 </ul>
-<h2>What Kai Preview doesn't do</h2>
+<h2>What Kai doesn&rsquo;t do</h2>
 <ul>
-<li>Files protection: not included in this release. Scripts the agent writes can still read or write your files.</li>
-<li>No protection against planted SSH keys or login items, untagged editors such as VS Code, or exfiltration through
-services you allow, like GitHub or npm.</li>
-<li>It checks only actions an agent reports to its hooks: see what's checked, per agent, in
-<code>docs/COVERAGE.md</code> or with <code>kai status</code>.</li>
-<li>A program with your permissions can change Kai's rules and policy. Kai notices some outside policy changes
-(<code>kai doctor</code>), not all, and prevents none.</li>
+<li>It doesn&rsquo;t block internet connections, or protect the clipboard or the screen.</li>
+<li>A script can disguise a value before printing it, and Kai won&rsquo;t recognize it. Use test keys where you can.</li>
+<li>Programs you run can read your <code>.env</code>. An unknown agent that hides itself counts as you.</li>
+<li>It doesn&rsquo;t detect malicious skills or packages.</li>
 </ul>
 <h2>Remove it</h2>
-<p><code>kai uninstall all</code> removes Kai's hooks; <code>kai uninstall all --purge</code> also removes Kai's
-settings and log. Then drag Kai.app to the Trash (macOS removes the Internet wall with it).</p>
+<p>Kai &rarr; Settings &rarr; General &rarr; Uninstall. Don&rsquo;t delete Kai&rsquo;s files by hand.</p>
 </body></html>

@@ -5,8 +5,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/sameehj/kai/master/install.sh | sh
 #
-# Installs the `kai` command (and on macOS the Kai menu-bar app), then writes
-# a default policy. It does NOT change your agents' settings unless you ask:
+# Says where to get Kai. With KAI_FROM_SOURCE=1 (developers): installs the `kai`
+# command from source, then writes a default policy. It does NOT change your agents' settings unless you ask:
 #
 #   curl -fsSL .../install.sh | KAI_HOOKS=all sh      # also wire up Claude Code + Cursor
 #
@@ -30,6 +30,14 @@ say() { printf '\033[1mkai:\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mkai:\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+if [ "${KAI_FROM_SOURCE:-0}" != 1 ]; then
+  case "$(uname -s)" in
+    Darwin) say "Kai is a Mac app. Download it here: https://github.com/$REPO/releases/latest" ;;
+    *) say "Kai runs on macOS. The free check for secrets in your agents' chats also runs on Linux:"
+       echo "    curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh && sh kai-check.sh" ;;
+  esac
+  exit 0
+fi
 have curl || die "curl is required"
 have tar || die "tar is required"
 

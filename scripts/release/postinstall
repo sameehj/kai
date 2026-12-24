@@ -96,6 +96,12 @@ refresh "Cursor" cursor "$home/.cursor/hooks.json"
 # runs (state unchanged). Before 2.0 there's no job yet: open the app, which
 # registers it.
 if [ -z "${KAI_POSTINSTALL_TEST:-}" ]; then
+    # A Kai opened by hand isn't the LaunchAgent's: it would keep running the old
+    # version, and only the new app can replace the old extensions. SIGTERM isn't
+    # a Quit: protection stays on. Only the installed app, never a dev copy.
+    if [ -z "${KAI_CONSOLE_USER+set}" ] && pkill -TERM -U "$uid" -f '^/Applications/Kai\.app/Contents/MacOS/Kai$'; then
+        log "closed the older Kai that was open"; sleep 2
+    fi
     if launchctl print "gui/$uid/io.github.sameehj.kai.agent" >/dev/null 2>&1; then
         launchctl kickstart -k "gui/$uid/io.github.sameehj.kai.agent" >/dev/null 2>&1 \
             && log "restarted Kai for $user (this version)" || log "couldn't restart Kai; it runs this version next time it opens"

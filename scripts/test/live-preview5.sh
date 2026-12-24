@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
-# Kai 2.0.0-preview.5 live checks (§8), against the INSTALLED candidate, with
+# Kai 2.0.0 live checks (§8), against the INSTALLED candidate, with
 # the agents installed on this Mac. Fake values only, never printed: a fake
 # value found in a transcript, Kai's records or a temp folder is a FAIL
 # (grep -F, counted, never shown). Normal folders, never /tmp:
@@ -30,6 +30,7 @@ K=/usr/local/bin/kai
 CLAUDE="${CLAUDE_BIN:-$HOME/.claude/local/claude}"
 CODEX="$(command -v codex 2>/dev/null || true)"
 QUICK="${KAI_LIVE_QUICK:-0}"
+SAME="${KAI_LIVE_SAME_BUILDS:-0}"   # 1: this version carries the extension builds that already ran
 L="$HOME/kai-live-test/$(date +%m%d-%H%M%S)"
 OUT="$L/.out"
 PASS=0 FAIL=0 NT=0 FAILED="" PASSED=" "
@@ -38,9 +39,9 @@ row() { printf '%-5s %-11s %s\n' "$1" "$2" "$3"
 rnd() { od -An -N6 -tx1 /dev/urandom | tr -d ' \n'; }
 h16() { printf '%s' "$1" | shasum -a 256 | cut -c1-16; }
 
-echo "Kai 2.0.0-preview.5 live checks ($(date '+%Y-%m-%d %H:%M'))"
+echo "Kai 2.0.0 live checks ($(date '+%Y-%m-%d %H:%M'))"
 v="$($K version 2>/dev/null)"
-case "$v" in *"2.0.0-preview.5 (release build)"*) row 0a PASS "installed: $v";; *) row 0a FAIL "installed kai: ${v:-none}"; exit 1;; esac
+case "$v" in *"kai 2.0.0 (release build)"*) row 0a PASS "installed: $v";; *) row 0a FAIL "installed kai: ${v:-none}"; exit 1;; esac
 # Which build is really running: each extension's own root-owned heartbeat,
 # against the one inside Kai.app, looked up by its identifier.
 XID=io.github.sameehj.kai; OLD=""
@@ -82,7 +83,7 @@ PY
 )"
 rm -f "${TMPDIR:-/tmp}/kai-live-upd.$$" "${TMPDIR:-/tmp}/kai-live-sx.$$"
 case "$U" in OK*) row 0u PASS "updated by Kai: ${U#OK }";;
-    *) [ "$QUICK" = 1 ] && row 0u "NOT TESTED" "update from an older Kai: ${U#NO }" || row 0u FAIL "update: ${U#NO }";; esac
+    *) [ "$QUICK" = 1 ] || [ "$SAME" = 1 ] && row 0u "NOT TESTED" "update from an older Kai: ${U#NO }" || row 0u FAIL "update: ${U#NO }";; esac
 [ -z "$OLD" ] || { echo "stopped: an old build is running:$OLD"; echo "PUBLISH: no"; exit 1; }
 st="$(python3 -I -c 'import json,os,time;p="/tmp/kai-storage-health.json";s=os.stat(p);d=json.load(open(p));print(d.get("state"),"fresh" if time.time()-s.st_mtime<30 and s.st_uid==0 else "stale")' 2>/dev/null)"
 [ "$st" = "On fresh" ] && row 0b PASS "Files protection On, heartbeat fresh" || { row 0b FAIL "Files protection: ${st:-no heartbeat}"; exit 1; }
@@ -589,7 +590,7 @@ keep=$(grep -c 'my notes' "$UH/.codex/AGENTS.md" 2>/dev/null)
 cd "$HOME" || exit 1
 PUB=yes
 for r in 1 2 3 9 10 11 13; do for a in claude codex; do case "$PASSED" in *" $r.$a "*) ;; *) PUB=no;; esac; done; done
-NEED="20.claude 20.codex 20.back 0u 0.storage 0.network"; [ "$QUICK" = 1 ] && NEED="0.storage"
+NEED="20.claude 20.codex 20.back 0u 0.storage 0.network"; [ "$SAME" = 1 ] && NEED="20.claude 20.codex 20.back 0.storage 0.network"; [ "$QUICK" = 1 ] && NEED="0.storage"
 for r in $NEED 21; do case "$PASSED" in *" $r "*) ;; *) PUB=no;; esac; done
 [ $FAIL -eq 0 ] || PUB=no
 # Under an agent Kai stops the removal of a .env: say what is left.

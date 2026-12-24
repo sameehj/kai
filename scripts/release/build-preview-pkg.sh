@@ -163,19 +163,8 @@ fi
 cp policy/default.policy "$STAGE/usr/local/share/kai/default.policy"
 
 # preinstall: never install an older kai over a newer one (A4)
-cat > "$OUT/scripts/preinstall" <<EOF
-#!/bin/sh
-new="$VERSION"
-if [ -x /usr/local/bin/kai ]; then
-    cur=\$(/usr/local/bin/kai version 2>/dev/null | awk '{print \$2}')
-    newest=\$(printf '%s\n%s\n' "\$cur" "\$new" | sort -V | tail -1)
-    if [ -n "\$cur" ] && [ "\$newest" = "\$cur" ] && [ "\$cur" != "\$new" ]; then
-        echo "Kai \$cur is installed; this package is the older \$new. Nothing changed." >&2
-        exit 1
-    fi
-fi
-exit 0
-EOF
+sed "s/@VERSION@/$VERSION/" scripts/release/preinstall > "$OUT/scripts/preinstall"
+grep -q "^new=\"$VERSION\"$" "$OUT/scripts/preinstall" || { echo "preinstall doesn't name $VERSION"; exit 1; }
 chmod +x "$OUT/scripts/preinstall"
 
 # postinstall: for the signed-in user, remove an earlier Kai's Chrome helper (no
@@ -225,17 +214,17 @@ done
 DIST="$OUT/distribution.xml"
 productbuild --synthesize --package "$COMP" "$DIST" >/dev/null
 # add the pages and a title right after the opening tag
-awk '{print} /<installer-gui-script/ && !done {print "    <title>Kai Preview</title>"; \
+awk '{print} /<installer-gui-script/ && !done {print "    <title>Kai</title>"; \
      print "    <welcome file=\"welcome.html\" mime-type=\"text/html\"/>"; \
      print "    <readme file=\"readme.html\" mime-type=\"text/html\"/>"; done=1}' "$DIST" > "$DIST.tmp" && mv "$DIST.tmp" "$DIST"
 grep -q 'welcome file="welcome.html"' "$DIST" || { echo "distribution file has no welcome page"; exit 1; }
 if [ "$MODE" = "--test" ]; then
-    PKG="$OUT/Kai-Preview-$VERSION-UNSIGNED-TEST.pkg"
+    PKG="$OUT/Kai-$VERSION-UNSIGNED-TEST.pkg"
     productbuild --distribution "$DIST" --resources "$RES" --package-path "$OUT" "$PKG" >/dev/null
     rm -f "$COMP"
     echo "UNSIGNED test package (not for release): $PKG"
 else
-    PKG="$OUT/Kai-Preview-$VERSION.pkg"
+    PKG="$OUT/Kai-$VERSION.pkg"
     productbuild --distribution "$DIST" --resources "$RES" --package-path "$OUT" \
                  --sign "$KAI_DEVID_INSTALLER" --timestamp "$PKG" >/dev/null
     rm -f "$COMP"
@@ -250,4 +239,4 @@ fi
 ( cd "$OUT" && shasum -a 256 "$(basename "$PKG")" > "$(basename "$PKG").sha256" && cp "$(basename "$PKG").sha256" SHA256SUMS )
 cat "$OUT/$(basename "$PKG").sha256"
 [ "$MODE" = "--test" ] || \
-    echo "next: gh release create v$VERSION --prerelease \"$PKG\" \"$OUT/SHA256SUMS\""
+    echo "next: gh release create v$VERSION $(case "$VERSION" in *-*) echo --prerelease;; *) echo --latest;; esac) \"$PKG\" \"$OUT/SHA256SUMS\""

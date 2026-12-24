@@ -908,7 +908,8 @@ struct LiveCoverageList: View {
         let level = Int(kai_wall_observed_level("network"))
         let known = agents.loaded && agents.sourceError == nil
         let rows = LiveCoverage.rows(agents: known ? agents.agents : [],
-                                     internetLevel: level, protectAvailable: kai_internet_protect_available() == 1)
+                                     internetLevel: level, protectAvailable: kai_internet_protect_available() == 1,
+                                     filesLevel: StorageWall.included ? Int(kai_wall_observed_level("storage")) : nil)
         let others = known ? LiveCoverage.others(agents: agents.agents) : []
         VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             CapsLabel("Coverage now")

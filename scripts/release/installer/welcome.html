@@ -1,35 +1,22 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial -->
-<html lang="en"><head><meta charset="utf-8"><title>Kai Preview</title>
+<html lang="en"><head><meta charset="utf-8"><title>Kai</title>
 <style>body{font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;margin:18px;color:#1d1d1f}
-h1{font-size:18px;margin:0 0 6px} h2{font-size:14px;margin:12px 0 4px} .contract{border-left:3px solid #8a9a2a;padding:6px 12px;background:#f5f6ef}
-ol{padding-left:20px} li{margin:4px 0}</style></head>
+h1{font-size:18px;margin:0 0 6px} h2{font-size:14px;margin:12px 0 4px} .contract{border-left:3px solid #1fa99a;padding:6px 12px;background:#eef8f6}
+ul,ol{padding-left:20px} li{margin:4px 0}</style></head>
 <body>
-<h1>Kai Preview</h1>
-<p class="contract"><b>Kai checks what your agents do, and shows you where they connect.</b></p>
-<h2>What Kai does in this release</h2>
+<h1>Kai</h1>
+<p class="contract"><b>Kai keeps your keys and passwords away from your AI agents.</b></p>
+<h2>What Kai does</h2>
 <ul>
-<li><b>Agent checks enforce where the agent calls them.</b> When Claude Code, Codex or Cursor asks to read your keys, <code>.env</code> files or credentials, or to send them out, Kai denies that tool call before it runs, and says why, with a decision ID and the way to allow it if it was intended.</li>
-<li><b>Kai records the connections it observes.</b> The Kai app&rsquo;s Internet wall watches the connections agents open (host, agent, time; unknown hosts, bare IPs and odd ports included) and blocks nothing in this release.</li>
+<li><b>Files.</b> Agents, and the scripts they write, can&rsquo;t open your SSH keys, logins, browser passwords or crypto wallets.</li>
+<li><b>.env.</b> Your agents&rsquo; commands use the real values. The agent sees them hidden.</li>
+<li><b>Internet.</b> Kai records where agents connect. It doesn&rsquo;t block connections.</li>
 </ul>
-<h2>What it doesn&rsquo;t do in this release</h2>
-<ul>
-<li>Kai does not prevent other programs from reading files or sending data over HTTPS in this release. That includes scripts the agent writes and runs.</li>
-<li>Planted SSH keys or login items.</li>
-<li>Untagged editors such as VS Code.</li>
-<li>Exfiltration through allowed services like GitHub or npm (<code>npm publish</code> included).</li>
-<li>Encrypted request contents: not inspected.</li>
-</ul>
-<p><b>Files protection: not included in this release.</b></p>
+<h2>After installing</h2>
 <ol>
-<li><b>Install Kai.</b> This package installs the Kai app (with its Internet wall) and the <code>kai</code> command,
-and refreshes Kai's checks in the agents that already use them.</li>
-<li><b>Approve the Internet wall</b> when macOS asks, then run <code>kai install all</code> and <code>kai doctor</code>.</li>
-<li><b>Kai checks your agents and stops unwanted moves before they run</b>: reading your keys, sending files out, secrets in
-prompts. Each stop says what happened, why it matters, and what you can do.</li>
-<li><b>You decide what they can do, narrowly.</b> When Kai stops something legitimate, its message gives the exact
-command to run in your own terminal, for one agent, one operation, one target, with an expiry.</li>
+<li>Open Kai from Applications. It connects Claude Code, Codex and Cursor by itself.</li>
+<li>Turn on Files and Internet, and approve what macOS asks: Kai&rsquo;s extensions, and Full Disk Access for Files.</li>
+<li>In Codex, run <code>/hooks</code> and trust Kai&rsquo;s hooks. Restart agent sessions that are open.</li>
 </ol>
-<p>After installing: <code>kai demo</code> shows the checks working with a fake secret, and <code>kai status</code>
-shows what is checked for each agent.</p>
 </body></html>

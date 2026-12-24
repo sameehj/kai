@@ -897,7 +897,7 @@ int kai_cmd_allow_fetch(int argc, char **argv) {
     }
     char what[600];
     snprintf(what, sizeof what, "Allowed %s's web fetch tool to use %s (exactly this host). This doesn't make %s "
-             "reachable: connections made any other way aren't governed by Kai Preview",
+             "reachable: connections made any other way aren't governed by Kai's hooks",
              agent_title(a.agent), a.target, a.target);
     return finish("allow-fetch", what, until);
 }

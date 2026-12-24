@@ -744,7 +744,7 @@ private struct StoragePage: View {
             Card(padding: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Storage protection (preview)").font(.system(size: 14, weight: .semibold))
+                        Text("Files protection").font(.system(size: 14, weight: .semibold))
                         Text(storage.summary).font(.system(size: 12))
                             .foregroundStyle(storage.isOn ? Theme.lime : Theme.muted)
                     }

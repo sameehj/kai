@@ -33,6 +33,9 @@ enum ProtectionLive {
         }
         var problem: String? = nil
         if model.cliPath == nil || Lifecycle.programMissing { problem = "Kai's program is missing" }
+        else if KaiInstance.isRelease, !FileManager.default.isExecutableFile(atPath: "/usr/local/libexec/kai-mask") {
+            problem = "Part of Kai is missing. Install Kai again"
+        }
         else if let s = model.status, !s.policy.ok { problem = "Kai's policy has an error" }
         let f = files(storage)
         return ProtectionInputs(files: f, internet: internet(wall), agents: readings,
