@@ -176,7 +176,7 @@ Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.
 | Kai's app crashed or was killed | Closed: launchd reopens it within seconds (LaunchAgent, `KeepAlive` SuccessfulExit=false) and the extensions keep enforcing meanwhile. |
 | Kai's app isn't running for 30 s (reopening failed, or Kai is switched off in Login Items) | **Partly open**: every secret (`.env`, private keys, cloud, GitHub, package, browser and AI logins, shell history), Kai's files and agent settings stay denied; startup files, login items, tool settings and trust settings are recorded only until the app returns. Repair says when Login Items has Kai switched off. |
 | An older build of an extension is still running after an update | That build's own rules apply; every status says so ("Updating", "Restart your Mac to finish updating", "Needs approval"), never "On". Kai asks macOS to replace it when it opens. |
-| The safety valve fired (a missed deadline, p99 over 5 ms or CPU over 25% for 60 s) | **Partly open for 10 minutes**, then Protect again; after three in a day, for the rest of the day. The same files stay denied: no secret is ever recorded only. Each degrade is recorded with its numbers. |
+| Kai's file checks are slow (a missed deadline, p99 over 5 ms or CPU over 25% for 60 s), or its app is closed | Nothing opens: every check stays on (until 2.0.0-preview.5 some checks were recorded only). The slow period is noted with its numbers. |
 | An agent signals Kai's app (`kill`, `pkill Kai`) | The app reopens (SIGTERM exits non-zero, SIGKILL is a crash to launchd); protection never drops. Denying the signal itself (`ES_EVENT_TYPE_AUTH_SIGNAL`) is planned for the next preview. |
 | An agent unloads Kai's LaunchAgent (`launchctl bootout`) and then kills the app | **Partly open** as "app missing" above, until the next login. Blocking that is planned for the next preview. |
 | Opened from Finder while launchd can't start Kai's job (right after an update) | Kai runs outside launchd until the next login, so a crash then isn't reopened (falls to "app missing"). |
@@ -246,7 +246,7 @@ Added by hand. Decisions are unit-tested (`tests/preview4_tests.c`, `tests/hooks
 
 | What | Result |
 |---|---|
-| An agent reads `.env` while the safety valve or a missing app has Kai recording only | Denied (preview.3: **shown**) |
+| An agent reads `.env` while Kai is slow or its app is closed | Denied (preview.3: **shown**) |
 | A project so large that `kai-mask` can't look through all of it | The `.env` files in the working folder and up to the git root are always hidden. One deeper that wasn't reached is denied |
 | A command run by Claude Code, or another agent, reads or changes `~/.claude/sessions/*.key` | Denied. Only the signed Claude Code program may |
 | Another agent changes `~/.codex` configuration, hooks, login, rules, instructions, skills, plugins, prompts, agents, automations, shell snapshots or program files | Denied |

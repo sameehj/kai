@@ -119,10 +119,7 @@ enum StorageReadiness {
         guard rows.count == 6 else { return "Storage protection status is unknown" }
         if m?.oldBuild == true { return oldBuildHeader }
         guard let gap = requiredRows.first(where: { rows[$0].check != .verified }) else {
-            if m?.valve == "stuck" { return stuckHeader }
-            if m?.valve == "degraded" { return degradedHeader + backAt(m?.valveUntil ?? 0) }
-            if m?.appMissing == true { return degradedHeader }
-            return protectedHeader
+            return protectedHeader   // slow checks are in the diagnostics; nothing is relaxed
         }
         if rows[gap].check == .unknown {
             return "Storage protection status is unknown: Kai hasn't measured " + unmeasuredName(gap)

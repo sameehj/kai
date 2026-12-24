@@ -1181,6 +1181,28 @@ static void test_sw_groups_3b(void) {
 #undef CLAUDE_BIN
 }
 
+static void test_sample_tokens(void) {
+    printf("stand-ins aren't secrets; whole tokens are (preview.5)\n");
+    kai_policy *p = kai_policy_from_string(kai_default_policy(), NULL, 0);
+    static const char *const NO[] = {
+        "K=xo" "xb-1234509876-$(r 24)", "f\"sk-" "abcdefghij0123456789{rest}\"", "ghp" "_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "OPENAI_API_KEY=sk-" "your-api-key-goes-here-please", "postgres://app:$P@db.acme.com/x", "postgres://app:${DB_PW}@db.acme.com/x",
+        "postgres://user:password@db.acme.com/x", "mysql://root:hunter2abc@localhost/x"};
+    static const char *const YES[] = {
+        "xo" "xb-1234509876-Ab3dEf6hIj9kLmN0pQrStUvX", "ghp" "_Ab3dEf6hIj9kLmN0pQrStUvXyZ1234567890", "sk-" "Ab3dEf6hIj9kLmN0pQrStUvXyZ1234567890abcdEFGH",
+        "ghp" "_Ab3dEf6hIj9kLmN0pQrStUvXyZ1234567890$x", "postgres://app:q7Kx92LmPz@db.acme.com/x", "postgres://app:$ecret99!x@db.acme.com/x"};
+    kai_report rep;
+    for (size_t i = 0; i < sizeof NO / sizeof NO[0]; i++) {
+        free(kai_scan_text(p, NO[i], &rep));
+        CHECK(!kai_report_high_confidence(&rep), NO[i]);
+    }
+    for (size_t i = 0; i < sizeof YES / sizeof YES[0]; i++) {
+        free(kai_scan_text(p, YES[i], &rep));
+        CHECK(rep.worst >= KAI_ACT_REDACT && kai_report_high_confidence(&rep), "a whole token or a real password is still found");
+    }
+    kai_policy_free(p);
+}
+
 static void test_sw_wallets(void) {
     printf("storage wall 2.0.0-preview.5: crypto wallets, extension data, Opera, Slack\n");
 #define SUP SWHOME "/Library/Application Support/"
@@ -2129,6 +2151,7 @@ int main(void) {
     test_sw_groups_3b();
     test_sw_groups_off();
     test_sw_wallets();
+    test_sample_tokens();
     test_sw_taint();
     test_sw_token_print();
     test_sw_failsafe_and_health();

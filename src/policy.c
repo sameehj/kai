@@ -881,6 +881,12 @@ static kai_policy *parse(const char *text, const char *source, char *err,
             if (!strcmp(BUILTIN_SECRETS[i].name, "generic_secret_assign") ||
                 !strcmp(BUILTIN_SECRETS[i].name, "password_assign"))
                 p->rules[p->nrules - 1].action = KAI_ACT_WARN;
+            static const char *const TOKENS[] = {"github_token", "gitlab_token", "slack_token", "stripe_key",
+                                                 "openai_key", "anthropic_key", "openrouter_key"};
+            for (size_t k = 0; k < sizeof TOKENS / sizeof TOKENS[0]; k++)
+                if (!strcmp(BUILTIN_SECRETS[i].name, TOKENS[k])) p->rules[p->nrules - 1].validate = kai_plausible_token;
+            if (!strcmp(BUILTIN_SECRETS[i].name, "db_url_with_password"))
+                p->rules[p->nrules - 1].validate = kai_plausible_db_url;
             if (strcmp(BUILTIN_SECRETS[i].name, "private_key_block") == 0)
                 p->rules[p->nrules - 1].validate = kai_pem_rule_validate;
         }

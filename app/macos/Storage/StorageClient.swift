@@ -226,7 +226,6 @@ final class StorageClient {
     private var appMissing = false         // no app heartbeat for 30 s while a user is logged in
     private var appMissingSince: Int64 = 0
     private var valve: kai_valve = { var v = kai_valve(); kai_valve_init(&v); return v }()
-    private var recordOnly = false         // valve degraded or app missing: checks on files with no secret only record
     private var lastCPU: (wall: Double, cpu: Double)? = nil
     private var lastP50 = 0.0, lastP99 = 0.0, lastCPUPct = 0.0
 
@@ -245,10 +244,10 @@ final class StorageClient {
             if missing {
                 appMissingSince = now
                 _ = kai_audit("storage", "lifecycle", "note", "app_missing",
-                              "Kai's app isn't running. Every secret stays blocked; changes to startup items and tool settings are only recorded until Kai opens.")
+                              "Kai's app isn't running. Files protection stays on.")
             } else {
                 _ = kai_audit("storage", "lifecycle", "note", "app_back",
-                              "Kai's app is back after \(max(0, now - appMissingSince)) s. Full protection again.")
+                              "Kai's app is back after \(max(0, now - appMissingSince)) s.")
             }
             giveAuditToUser()
         }
@@ -267,20 +266,19 @@ final class StorageClient {
         let changed = kai_valve_tick(&valve, now, day, p99, cpuPct, deadlineMissesTotal) == 1
         let v = valve
         lastP50 = p50; lastP99 = p99; lastCPUPct = cpuPct
-        recordOnly = valve.mode != Int32(KAI_VALVE_PROTECT) || appMissing
         lock.unlock()
         if changed {
             let reason = withUnsafeBytes(of: v.last_reason) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
             let nums = String(format: "p99 %.1f ms, CPU %.0f%%, deadline misses %llu", v.last_p99_ms, v.last_cpu_pct, deadlineMissesTotal)
             switch v.mode {
             case Int32(KAI_VALVE_PROTECT):
-                _ = kai_audit("storage", "lifecycle", "note", "valve_protect", "Storage protection is back to Protect.")
+                _ = kai_audit("storage", "lifecycle", "note", "valve_protect", "Kai's file checks were slow before; watching their speed again. Protection stayed on.")
             case Int32(KAI_VALVE_STUCK):
                 _ = kai_audit("storage", "lifecycle", "note", "valve_stuck",
-                              "Kai used too much CPU a third time today (\(reason): \(nums)). Until tomorrow, changes to startup items and tool settings are only recorded. Every secret stays blocked.")
+                              "Kai's file checks were slow a third time today (\(reason): \(nums)). Protection stayed on.")
             default:
                 _ = kai_audit("storage", "lifecycle", "note", "valve_degraded",
-                              "Kai used too much CPU (\(reason): \(nums)). For 10 minutes, changes to startup items and tool settings are only recorded. Every secret stays blocked.")
+                              "Kai's file checks were slow (\(reason): \(nums)). Protection stayed on.")
             }
             giveAuditToUser()
         }
@@ -362,7 +360,7 @@ final class StorageClient {
         var hin = kai_sw_health_in(es_connected: esState == "connected" ? 1 : 0,
                                    not_permitted: esState == "not_permitted" ? 1 : 0,
                                    policy_loaded: policyLoaded ? 1 : 0, mode: Int32(mode.rawValue),
-                                   gap_open: seqState.gap_open, paused: pausedStorage ? 1 : 0, limited: recordOnly ? 1 : 0)
+                                   gap_open: seqState.gap_open, paused: pausedStorage ? 1 : 0, limited: 0)
         let gaps = seqState.gaps, missed = seqState.missed_total, gapOpen = seqState.gap_open != 0
         let incomplete = incompleteSessions.sorted().map { "\"\($0)\"" }.joined(separator: ",")
         let dmiss = deadlineMisses
@@ -1319,10 +1317,9 @@ final class StorageClient {
                 // auto-resume): soft blocks go through, logged. Never-tier
                 // (Kai's home, the hook settings) still blocks, as the hooks
                 // and a session pause do.
-                lock.lock(); let ro = recordOnly; lock.unlock()
-                if (pausedStorage || (ro && kai_valve_may_soften_rule(why) == 1)) && kai_rule_is_builtin(why) == 0 {
+                if pausedStorage && kai_rule_is_builtin(why) == 0 {
                     audit(decision: "would-block", agent: agent, op: eventOp, path: p,
-                          why: reason + (pausedStorage ? " (Kai paused)" : " (recording only for now)"))
+                          why: reason + " (Kai paused)")
                     return true
                 }
                 if enforce && mode == KAI_STORAGE_BLOCK {
@@ -1862,12 +1859,10 @@ final class StorageClient {
             }
             // DENY. Kai's own state and agent settings stay denied while paused.
             let neverTier = decision.category == Int32(KAI_SW_KAI_STATE) || decision.category == Int32(KAI_SW_AGENT_SETTINGS)
-            // Safety valve / app missing: only checks on files that hold no
-            // secret turn into a record (kai_valve_critical).
-            lock.lock(); let ro = recordOnly; lock.unlock()
-            let softened = ro && kai_valve_critical(decision.category) == 0
-            if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) || softened {
-                let why = pausedStorage ? " (Kai paused)" : softened ? " (recording only for now)" : ""
+            // Being slow never turns a check off: the answer is already worked
+            // out here, so letting it through would save nothing.
+            if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) {
+                let why = pausedStorage ? " (Kai paused)" : ""
                 sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp,
                             text: text + why, notify: false, decision: "would-block")
                 continue

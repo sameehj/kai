@@ -30,14 +30,14 @@ build activity activity_main.swift "$S/AuditLog.swift" "$S/ActivityRules.swift"
 build cardtext cardtext_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/FirstAnswer.swift"
 # 0.4 Ask Kai and Activity: intents, answers from records, one entry per stop.
 # shellcheck disable=SC2086
-build ask      ask_main.swift      $FEED "$S/KaiWords.swift" "$S/StorageGroups.swift"
+build ask      ask_main.swift      $FEED "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift"
 # 0.5 Now, Activity timeline, model chip, icon fallback, footer, deep links.
 build now      now_main.swift      "$S/AuditLog.swift" "$S/ActivityFeed.swift" "$S/AskPhraser.swift" "$S/AskEngine.swift" \
     "$S/AutoConnect.swift" "$S/Sessions.swift" "$S/NowModel.swift" "$S/ProtectionModel.swift" "$S/ModelChip.swift" "$S/Routes.swift" \
-    "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift"
+    "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift"
 # 0.5.1: who stopped it, card = Activity counts, Internet words, Blocked sites, paths, logos.
 # shellcheck disable=SC2086
-build v051     v051_main.swift     $FEED "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift"
+build v051     v051_main.swift     $FEED "$S/AgentIconSource.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift"
 # 2.0 Storage Wall slice: readiness rows and header for the Repair panel.
 build storage  storage_main.swift  "$S/StorageReadiness.swift"
 # 0.5.3: copied text, stop reasons, true session state, first answers.
@@ -52,11 +52,11 @@ build storage2 storage2_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.s
 build sessions sessions_main.swift "$S/Sessions.swift"
 # preview.5: updating the extensions, and the words while an old build runs or the safety valve is on.
 # shellcheck disable=SC2086
-build update   update_main.swift   $FEED "$S/ExtensionUpdate.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/StorageReadiness.swift"
+build update   update_main.swift   $FEED "$S/ExtensionUpdate.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/StorageReadiness.swift"
 build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
 # preview.3: protection lines, stop sentence, repeats, no-card rule, Hidden and stopped.
 # shellcheck disable=SC2086
-build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
+build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).
