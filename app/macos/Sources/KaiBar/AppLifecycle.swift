@@ -63,6 +63,9 @@ enum AppLifecycle {
             envMaskNote = "Claude Code already runs its commands through another program (CLAUDE_CODE_SHELL_PREFIX), "
                 + "so Kai can't hide .env values there and keeps .env blocked. Remove that setting to let Claude Code use .env."
             _ = kai_audit("kai", "envmask", "note", "shell_prefix_kept", "Claude Code has another shell prefix: .env stays blocked.")
+        case -3:
+            envMaskNote = "Part of Kai is missing, so .env stays blocked. Claude Code's commands work normally. Reinstall Kai to fix it."
+            _ = kai_audit("kai", "envmask", "note", "shell_prefix_removed", "kai-shell was missing: Kai took its setting out of Claude Code.")
         case -2: envMaskNote = nil   // kai-shell isn't installed (an older package): .env stays blocked
         default:
             envMaskNote = "Kai couldn't add its shell setting to Claude Code's settings, so .env stays blocked."

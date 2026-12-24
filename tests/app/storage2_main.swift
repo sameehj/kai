@@ -71,7 +71,7 @@ func st(_ word: String, who: String = "Claude Code", op: String = "read", rule: 
     """)
 }
 let expect: [(String, StopReason)] = [
-    ("browser", .browserSession), ("token-print", .tokenPrint), ("persistence", .loginItem), ("launch-agents", .loginItem),
+    ("browser", .browserSession), ("crypto-wallet", .cryptoWallet), ("token-print", .tokenPrint), ("persistence", .loginItem), ("launch-agents", .loginItem),
     ("tool-config", .toolConfig), ("shell-history", .shellHistory), ("ai-login", .aiLogin), ("ssh-key", .privateKey),
     ("gpg", .gpgKey), ("keychain", .keychain), ("git-host", .gitHostLogin), ("pkg-registry", .packageToken),
     ("deploy", .deployLogin), ("keystore", .keyStore), ("mcp", .mcpConfig), ("editor-ext", .editorExtension),
@@ -158,7 +158,7 @@ check(grp(g4, "deploy")?.state == .off && grp(g4, "gpg")?.locked == true, "JSON 
 check(StorageGroups.parseList("") == nil, "empty output: nil (unknown)")
 check(StorageGroups.parseList("kai: unknown command 'storage'\nusage: kai <command>") == nil, "missing command: nil (unknown)")
 let unk = StorageGroups.unknownList
-check(unk.count == 19 && unk.allSatisfy { $0.state == .unknown }, "failure: all 19 groups (keychain retired) shown, every state unknown")
+check(unk.count == 20 && unk.allSatisfy { $0.state == .unknown }, "failure: all 20 groups (keychain retired) shown, every state unknown")
 check(unk.filter(\.locked).map(\.key).sorted() == ["ai-login", "gpg", "kai", "keystore", "ssh"], "the five locked groups")
 check(StorageGroups.toggleArgs("git-host", on: false) == ["storage", "group", "git-host", "off"], "toggle runs kai storage group <key> off")
 check(StorageGroups.listArgs == ["storage", "group", "list"], "refresh runs kai storage group list")

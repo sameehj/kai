@@ -115,6 +115,7 @@ test-gate: kai tests/cli/kai-test
 	sh tests/hooks/run_hook_tests.sh ./kai
 	sh tests/hooks/run_activity_tests.sh ./kai
 	$(MAKE) test-mask
+	bash tests/check/run_check_tests.sh "$(CURDIR)/site/dist/check.sh"
 
 # App-model tests (Swift) and the release scripts' tests.
 test-app: kai tests/cli/kai-test

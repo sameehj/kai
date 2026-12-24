@@ -899,7 +899,8 @@ int kai_claude_get_env(const char *key, char *out, size_t n);   /* 1 when set */
 int kai_claude_unset_env(const char *key);
 /* 2.0 ".env: use, not see": Claude Code's CLAUDE_CODE_SHELL_PREFIX = Kai's
  * kai-shell (+ CLAUDE_CODE_DISABLE_FILE_MENTIONS=1). install: 0 set, 2 the
- * user has another prefix (kept; .env stays blocked), -2 kai-shell missing.
+ * user has another prefix (kept; .env stays blocked), -2 kai-shell missing,
+ * -3 missing and Kai's own left-over setting removed.
  * remove (uninstall, before the files): only Kai's own prefix. */
 int kai_envmask_settings_install(void);
 int kai_envmask_settings_remove(void);
@@ -1280,7 +1281,8 @@ enum {
     KAI_SW_GPG, KAI_SW_GIT_HOST, KAI_SW_PKG_REGISTRY, KAI_SW_DEPLOY, KAI_SW_KEYSTORE,
     KAI_SW_BROWSER, KAI_SW_KEYCHAIN, KAI_SW_SHELL_HISTORY,                  /* read-protected */
     KAI_SW_MCP, KAI_SW_PERSISTENCE, KAI_SW_TOOL_CONFIG, KAI_SW_EDITOR_EXT,  /* write-protected */
-    KAI_SW_GIT_HOOK         /* writes inside .git/hooks: recorded, never denied */
+    KAI_SW_GIT_HOOK,        /* writes inside .git/hooks: recorded, never denied */
+    KAI_SW_WALLET           /* crypto wallet files (read-protected) */
 };
 const char *kai_sw_category_word(int c);
 
@@ -1505,6 +1507,7 @@ enum {
     KAI_SWG_DEPLOY, KAI_SWG_AI_LOGIN, KAI_SWG_DOTENV, KAI_SWG_KEYSTORE, KAI_SWG_BROWSER,
     KAI_SWG_KEYCHAIN, KAI_SWG_SHELL_HISTORY, KAI_SWG_AGENT_CONTROL, KAI_SWG_MCP, KAI_SWG_KAI,
     KAI_SWG_PERSISTENCE, KAI_SWG_SHELL_STARTUP, KAI_SWG_TOOL_CONFIG, KAI_SWG_EDITOR_EXT,
+    KAI_SWG_WALLET,
     KAI_SWG_COUNT
 };
 const char *kai_sw_group_key(int g);    /* "ssh", "ai-login", ... (policy word) */

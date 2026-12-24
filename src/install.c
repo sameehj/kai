@@ -439,7 +439,8 @@ int kai_claude_unset_env(const char *key) {
 /* 2.0 ".env: use, not see": Claude Code runs its commands through Kai's
  * kai-shell. The app sets this when it opens. 0 set (or already), 2 the user
  * has another prefix (kept: .env stays blocked, Repair says so), -2 kai-shell
- * isn't installed, else the write failed. */
+ * isn't installed, -3 the same, and Kai's own left-over setting was removed,
+ * else the write failed. */
 static const char *kai_shell_path(void) {
     const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_SHELL_PATH") : NULL;
     return t && *t == '/' ? t : "/usr/local/libexec/kai-shell";
@@ -447,8 +448,13 @@ static const char *kai_shell_path(void) {
 
 int kai_envmask_settings_install(void) {
     const char *ks = kai_shell_path();
-    if (access(ks, X_OK) != 0) return -2;
     char cur[1024];
+    /* No kai-shell: Kai's own prefix must not stay behind, or every command
+     * Claude Code runs fails before it starts. A prefix the user set stays. */
+    if (access(ks, X_OK) != 0) {
+        if (!kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) || strcmp(cur, ks) != 0) return -2;
+        return kai_envmask_settings_remove() == 0 ? -3 : -1;
+    }
     if (kai_claude_get_env("CLAUDE_CODE_SHELL_PREFIX", cur, sizeof cur) && cur[0] && strcmp(cur, ks) != 0) return 2;
     int rc = 0;
     if (strcmp(cur, ks) != 0) rc = kai_claude_set_env("CLAUDE_CODE_SHELL_PREFIX", ks);

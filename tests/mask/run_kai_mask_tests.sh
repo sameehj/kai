@@ -109,12 +109,22 @@ rm -f "$W/hb.json"
 
 echo "== kai-shell =="
 o="$(KAI_MASK_BIN="$M" /bin/bash "$SHELLW" 'cat kai-test.env')"
-case "$o" in *"$V1"*) fail "kai-shell leaked";; *"<kai-hidden:"*) pass "kai-shell runs commands through kai-mask";; *) fail "kai-shell: no mask";; esac
+case "$(uname):$o" in Linux:*) echo "  skip: kai-shell runs only a Mach-O kai-mask (macOS)";; *"$V1"*) fail "kai-shell leaked";; *"<kai-hidden:"*) pass "kai-shell runs commands through kai-mask";; *) fail "kai-shell: no mask";; esac
 o="$(KAI_MASK_BIN=/nonexistent/kai-mask /bin/bash "$SHELLW" 'echo works; exit 4')"; rc=$?
 [ "$o" = "works" ] && [ $rc -eq 4 ] && pass "kai-mask missing: the command still runs (exit kept)" || fail "fallback: $o rc $rc"
 printf 'not a binary' > "$W/broken"; chmod +x "$W/broken"
 o="$(KAI_MASK_BIN="$W/broken" /bin/bash "$SHELLW" 'echo works')"
 [ "$o" = "works" ] && pass "kai-mask can't start: the command still runs" || fail "broken mask: $o"
+
+echo "== kai-shell is gone (Kai removed by hand) =="
+K="$ROOT/kai"; CS="$W/claude-settings.json"
+printf '{"env":{"CLAUDE_CODE_SHELL_PREFIX":"%s/gone/kai-shell","CLAUDE_CODE_DISABLE_FILE_MENTIONS":"1","MINE":"1"}}' "$W" > "$CS"
+KAI_TEST_SHELL_PATH="$W/gone/kai-shell" KAI_TEST_CLAUDE_SETTINGS="$CS" HOME="$W" "$K" envmask-settings install >/dev/null 2>&1
+if grep -q 'CLAUDE_CODE' "$CS" || ! grep -q '"MINE"' "$CS"; then fail "left-over prefix: $(cat "$CS")"
+else pass "Kai's own left-over prefix removed, the user's settings kept: commands run again"; fi
+printf '{"env":{"CLAUDE_CODE_SHELL_PREFIX":"/opt/mine/wrap"}}' > "$CS"
+KAI_TEST_SHELL_PATH="$W/gone/kai-shell" KAI_TEST_CLAUDE_SETTINGS="$CS" HOME="$W" "$K" envmask-settings install >/dev/null 2>&1
+grep -q '/opt/mine/wrap' "$CS" && pass "a prefix the user set is never touched" || fail "the user's prefix was removed"
 
 cd / && rm -rf "$W"
 [ $fails -eq 0 ] && echo "kai-mask tests: all passed" || echo "kai-mask tests: $fails failed"

@@ -8,6 +8,9 @@ Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Inclu
 - **Honest status:** never "On" or "Protected" while an old build runs or the safety valve is recording only.
 - **The safety valve never drops the blocking of a secret,** only checks of files without secrets.
 - **Much less CPU:** an agent opening files 59.9 → about 5 µs per event; no check removed.
+- **Crypto wallets are protected:** Exodus, Atomic, Guarda, Coinomi, Electrum, Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry keystores, Solana keys, and what browser extensions such as MetaMask and Phantom store. Also Opera's logins and Slack's session. Their own apps keep working. One new group in Settings: Crypto wallets.
+- **Removing Kai no longer breaks Claude Code:** uninstall keeps one small pass-through script for open sessions, and Kai removes its own left-over setting when that script is missing.
+- **A free check** for secrets in saved chats: https://sameehj.github.io/kai/check.sh
 - **Fixed:** the Internet extension's bundled version could be read from the Files extension; the Full Disk Access page opened when access was already there.
 
 ## 2.0.0-preview.4 (not published; it ships in 2.0.0-preview.5)

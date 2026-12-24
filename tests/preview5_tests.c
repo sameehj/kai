@@ -2,6 +2,7 @@
 /* preview.5: what a running extension may be called, which bundled build is
  * whose, and the faster check for opens (same answers as the full one). */
 #include "kai.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,8 +84,9 @@ static void opens(const char *w) {
 }
 
 int main(void) {
-    char t[] = "/tmp/kai-preview5.XXXXXX", w[1024];
-    if (!mkdtemp(t) || !realpath(t, w)) return 1;
+    char t[] = "/tmp/kai-preview5.XXXXXX", w[1024], real[PATH_MAX];
+    if (!mkdtemp(t) || !realpath(t, real) || strlen(real) >= sizeof w) return 1;
+    strcpy(w, real);
     char kh[1100]; snprintf(kh, sizeof kh, "%s/.kai", w);
     setenv("HOME", w, 1); setenv("KAI_HOME", kh, 1);   /* the policy and grants below are the test's own */
     truth();

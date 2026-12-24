@@ -654,6 +654,7 @@ const char *kai_sw_category_word(int c) {
     case KAI_SW_TOOL_CONFIG: return "tool-config";
     case KAI_SW_EDITOR_EXT: return "editor-extensions";
     case KAI_SW_GIT_HOOK: return "git-hook";
+    case KAI_SW_WALLET: return "crypto-wallet";
     default: return "none";
     }
 }
@@ -681,6 +682,7 @@ static const struct { const char *key, *label; int locked; } GROUPS[KAI_SWG_COUN
     [KAI_SWG_SHELL_STARTUP] = {"shell-startup", "Shell startup files", 0},
     [KAI_SWG_TOOL_CONFIG] = {"tool-config", "Tool settings (git, npm, pip, curl)", 0},
     [KAI_SWG_EDITOR_EXT] = {"editor-ext", "Editor extensions", 0},
+    [KAI_SWG_WALLET] = {"wallet", "Crypto wallets", 0},
 };
 
 const char *kai_sw_group_key(int g) { return g >= 0 && g < KAI_SWG_COUNT ? GROUPS[g].key : ""; }
@@ -716,6 +718,7 @@ int kai_sw_group_of(int category) {
     case KAI_SW_SHELL_RC: return KAI_SWG_SHELL_STARTUP;
     case KAI_SW_TOOL_CONFIG: return KAI_SWG_TOOL_CONFIG;
     case KAI_SW_EDITOR_EXT: return KAI_SWG_EDITOR_EXT;
+    case KAI_SW_WALLET: return KAI_SWG_WALLET;
     default: return -1;   /* folder renames, git hooks: not switchable */
     }
 }
@@ -813,6 +816,27 @@ static sw_rule HOME_RW[] = {
     {".config/stripe/config.toml", KAI_SW_DEPLOY, "Stripe CLI login", 0},
     {".config/op/**", KAI_SW_DEPLOY, "1Password CLI login", 0},
     {".op/**", KAI_SW_DEPLOY, "1Password CLI login", 0},
+    /* preview.5: crypto wallets that keep keys or seeds on disk. Hardware-wallet
+     * apps (Ledger, Trezor) keep none here. Browser wallets: classify_browser. */
+    {"library/application support/exodus/exodus.wallet/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/atomic/local storage/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/guarda/local storage/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/coinomi/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/bitcoin/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/bitcoin/**wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/litecoin/**wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/dogecoin/**wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/ethereum/keystore/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".ethereum/keystore/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".foundry/keystores/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".config/solana/**.json", KAI_SW_WALLET, "crypto wallet", 0},
+    {".electrum/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".electrum/*/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".sparrow/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".walletwasabi/client/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"monero/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".bitcoin/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".bitcoin/wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
     {".zsh_history", KAI_SW_SHELL_HISTORY, "shell history", 0},
     {".zsh_sessions/**", KAI_SW_SHELL_HISTORY, "shell history", 0},
     {".bash_history", KAI_SW_SHELL_HISTORY, "shell history", 0},
@@ -920,10 +944,12 @@ static const char *const CHROMIUM_ROOTS[] = {
     "library/application support/google/chrome*", "library/application support/bravesoftware/brave-browser*",
     "library/application support/microsoft edge*", "library/application support/arc/user data",
     "library/application support/vivaldi", "library/application support/chromium",
+    "library/application support/com.operasoftware.opera*",
 };
 static const char *const CHROMIUM_FILES = "cookies|cookies-journal|login data|login data-journal|"
                                           "login data for account|login data for account-journal|"
                                           "web data|web data-journal|local state";
+#define SLACK_ROOT "library/application support/slack"
 static const char *const FIREFOX_ROOT = "library/application support/firefox/profiles";
 static const char *const FIREFOX_FILES = "cookies.sqlite|cookies.sqlite-wal|logins.json|key4.db";
 
@@ -934,8 +960,26 @@ static int set_class(kai_sw_class *c, int cat, const char *label, int ai) {
     return 1;
 }
 
+/* What browser extensions store: wallets such as MetaMask and Phantom keep their
+ * encrypted keys here. All extensions, so a new wallet needs no list. */
+static int extension_store(const char *rel) {
+    return strstr(rel, "/local extension settings/") || strstr(rel, "/sync extension settings/") ||
+           strstr(rel, "/indexeddb/chrome-extension_");
+}
+
 static int classify_browser(const char *rel, kai_sw_class *c) {
     const char *b = base_of(rel);
+    if (extension_store(rel))
+        for (size_t i = 0; i < sizeof CHROMIUM_ROOTS / sizeof CHROMIUM_ROOTS[0]; i++) {
+            char pat[256];
+            snprintf(pat, sizeof pat, "%s/**", CHROMIUM_ROOTS[i]);
+            if (fnmatch(pat, rel, 0) == 0) return set_class(c, KAI_SW_BROWSER, "browser extension data", 0);
+        }
+    if (inside(rel, FIREFOX_ROOT) && strstr(rel, "/storage/default/moz-extension+++"))
+        return set_class(c, KAI_SW_BROWSER, "browser extension data", 0);
+    if (!strcmp(rel, SLACK_ROOT "/cookies") || !strcmp(rel, SLACK_ROOT "/cookies-journal") ||
+        inside(rel, SLACK_ROOT "/local storage"))
+        return set_class(c, KAI_SW_BROWSER, "Slack login", 0);
     if (any_glob(CHROMIUM_FILES, b))
         for (size_t i = 0; i < sizeof CHROMIUM_ROOTS / sizeof CHROMIUM_ROOTS[0]; i++) {
             char pat[256];
@@ -1098,6 +1142,7 @@ static const char *const PROTECTED_ROOTS[] = {
     "~/library/application support/bravesoftware/x", "~/library/application support/microsoft edge/x",
     "~/library/application support/arc/user data/x", "~/library/application support/vivaldi/x",
     "~/library/application support/chromium/x", "~/library/application support/firefox/profiles/x",
+    "~/library/application support/com.operasoftware.opera/x", "~/library/application support/slack/cookies",
 };
 
 int kai_sw_rename_source_protected(const char *home, const char *src, int dir_has_dotenv, kai_sw_class *c) {
@@ -1329,6 +1374,23 @@ static const signed_app BROWSERS[] = {
     {"org.chromium.chromium", "", "/applications/chromium.app"},
     {"org.mozilla.firefox", "43AQ936H96", "/applications/firefox*.app"},
     {"org.mozilla.nightly", "43AQ936H96", "/applications/firefox nightly.app"},
+    {"com.operasoftware.opera", "", "/applications/opera*.app"},
+};
+static const signed_app SLACK[] = {{"com.tinyspeck.slackmacgap", "", "/applications/slack.app"}};
+/* A wallet file's own app, by the wallet: a valid Developer ID signature (any
+ * team; Kai doesn't pin these) and its place in Applications. */
+static const struct { const char *path; signed_app app; } WALLET_APPS[] = {
+    {"/exodus/", {"", "", "/applications/exodus.app"}},
+    {"/atomic/", {"", "", "/applications/atomic wallet.app"}},
+    {"/guarda/", {"", "", "/applications/guarda.app"}},
+    {"/coinomi/", {"", "", "/applications/coinomi*.app"}},
+    {"/bitcoin/", {"", "", "/applications/bitcoin*.app"}},
+    {"/litecoin/", {"", "", "/applications/litecoin*.app"}},
+    {"/dogecoin/", {"", "", "/applications/dogecoin*.app"}},
+    {"/.electrum/", {"", "", "/applications/electrum*.app"}},
+    {"/.sparrow/", {"", "", "/applications/sparrow.app"}},
+    {"/.walletwasabi/", {"", "", "/applications/wasabi wallet.app"}},
+    {"/monero/", {"", "", "/applications/monero*.app"}},
 };
 static const signed_app VSCODE[] = {{"com.microsoft.vscode", "UBF8T346G9", "/applications/visual studio code*.app"}};
 static const signed_app CURSOR[] = {{"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/cursor.app"}};
@@ -1345,7 +1407,7 @@ static int install_location(const char *lexe, const char *lh) {
     static const char *const PREFIX[] = {"/usr/local/", "/opt/", "/library/frameworks/python.framework/",
                                          "/library/java/javavirtualmachines/", "/applications/docker.app/"};
     static const char *const HOME_PREFIX[] = {
-        ".local/", ".cargo/bin/", ".rustup/toolchains/", ".nvm/", ".volta/", ".npm-global/", ".pyenv/", ".rbenv/",
+        ".local/", ".cargo/bin/", ".foundry/bin/", ".rustup/toolchains/", ".nvm/", ".volta/", ".npm-global/", ".pyenv/", ".rbenv/",
         ".asdf/", ".sdkman/", ".fly/bin/", "google-cloud-sdk/", ".gradle/", ".m2/wrapper/", ".dotnet/", ".bun/",
         ".deno/", "anaconda3/", "miniconda3/", "miniforge3/", ".local/share/mise/", ".jenv/", ".gem/", ".composer/vendor/",
     };
@@ -1420,6 +1482,9 @@ static const tool_id T_DEPLOY = {
     "/node_modules/firebase-tools/|/node_modules/vercel/|/node_modules/netlify-cli/|/node_modules/wrangler/|"
     "/node_modules/supabase/",
     NULL};
+static const tool_id T_SOLANA = {"solana|solana-keygen|solana-test-validator|spl-token|spl-token-cli|anchor|anchor-*", NULL, NULL};
+static const tool_id T_ETHEREUM = {"cast|forge|geth|clef", NULL, NULL};
+static const tool_id T_BITCOIN = {"bitcoind|bitcoin-qt|bitcoin-wallet", NULL, NULL};
 static const tool_id T_KEYSTORE = {"security|keytool|openssl|certtool", NULL, NULL};
 
 /* The tool that owns a shell or REPL history file. */
@@ -1481,7 +1546,20 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     case KAI_SW_PKG_REGISTRY: return tool_is(&T_PKG, home, exe, sid, tm, cs_valid, platform, script);
     case KAI_SW_DEPLOY: return tool_is(&T_DEPLOY, home, exe, sid, tm, cs_valid, platform, script);
     case KAI_SW_KEYSTORE: return !by_agent && tool_is(&T_KEYSTORE, home, exe, sid, tm, cs_valid, platform, script);
+    case KAI_SW_WALLET:
+        if (strstr(lp, "/solana/")) return tool_is(&T_SOLANA, home, exe, sid, tm, cs_valid, platform, script);
+        if (strstr(lp, "/ethereum/") || strstr(lp, "/.ethereum/") || strstr(lp, "/.foundry/"))
+            return tool_is(&T_ETHEREUM, home, exe, sid, tm, cs_valid, platform, script);
+        if ((strstr(lp, "/bitcoin/") || strstr(lp, "/.bitcoin/")) &&
+            tool_is(&T_BITCOIN, home, exe, sid, tm, cs_valid, platform, script)) return 1;
+        /* The wallet's own app, never when an agent started it: many are
+         * Electron apps, which can be told to run any script. */
+        if (by_agent || !tm[0]) return 0;
+        for (size_t i = 0; i < sizeof WALLET_APPS / sizeof WALLET_APPS[0]; i++)
+            if (strstr(lp, WALLET_APPS[i].path) && signed_app_match(&WALLET_APPS[i].app, 1, home, exe, sid, tm, cs_valid)) return 1;
+        return 0;
     case KAI_SW_BROWSER:
+        if (strstr(lp, "/" SLACK_ROOT "/")) return signed_app_match(SLACK, 1, home, exe, sid, tm, cs_valid);
         return signed_app_match(BROWSERS, sizeof BROWSERS / sizeof BROWSERS[0], home, exe, sid, tm, cs_valid);
     case KAI_SW_SHELL_HISTORY: return history_owner(home, path, exe, sid, tm, cs_valid, platform);
     case KAI_SW_EDITOR_EXT:
@@ -1567,7 +1645,7 @@ void kai_sw_fingerprint(int category, const char *path, char *out, size_t n) {
 static int read_category(int c) {
     return c == KAI_SW_SSH_KEY || c == KAI_SW_CLOUD || c == KAI_SW_KUBE || c == KAI_SW_DOTENV ||
            c == KAI_SW_AI_LOGIN || c == KAI_SW_GPG || c == KAI_SW_GIT_HOST || c == KAI_SW_PKG_REGISTRY ||
-           c == KAI_SW_DEPLOY || c == KAI_SW_KEYSTORE || c == KAI_SW_BROWSER ||
+           c == KAI_SW_DEPLOY || c == KAI_SW_KEYSTORE || c == KAI_SW_BROWSER || c == KAI_SW_WALLET ||
            c == KAI_SW_SHELL_HISTORY;
 }
 
