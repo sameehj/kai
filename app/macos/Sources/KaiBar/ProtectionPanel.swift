@@ -34,10 +34,11 @@ enum ProtectionLive {
         var problem: String? = nil
         if model.cliPath == nil || Lifecycle.programMissing { problem = "Kai's program is missing" }
         else if let s = model.status, !s.policy.ok { problem = "Kai's policy has an error" }
-        return ProtectionInputs(files: files(storage), internet: internet(wall), agents: readings,
+        let f = files(storage)
+        return ProtectionInputs(files: f, internet: internet(wall), agents: readings,
                                 valuesHidden: Int(values), stopped: model.stoppedTodayCount,
                                 paused: GrantManager.shared.pauseState(nil) != Int32(KAI_PAUSE_NONE),
-                                kaiProblem: problem)
+                                kaiProblem: problem, limitedText: f == .limited ? StorageWall.limitedText() : nil)
     }
 
     /// The measured heartbeat wins; macOS's answer says what's missing.
@@ -130,7 +131,7 @@ struct ProtectionPanel: View {
         VStack(alignment: .leading, spacing: compact ? 5 : 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(s.title).font(.system(size: compact ? 14 : 19, weight: .semibold))
-                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)   // wraps beside the pill, never cut off
                 Spacer(minLength: 6)
                 HealthPill(text: s.health, attention: s.needsAttention)
             }

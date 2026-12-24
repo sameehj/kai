@@ -892,8 +892,9 @@ const char *kai_default_policy(void) { return DEFAULT_POLICY; }
 
 /* $KAI_POLICY, else <kai home>/policy. */
 const char *kai_policy_file(void) {
-    static char buf[1200];
-    if (buf[0]) return buf;
+    static _Thread_local char buf[1200];
+    static _Thread_local unsigned seen;
+    if (!kai_home_stale(&seen) && buf[0]) return buf;
     const char *env = KAI_ENV_OVERRIDES ? getenv("KAI_POLICY") : NULL;   /* dev/test only */
     if (env && *env) kai_strlcpy(buf, env, sizeof buf);
     else snprintf(buf, sizeof buf, "%s/policy", kai_home());

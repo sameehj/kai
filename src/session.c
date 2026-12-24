@@ -34,8 +34,9 @@
 void kai_sha256_hex(const void *data, size_t n, char out[65]);  /* sha256.c */
 
 const char *kai_session_dir(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/registry", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/registry", kai_home());
     return buf;
 }
 
@@ -64,8 +65,9 @@ int kai_looks_like_agent(int contacted_model_api, int spawns_shells, int already
 }
 
 static const char *discovery_dir(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/discovery", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/discovery", kai_home());
     return buf;
 }
 
@@ -229,8 +231,9 @@ static int read_session(const char *path, kai_session *out);
  * and records the time per session and per working folder here, under the
  * registry (control store: an agent can't write its own activity). */
 const char *kai_session_activity_dir(void) {
-    static char buf[1200];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/registry/activity", kai_home());
+    static _Thread_local char buf[1200];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/registry/activity", kai_home());
     return buf;
 }
 
@@ -671,7 +674,8 @@ int kai_wall_truth_of(int level, const char *running, int bundled, const char *e
     if (level < 0) return KAI_WALL_TRUE_NONE;
     if (es && !strcmp(es, "not_permitted")) return KAI_WALL_TRUE_NO_ACCESS;
     if (bundled > 0 && (!running || atoi(running) < bundled)) return KAI_WALL_TRUE_OLD;
-    if ((valve && *valve && strcmp(valve, "protect") != 0) || app_missing) return KAI_WALL_TRUE_LIMITED;
+    /* Limited means secrets are still blocked: never said of a wall that only records. */
+    if (level == 2 && ((valve && *valve && strcmp(valve, "protect") != 0) || app_missing)) return KAI_WALL_TRUE_LIMITED;
     return KAI_WALL_TRUE_OK;
 }
 
@@ -894,8 +898,9 @@ int kai_session_get(const char *id, kai_session *out) {
  * agent session id already bound to a different ES session is rejected+logged.
  */
 const char *kai_session_reports_dir(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/reports", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/reports", kai_home());
     return buf;
 }
 

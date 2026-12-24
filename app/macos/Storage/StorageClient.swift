@@ -169,8 +169,10 @@ final class StorageClient {
         // and subscribe FIRST, before any slow framework (SystemConfiguration,
         // file I/O, date formatting). G5: with no policy yet the wall is up and
         // denying the built-in set to Agent and Indeterminate ("Starting").
-        connect()
+        // The one thing before it: someone already logged in is adopted first,
+        // or the first file event would be checked with root's home.
         adoptConsoleUser()
+        connect()
         recordStart()
         // A launchd system extension inherits no shell env, so the dev/benchmark
         // selector is read from a file the user controls: ~/.kai/storage_filter
@@ -301,6 +303,19 @@ final class StorageClient {
 
     private func writeHealth() {
         let now = Int64(Date().timeIntervalSince1970)
+        // Started before anyone logged in (a restart): take over that person's
+        // policy, grants and records as soon as someone does.
+        if userUID == 0 {
+            adoptConsoleUser()
+            if userUID != 0 {
+                reloadPolicy(force: true)
+                #if KAI_STORAGE_ENFORCE
+                openGrantStore()
+                giveRegistryToUser()
+                #endif
+                dlog("login: adoptedUID=\(userUID) mode=\(modeName) policyLoaded=\(policyLoaded)")
+            }
+        }
         pausedStorage = kai_wall_paused("storage", now) != 0
         lock.lock(); let dm = deadlineMisses; lock.unlock()
         refreshLifecycle(now: now, deadlineMissesTotal: dm)
@@ -378,6 +393,7 @@ final class StorageClient {
     private var pendingSeen = Set<String>()           // dedup approval requests
 
     private func openGrantStore() {
+        let first = grantStore == nil   // opened again at login; the reload timer runs once
         // Open the authorization snapshot ALWAYS (even with no key): it is the
         // single coherent (policy + grants) snapshot, reloaded atomically, that
         // both the protect gate and the grant decision read -- so there is no
@@ -399,7 +415,7 @@ final class StorageClient {
             approvalKeyInstalled = grantStore != nil
             dlog("grants: store opened with approval key")
         }
-        if grantStore != nil { scheduleGrantReload() }
+        if first && grantStore != nil { scheduleGrantReload() }
     }
 
     /// Re-read policy+grants on a timer (the store debounces the re-stat), so a
@@ -814,8 +830,7 @@ final class StorageClient {
             if !had { syncSubscription() }
             return
         }
-        if let p = policy { kai_policy_free(p) }
-        policy = np
+        policy = np   // replaced at most once, at login; a check may still be reading the old one, so it isn't freed
         let newMode = kai_policy_storage_mode(policy)
         storageGroupsOff = kai_policy_storage_groups_off(policy)
         let changed = newMode != mode || !policyLoaded
@@ -2063,12 +2078,17 @@ final class StorageClient {
 
     // MARK: console user + audit
 
+    /// Asks SystemConfiguration only when a person owns the console: at early
+    /// boot nobody does, and nothing slow may run before connect().
     private func adoptConsoleUser() {
+        var st = stat()
+        guard stat("/dev/console", &st) == 0, st.st_uid >= 501 else { return }
         var uid: uid_t = 0, gid: gid_t = 0
         let name = SCDynamicStoreCopyConsoleUser(nil, &uid, &gid)
         guard name != nil, uid >= 501 else { return }
         userUID = uid; userGID = gid
         if let pwent = getpwuid(uid), let home = pwent.pointee.pw_dir { setenv("HOME", home, 1) }
+        kai_home_changed()
     }
 
     private func audit(decision: String, agent: String, op: String, path: String, why: String,

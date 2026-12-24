@@ -2,7 +2,7 @@
 
 ## 2.0.0-preview.5 (unreleased)
 
-Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Includes previews 2, 3 and 4 (none was published). Files extension build 52, Internet extension build 34.
+Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Includes previews 2, 3 and 4 (none was published). Files extension build 53, Internet extension build 34.
 
 - **Kai updates both extensions itself** when it opens after an update, only where that protection is on, and confirms it from the running extension's own heartbeat (which now carries its build).
 - **Honest status:** never "On" or "Protected" while an old build runs or the safety valve is recording only.

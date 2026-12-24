@@ -49,6 +49,15 @@ final class StorageWall: NSObject, ObservableObject {
 
     var isOn: Bool { state == .on }
 
+    /// From the extension's own heartbeat: Kai limited itself, and until when.
+    static func limitedText() -> String {
+        func field(_ k: String) -> String {
+            var b = [CChar](repeating: 0, count: 64)
+            return kai_heartbeat_field("storage", k, &b, b.count) == 1 ? String(cString: b) : ""
+        }
+        return StorageReadiness.limitedText(valve: field("valve.mode"), until: Double(field("valve.degraded_until")) ?? 0)
+    }
+
     var summary: String {
         switch state {
         case .checking: return "Checking…"
@@ -59,7 +68,7 @@ final class StorageWall: NSObject, ObservableObject {
             switch kai_wall_truth("storage") {
             case Int32(KAI_WALL_TRUE_OK): return "On: Kai checks which files agents open"
             case Int32(KAI_WALL_TRUE_OLD): return "An old version is running"
-            case Int32(KAI_WALL_TRUE_LIMITED): return "Limited while your Mac is busy; your secrets are still blocked"
+            case Int32(KAI_WALL_TRUE_LIMITED): return Self.limitedText()
             case Int32(KAI_WALL_TRUE_NO_ACCESS): return "Needs Full Disk Access"
             default: return "Not running"
             }

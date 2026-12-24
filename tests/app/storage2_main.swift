@@ -170,7 +170,7 @@ check(QuitSheetText.body == "Your agents won't be checked until you open Kai aga
 check(QuitSheetText.buttons == ["Pause for 15 minutes", "Quit and Turn Off", "Cancel"], "quit sheet buttons, Pause first (default)")
 check(!AppLifecycleText.loginItemsOff.isEmpty && AppLifecycleText.loginItemsOff.contains("Login Items"), "Repair names Login Items")
 var deg = all; deg.valve = "degraded"
-check(StorageReadiness.evaluate(deg).header == "Files protection is limited while your Mac is busy. Your secrets are still blocked; some other checks only record.",
+check(StorageReadiness.evaluate(deg).header == "Kai limited itself. Your secrets are still blocked; some other checks only record.",
       "valve degraded: the amber header, exactly")
 check(!StorageReadiness.isProtectedHeader(StorageReadiness.evaluate(deg).header), "degraded is never the protected header")
 var stuck = all; stuck.valve = "stuck"
