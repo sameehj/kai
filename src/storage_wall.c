@@ -1515,6 +1515,18 @@ static int kai_app(const char *sid, const char *team, int cs_valid) {
            (!strcmp(sid, "io.github.sameehj.kai") || starts_with(sid, "io.github.sameehj.kai."));
 }
 
+/* 2.0.0: macOS's own package installer puts Kai's program in place. Without
+ * this Kai stops its own updates (Dec 24). Apple's signed binary at its place on
+ * the sealed system volume, and only Kai's installed folder (root-owned), never
+ * ~/.kai. An agent running it is stopped before this (by_agent). */
+static int kai_updated_by_installer(const char *lp, const char *exe, const char *sid, const char *team,
+                                    int cs_valid, int platform) {
+    static const char DIR[] = "/library/application support/kai";
+    return platform && cs_valid && !team[0] && !strcmp(sid, "com.apple.shove") &&
+           !strcmp(exe, "/System/Library/PrivateFrameworks/PackageKit.framework/Versions/A/Resources/shove") &&
+           !strncmp(lp, DIR, sizeof DIR - 1) && (lp[sizeof DIR - 1] == '/' || !lp[sizeof DIR - 1]);
+}
+
 int kai_sw_tool_owner(int category, const char *home, const char *path, const char *exe,
                       const char *signing_id, const char *team, int cs_valid, int platform,
                       const char *script, int by_agent) {
@@ -1566,7 +1578,8 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
         if (strstr(lp, "/.vscode/extensions")) return signed_app_match(VSCODE, 1, home, exe, sid, tm, cs_valid);
         if (strstr(lp, "/.cursor/extensions")) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
         return 0;
-    case KAI_SW_KAI_STATE: return !by_agent && kai_app(sid, tm, cs_valid);
+    case KAI_SW_KAI_STATE:
+        return !by_agent && (kai_app(sid, tm, cs_valid) || kai_updated_by_installer(lp, exe, sid, tm, cs_valid, platform));
     case KAI_SW_AI_LOGIN: {
         kai_sw_class c;
         if (!path || !kai_sw_classify(home, path, 0, &c) || c.category != KAI_SW_AI_LOGIN) return 0;

@@ -4,6 +4,7 @@
 
 Notes: [docs/release/2.0.0.md](docs/release/2.0.0.md). Everything in 2.0.0-preview.5 (not published), and:
 
+- **Files protection no longer stops Kai's own updates.** Build 54 stopped macOS's installer from replacing Kai's program, so an update failed halfway. Files extension build 55; Internet stays at 34.
 - **Updating reopens Kai,** so the new version and its extensions take over. A release installs over its previews.
 - **Setup says when part of Kai is missing,** and a development copy can't uninstall the installed Kai.
 - `kai status` and the installer describe Files protection as it is.
