@@ -1104,6 +1104,31 @@ static void test_sw_groups_3b(void) {
              SWHOME "/.kai/policy", WR, 0, -1);
     CHECK(ALLOWED(d), "kai: the signed Kai app");
     d = SUBJ(AG, "/usr/local/bin/kai", "io.github.sameehj.kai", "KD446VDTM2", 1, 0, NULL, SWHOME "/.kai/policy", WR, 0, -1);
+    /* 2.0.0: macOS's installer replaces Kai's program; nothing else gains by it */
+    {
+        static const char SH[] = "/System/Library/PrivateFrameworks/PackageKit.framework/Versions/A/Resources/shove";
+        static const char KP[] = "/Library/Application Support/Kai/bin/kai";
+        static const int OPS2[] = {WR, KAI_SW_OP_RENAME};
+        for (size_t k = 0; k < 2; k++) {
+            int op = OPS2[k];
+            d = SUBJ(IND, SH, "com.apple.shove", "", 1, 1, NULL, KP, op, 0, -1);
+            CHECK(d.verdict == KAI_SW_ALLOW, "macOS's installer updates Kai's program");
+            d = SUBJ(IND, SH, "com.apple.shove", "", 1, 1, NULL, "/Library/Application Support/Kai", op, 0, -1);
+            CHECK(d.verdict == KAI_SW_ALLOW, "and its folder");
+            d = SUBJ(AG, SH, "com.apple.shove", "", 1, 1, NULL, KP, op, 0, -1);
+            CHECK(d.verdict == KAI_SW_DENY, "an agent running the installer's program: stopped");
+            d = SUBJ(IND, "/tmp/shove", "com.apple.shove", "", 1, 1, NULL, KP, op, 0, -1);
+            CHECK(d.verdict == KAI_SW_DENY, "the same name somewhere else: stopped");
+            d = SUBJ(IND, SH, "com.apple.shove", "", 1, 0, NULL, KP, op, 0, -1);
+            CHECK(d.verdict == KAI_SW_DENY, "not Apple's own: stopped");
+            d = SUBJ(IND, SH, "com.apple.shove", "", 0, 1, NULL, KP, op, 0, -1);
+            CHECK(d.verdict == KAI_SW_DENY, "invalid signature: stopped");
+            d = SUBJ(IND, "/bin/mv", "com.apple.mv", "", 1, 1, NULL, KP, op, 0, -1);
+            CHECK(d.verdict == KAI_SW_DENY, "another Apple program: stopped");
+            d = SUBJ(IND, SH, "com.apple.shove", "", 1, 1, NULL, SWHOME "/.kai/policy", op, 0, -1);
+            CHECK(d.verdict == KAI_SW_DENY, "the installer and the person's Kai settings: stopped");
+        }
+    }
     CHECK(DENIED(d), "kai: Kai-signed but in an agent's lineage");
     /* Persistence */
     d = RAWR(AG, SWHOME "/Library/LaunchAgents/x.plist", WR);
