@@ -36,21 +36,34 @@ You shouldn't have to choose between a useful agent and a private key.
 
 Find out now. You don't need to install Kai.
 
+**Mac or Linux**, in Terminal:
+
 ```sh
 curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh && sh kai-check.sh
 ```
 
-It looks through the chats that Claude Code, Codex and Cursor saved on your computer (macOS and Linux). It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
+**Windows 10 or 11**, in PowerShell:
+
+```powershell
+curl.exe -fsSL https://sameehj.github.io/kai/check.ps1 -o kai-check.ps1; powershell -ExecutionPolicy Bypass -File kai-check.ps1
+```
+
+It looks through the chats that Claude Code, Codex, Cursor and [other agents](https://sameehj.github.io/kai/blog/check-ai-chats-for-api-keys-windows-mac/#what-it-looks-through) saved on your computer. It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
 
 ```text
-2 secrets in your AI agents' saved chats, in plain text
-  Claude Code  2 found in 1 file, oldest 2026-12-20
-  Types: 1 GitHub token, 1 private key
+2 potential secrets in your AI agents' saved chats
+  1 GitHub token
+  1 database password
+```
 
-Which ones, and where  (for you: don't share this part)
-  GitHub token  ...17gh
-     Claude Code, 2026-12-20
-     ~/.claude/projects/-app/a.jsonl
+Add `--details` to the end of the command to see which ones, and in which chats:
+
+```text
+  1. GitHub token
+     Ends in      ...X4vg
+     Got in by    your message, or a file attached to it
+     Saved in     ~/.claude/projects/app/a.jsonl
+     Seen         2026-12-12
 ```
 
 **Found some?** Replace each one at the service that issued it, then delete the old key. **Found none?** That's good, but not proof: it only knows secret formats that are hard to mistake.
@@ -60,23 +73,19 @@ Which ones, and where  (for you: don't share this part)
 
 <br />
 
-Read the script before you run it:
+Read the script before you run it: [check.sh](site/dist/check.sh) for Mac and Linux, [check.ps1](site/dist/check.ps1) for Windows.
 
-```sh
-less kai-check.sh
-```
-
-Or have macOS itself block its network access:
+On a Mac, you can also have macOS itself block its network access:
 
 ```sh
 sandbox-exec -p '(version 1)(allow default)(deny network*)' sh kai-check.sh
 ```
 
-To share your result, use `sh kai-check.sh --share`. It prints counts only, with no file names.
+To share your result, add `--share` to the end of the command. It prints counts only, with no file names.
 
 </details>
 
-The check shows what's already there. Kai helps keep new ones out.
+The check shows what's already there. Kai helps keep new ones out. The check runs on Mac, Linux and Windows; Kai itself is for Mac today.
 
 ## What Kai does
 
