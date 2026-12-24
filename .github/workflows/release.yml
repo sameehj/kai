@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
-# On a version tag: build and test the tagged commit on macOS (Kai is macOS
+# On demand only (it repeats checks the release already passed, and a Mac runner
+# may never come): build and test a commit or tag on macOS (Kai is macOS
 # only: macOS 13 or later; Linux and Windows aren't supported). This workflow
 # doesn't publish: the release is the Developer ID signed, notarized package
 # from scripts/release/build-preview-pkg.sh, published with `gh release create`
@@ -7,8 +8,7 @@
 # race it with an unsigned build.
 name: release
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -42,7 +42,7 @@ grep -q '"cmd0":"git"' "$F" && pass "first word of a command only (path and VAR=
 grep -q '"op":"write","path":"/tmp/proj/notes.md"' "$F" && pass "file tool: op and absolute path" || fail "write row"
 grep -q '"op":"mcp","mcp_server":"gh"' "$F" && pass "MCP: server name" || fail "mcp row"
 grep -q '"agent":"cursor".*"op":"command","cmd0":"npm"' "$F" && pass "Cursor shell command recorded" || fail "cursor row"
-[ "$(stat -f %Lp "$F" 2>/dev/null || stat -c %a "$F")" = 600 ] && pass "file is private (0600)" || fail "mode"
+[ "$(stat -c %a "$F" 2>/dev/null || stat -f %Lp "$F")" = 600 ] && pass "file is private (0600)" || fail "mode"
 
 o=$("$KAI" activity --json --since 1h --workspace /tmp/proj)
 case "$o" in *'"op":"read","count":2,"distinct":1'*) pass "repeated reads collapsed" ;; *) fail "grouping: $o" ;; esac

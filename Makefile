@@ -103,6 +103,8 @@ tests/cli/kai-test: $(CORE) $(APP) include/kai.h src/internal.h src/kai_commit.h
 test-gate: kai tests/cli/kai-test
 	$(CC) $(CFLAGS) -o tests/preview4_tests tests/preview4_tests.c $(CORE) $(LDLIBS)
 	./tests/preview4_tests
+	$(CC) $(CFLAGS) -o tests/preview5_tests tests/preview5_tests.c $(CORE) $(LDLIBS)
+	./tests/preview5_tests
 	sh tests/hooks/run_stop_note_tests.sh ./kai
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests
@@ -113,6 +115,7 @@ test-gate: kai tests/cli/kai-test
 	sh tests/hooks/run_hook_tests.sh ./kai
 	sh tests/hooks/run_activity_tests.sh ./kai
 	$(MAKE) test-mask
+	bash tests/check/run_check_tests.sh "$(CURDIR)/site/dist/check.sh"
 
 # App-model tests (Swift) and the release scripts' tests.
 test-app: kai tests/cli/kai-test
@@ -124,6 +127,8 @@ test-app: kai tests/cli/kai-test
 test: kai tests/cli/kai-test
 	$(CC) $(CFLAGS) -o tests/preview4_tests tests/preview4_tests.c $(CORE) $(LDLIBS)
 	./tests/preview4_tests
+	$(CC) $(CFLAGS) -o tests/preview5_tests tests/preview5_tests.c $(CORE) $(LDLIBS)
+	./tests/preview5_tests
 	sh tests/hooks/run_stop_note_tests.sh ./kai
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests

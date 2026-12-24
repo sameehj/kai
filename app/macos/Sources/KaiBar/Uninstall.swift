@@ -18,8 +18,10 @@ import KaiCore
 
 enum UninstallSteps {
     /// Files the package installs (scripts/release/build-preview-pkg.sh).
-    static let packageFiles = [Lifecycle.cliLink, Lifecycle.launcherPath, "/usr/local/libexec/kai-shell",
-                               "/usr/local/libexec/kai-mask", Lifecycle.programDir, "/usr/local/share/kai"]
+    static let packageFiles = [Lifecycle.cliLink, Lifecycle.launcherPath, "/usr/local/libexec/kai-mask", Lifecycle.programDir, "/usr/local/share/kai"]
+    /// Left in place on purpose. Claude Code sessions that are already open run
+    /// their commands through it; without kai-mask it only starts bash.
+    static let shellPath = "/usr/local/libexec/kai-shell"
     static let packageID = "io.github.sameehj.kai.preview"
 
     /// The hook settings files Kai installs into, and whether each still runs Kai.
@@ -109,6 +111,10 @@ final class UninstallModel: ObservableObject {
                                          prompt: "Kai wants to remove its program and hook launcher from this Mac.")
             say(a.ok, a.ok ? "Removed " + present.joined(separator: ", ") + "."
                           : "Kai's program and launcher weren't removed: \(a.message).")
+        }
+        if Lifecycle.exists(UninstallSteps.shellPath) {
+            say(true, "Kept one small script, \(UninstallSteps.shellPath), so Claude Code sessions that are open now keep working. "
+                + "It does nothing else. You can delete it after you close them.")
         }
         // L4: nothing keeps enforcing. Kai is Off (the storage extension, the
         // network filter and the hooks allow everything and record nothing,

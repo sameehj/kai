@@ -37,6 +37,7 @@
 #include <fnmatch.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -51,7 +52,10 @@ void kai_sha256_hex(const void *data, size_t n, char out[65]);
 
 static void lower_copy(char *dst, size_t n, const char *src) {
     size_t i = 0;
-    for (; src && src[i] && i + 1 < n; i++) dst[i] = (char)tolower((unsigned char)src[i]);
+    for (; src && src[i] && i + 1 < n; i++) {   /* ASCII only, as tolower in the C locale */
+        char ch = src[i];
+        dst[i] = ch >= 'A' && ch <= 'Z' ? (char)(ch + 32) : ch;
+    }
     if (n) dst[i] = '\0';
 }
 
@@ -650,6 +654,7 @@ const char *kai_sw_category_word(int c) {
     case KAI_SW_TOOL_CONFIG: return "tool-config";
     case KAI_SW_EDITOR_EXT: return "editor-extensions";
     case KAI_SW_GIT_HOOK: return "git-hook";
+    case KAI_SW_WALLET: return "crypto-wallet";
     default: return "none";
     }
 }
@@ -677,6 +682,7 @@ static const struct { const char *key, *label; int locked; } GROUPS[KAI_SWG_COUN
     [KAI_SWG_SHELL_STARTUP] = {"shell-startup", "Shell startup files", 0},
     [KAI_SWG_TOOL_CONFIG] = {"tool-config", "Tool settings (git, npm, pip, curl)", 0},
     [KAI_SWG_EDITOR_EXT] = {"editor-ext", "Editor extensions", 0},
+    [KAI_SWG_WALLET] = {"wallet", "Crypto wallets", 0},
 };
 
 const char *kai_sw_group_key(int g) { return g >= 0 && g < KAI_SWG_COUNT ? GROUPS[g].key : ""; }
@@ -712,6 +718,7 @@ int kai_sw_group_of(int category) {
     case KAI_SW_SHELL_RC: return KAI_SWG_SHELL_STARTUP;
     case KAI_SW_TOOL_CONFIG: return KAI_SWG_TOOL_CONFIG;
     case KAI_SW_EDITOR_EXT: return KAI_SWG_EDITOR_EXT;
+    case KAI_SW_WALLET: return KAI_SWG_WALLET;
     default: return -1;   /* folder renames, git hooks: not switchable */
     }
 }
@@ -727,26 +734,45 @@ unsigned kai_sw_groups_off_mask(const char *const *keys, int n) {
 
 /* ------------------------------------------------------------- the tables */
 
-typedef struct { const char *pat; int cat; const char *label; int ai; } sw_rule;
+/* kind and len are worked out once (rules_ready), not for every file event. */
+enum { RULE_EXACT = 1, RULE_INSIDE, RULE_GLOB, RULE_GLOB_DEEP };
+typedef struct { const char *pat; int cat; const char *label; int ai; int kind; size_t len; } sw_rule;
 
 /* A pattern relative to home (or absolute), lower-case. A pattern ending in a
  * slash and two stars = anything strictly inside that folder; two stars
  * elsewhere match across folders; other globs match within one folder; no
  * glob = the exact path. */
-static int rule_match(const char *pat, const char *rel) {
+static void rule_prepare(sw_rule *r) {
+    const char *pat = r->pat;
     size_t pl = strlen(pat);
     if (pl > 3 && !strcmp(pat + pl - 3, "/**") && !strpbrk(pat, "?[") && strstr(pat, "*") == pat + pl - 2) {
-        char d[512];
-        kai_strlcpy(d, pat, sizeof d);
-        d[pl - 3] = '\0';
-        return inside(rel, d);
+        r->kind = RULE_INSIDE;
+        r->len = pl - 3;                       /* the folder, without its slash */
+    } else if (strpbrk(pat, "*?[")) {
+        r->kind = strstr(pat, "**") ? RULE_GLOB_DEEP : RULE_GLOB;
+        r->len = strcspn(pat, "*?[\\");        /* the literal start every match shares */
+    } else {
+        r->kind = RULE_EXACT;
+        r->len = pl;
     }
-    if (strpbrk(pat, "*?[")) return fnmatch(pat, rel, strstr(pat, "**") ? 0 : FNM_PATHNAME) == 0;
-    return strcmp(pat, rel) == 0;
 }
 
+/* rel (length n) against one prepared rule. */
+static int rule_match(const sw_rule *r, const char *rel, size_t n) {
+    if (n < r->len || memcmp(rel, r->pat, r->len) != 0) return 0;
+    switch (r->kind) {
+    case RULE_EXACT: return n == r->len;
+    case RULE_INSIDE: return rel[r->len] == '/' && rel[r->len + 1] != '\0';
+    default: return fnmatch(r->pat, rel, r->kind == RULE_GLOB_DEEP ? 0 : FNM_PATHNAME) == 0;
+    }
+}
+
+#if defined(__clang__)   /* kind and len are filled in by rules_ready */
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#endif
+
 /* §3A: read- and write-protected, relative to home. */
-static const sw_rule HOME_RW[] = {
+static sw_rule HOME_RW[] = {
     {".gnupg/private-keys-v1.d/**", KAI_SW_GPG, "GPG private key", 0},
     {".gnupg/secring.gpg", KAI_SW_GPG, "GPG private key", 0},
     {".aws/credentials", KAI_SW_CLOUD, "AWS credentials", 0},
@@ -790,6 +816,27 @@ static const sw_rule HOME_RW[] = {
     {".config/stripe/config.toml", KAI_SW_DEPLOY, "Stripe CLI login", 0},
     {".config/op/**", KAI_SW_DEPLOY, "1Password CLI login", 0},
     {".op/**", KAI_SW_DEPLOY, "1Password CLI login", 0},
+    /* preview.5: crypto wallets that keep keys or seeds on disk. Hardware-wallet
+     * apps (Ledger, Trezor) keep none here. Browser wallets: classify_browser. */
+    {"library/application support/exodus/exodus.wallet/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/atomic/local storage/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/guarda/local storage/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/coinomi/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/bitcoin/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/bitcoin/**wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/litecoin/**wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/application support/dogecoin/**wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
+    {"library/ethereum/keystore/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".ethereum/keystore/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".foundry/keystores/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".config/solana/**.json", KAI_SW_WALLET, "crypto wallet", 0},
+    {".electrum/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".electrum/*/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".sparrow/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".walletwasabi/client/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {"monero/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".bitcoin/wallets/**", KAI_SW_WALLET, "crypto wallet", 0},
+    {".bitcoin/wallet.dat", KAI_SW_WALLET, "crypto wallet", 0},
     {".zsh_history", KAI_SW_SHELL_HISTORY, "shell history", 0},
     {".zsh_sessions/**", KAI_SW_SHELL_HISTORY, "shell history", 0},
     {".bash_history", KAI_SW_SHELL_HISTORY, "shell history", 0},
@@ -802,7 +849,7 @@ static const sw_rule HOME_RW[] = {
 };
 
 /* §3B: write-protected (reads are fine), relative to home. */
-static const sw_rule HOME_W[] = {
+static sw_rule HOME_W[] = {
     {".claude/settings*.json", KAI_SW_AGENT_SETTINGS, "Claude Code's configuration", KAI_AI_CLAUDE},
     /* preview.4: only what changes how Codex behaves, or what it runs. The rest
      * of ~/.codex (sessions, logs, caches, databases) is its working state. */
@@ -869,7 +916,7 @@ static const sw_rule HOME_W[] = {
 };
 
 /* §3B: write-protected absolute paths (any home). */
-static const sw_rule ABS_W[] = {
+static sw_rule ABS_W[] = {
     {"/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {"/etc/codex/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {"/private/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
@@ -897,10 +944,12 @@ static const char *const CHROMIUM_ROOTS[] = {
     "library/application support/google/chrome*", "library/application support/bravesoftware/brave-browser*",
     "library/application support/microsoft edge*", "library/application support/arc/user data",
     "library/application support/vivaldi", "library/application support/chromium",
+    "library/application support/com.operasoftware.opera*",
 };
 static const char *const CHROMIUM_FILES = "cookies|cookies-journal|login data|login data-journal|"
                                           "login data for account|login data for account-journal|"
                                           "web data|web data-journal|local state";
+#define SLACK_ROOT "library/application support/slack"
 static const char *const FIREFOX_ROOT = "library/application support/firefox/profiles";
 static const char *const FIREFOX_FILES = "cookies.sqlite|cookies.sqlite-wal|logins.json|key4.db";
 
@@ -911,8 +960,26 @@ static int set_class(kai_sw_class *c, int cat, const char *label, int ai) {
     return 1;
 }
 
+/* What browser extensions store: wallets such as MetaMask and Phantom keep their
+ * encrypted keys here. All extensions, so a new wallet needs no list. */
+static int extension_store(const char *rel) {
+    return strstr(rel, "/local extension settings/") || strstr(rel, "/sync extension settings/") ||
+           strstr(rel, "/indexeddb/chrome-extension_");
+}
+
 static int classify_browser(const char *rel, kai_sw_class *c) {
     const char *b = base_of(rel);
+    if (extension_store(rel))
+        for (size_t i = 0; i < sizeof CHROMIUM_ROOTS / sizeof CHROMIUM_ROOTS[0]; i++) {
+            char pat[256];
+            snprintf(pat, sizeof pat, "%s/**", CHROMIUM_ROOTS[i]);
+            if (fnmatch(pat, rel, 0) == 0) return set_class(c, KAI_SW_BROWSER, "browser extension data", 0);
+        }
+    if (inside(rel, FIREFOX_ROOT) && strstr(rel, "/storage/default/moz-extension+++"))
+        return set_class(c, KAI_SW_BROWSER, "browser extension data", 0);
+    if (!strcmp(rel, SLACK_ROOT "/cookies") || !strcmp(rel, SLACK_ROOT "/cookies-journal") ||
+        inside(rel, SLACK_ROOT "/local storage"))
+        return set_class(c, KAI_SW_BROWSER, "Slack login", 0);
     if (any_glob(CHROMIUM_FILES, b))
         for (size_t i = 0; i < sizeof CHROMIUM_ROOTS / sizeof CHROMIUM_ROOTS[0]; i++) {
             char pat[256];
@@ -924,8 +991,16 @@ static int classify_browser(const char *rel, kai_sw_class *c) {
     return 0;
 }
 
+static pthread_once_t rules_once = PTHREAD_ONCE_INIT;
+static void rules_ready(void) {
+    for (size_t i = 0; i < sizeof HOME_RW / sizeof HOME_RW[0]; i++) rule_prepare(&HOME_RW[i]);
+    for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++) rule_prepare(&HOME_W[i]);
+    for (size_t i = 0; i < sizeof ABS_W / sizeof ABS_W[0]; i++) rule_prepare(&ABS_W[i]);
+}
+
 static int classify_rel(const char *rel, int write, kai_sw_class *c) {
     const char *b = base_of(rel);
+    size_t reln = strlen(rel);
     /* AI logins first: they live inside agent folders that are write-protected. */
     for (size_t i = 0; i < sizeof AI_LOGINS / sizeof AI_LOGINS[0]; i++) {
         int hit = AI_LOGINS[i].prefix ? (strncmp(rel, AI_LOGINS[i].rel, strlen(AI_LOGINS[i].rel)) == 0 &&
@@ -960,11 +1035,11 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
         return 1;
     }
     for (size_t i = 0; i < sizeof HOME_RW / sizeof HOME_RW[0]; i++)
-        if (rule_match(HOME_RW[i].pat, rel)) return set_class(c, HOME_RW[i].cat, HOME_RW[i].label, HOME_RW[i].ai);
+        if (rule_match(&HOME_RW[i], rel, reln)) return set_class(c, HOME_RW[i].cat, HOME_RW[i].label, HOME_RW[i].ai);
     if (classify_browser(rel, c)) return 1;
     if (!write) return -1;   /* the write-only set below: reads are fine; the anywhere rules are the caller's */
     for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++)
-        if (rule_match(HOME_W[i].pat, rel)) {
+        if (rule_match(&HOME_W[i], rel, reln)) {
             c->helpers = under(rel, ".codex/packages");   /* Codex's updater runs sh, mkdir, ... */
             return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
         }
@@ -994,9 +1069,11 @@ int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class 
     lower_copy(lp, sizeof lp, path);
     lower_copy(lh, sizeof lh, home ? home : "");
     /* System-wide write-protected paths (any home). */
+    pthread_once(&rules_once, rules_ready);
+    size_t lpn = strlen(lp);
     if (write)
         for (size_t i = 0; i < sizeof ABS_W / sizeof ABS_W[0]; i++)
-            if (rule_match(ABS_W[i].pat, lp)) return set_class(c, ABS_W[i].cat, ABS_W[i].label, ABS_W[i].ai);
+            if (rule_match(&ABS_W[i], lp, lpn)) return set_class(c, ABS_W[i].cat, ABS_W[i].label, ABS_W[i].ai);
     if (lh[0] && under(lp, lh) && lp[strlen(lh)] == '/') {
         int r = classify_rel(lp + strlen(lh) + 1, write, c);
         if (r >= 0) return r;
@@ -1065,6 +1142,7 @@ static const char *const PROTECTED_ROOTS[] = {
     "~/library/application support/bravesoftware/x", "~/library/application support/microsoft edge/x",
     "~/library/application support/arc/user data/x", "~/library/application support/vivaldi/x",
     "~/library/application support/chromium/x", "~/library/application support/firefox/profiles/x",
+    "~/library/application support/com.operasoftware.opera/x", "~/library/application support/slack/cookies",
 };
 
 int kai_sw_rename_source_protected(const char *home, const char *src, int dir_has_dotenv, kai_sw_class *c) {
@@ -1296,6 +1374,23 @@ static const signed_app BROWSERS[] = {
     {"org.chromium.chromium", "", "/applications/chromium.app"},
     {"org.mozilla.firefox", "43AQ936H96", "/applications/firefox*.app"},
     {"org.mozilla.nightly", "43AQ936H96", "/applications/firefox nightly.app"},
+    {"com.operasoftware.opera", "", "/applications/opera*.app"},
+};
+static const signed_app SLACK[] = {{"com.tinyspeck.slackmacgap", "", "/applications/slack.app"}};
+/* A wallet file's own app, by the wallet: a valid Developer ID signature (any
+ * team; Kai doesn't pin these) and its place in Applications. */
+static const struct { const char *path; signed_app app; } WALLET_APPS[] = {
+    {"/exodus/", {"", "", "/applications/exodus.app"}},
+    {"/atomic/", {"", "", "/applications/atomic wallet.app"}},
+    {"/guarda/", {"", "", "/applications/guarda.app"}},
+    {"/coinomi/", {"", "", "/applications/coinomi*.app"}},
+    {"/bitcoin/", {"", "", "/applications/bitcoin*.app"}},
+    {"/litecoin/", {"", "", "/applications/litecoin*.app"}},
+    {"/dogecoin/", {"", "", "/applications/dogecoin*.app"}},
+    {"/.electrum/", {"", "", "/applications/electrum*.app"}},
+    {"/.sparrow/", {"", "", "/applications/sparrow.app"}},
+    {"/.walletwasabi/", {"", "", "/applications/wasabi wallet.app"}},
+    {"/monero/", {"", "", "/applications/monero*.app"}},
 };
 static const signed_app VSCODE[] = {{"com.microsoft.vscode", "UBF8T346G9", "/applications/visual studio code*.app"}};
 static const signed_app CURSOR[] = {{"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/cursor.app"}};
@@ -1312,7 +1407,7 @@ static int install_location(const char *lexe, const char *lh) {
     static const char *const PREFIX[] = {"/usr/local/", "/opt/", "/library/frameworks/python.framework/",
                                          "/library/java/javavirtualmachines/", "/applications/docker.app/"};
     static const char *const HOME_PREFIX[] = {
-        ".local/", ".cargo/bin/", ".rustup/toolchains/", ".nvm/", ".volta/", ".npm-global/", ".pyenv/", ".rbenv/",
+        ".local/", ".cargo/bin/", ".foundry/bin/", ".rustup/toolchains/", ".nvm/", ".volta/", ".npm-global/", ".pyenv/", ".rbenv/",
         ".asdf/", ".sdkman/", ".fly/bin/", "google-cloud-sdk/", ".gradle/", ".m2/wrapper/", ".dotnet/", ".bun/",
         ".deno/", "anaconda3/", "miniconda3/", "miniforge3/", ".local/share/mise/", ".jenv/", ".gem/", ".composer/vendor/",
     };
@@ -1387,6 +1482,9 @@ static const tool_id T_DEPLOY = {
     "/node_modules/firebase-tools/|/node_modules/vercel/|/node_modules/netlify-cli/|/node_modules/wrangler/|"
     "/node_modules/supabase/",
     NULL};
+static const tool_id T_SOLANA = {"solana|solana-keygen|solana-test-validator|spl-token|spl-token-cli|anchor|anchor-*", NULL, NULL};
+static const tool_id T_ETHEREUM = {"cast|forge|geth|clef", NULL, NULL};
+static const tool_id T_BITCOIN = {"bitcoind|bitcoin-qt|bitcoin-wallet", NULL, NULL};
 static const tool_id T_KEYSTORE = {"security|keytool|openssl|certtool", NULL, NULL};
 
 /* The tool that owns a shell or REPL history file. */
@@ -1448,7 +1546,20 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     case KAI_SW_PKG_REGISTRY: return tool_is(&T_PKG, home, exe, sid, tm, cs_valid, platform, script);
     case KAI_SW_DEPLOY: return tool_is(&T_DEPLOY, home, exe, sid, tm, cs_valid, platform, script);
     case KAI_SW_KEYSTORE: return !by_agent && tool_is(&T_KEYSTORE, home, exe, sid, tm, cs_valid, platform, script);
+    case KAI_SW_WALLET:
+        if (strstr(lp, "/solana/")) return tool_is(&T_SOLANA, home, exe, sid, tm, cs_valid, platform, script);
+        if (strstr(lp, "/ethereum/") || strstr(lp, "/.ethereum/") || strstr(lp, "/.foundry/"))
+            return tool_is(&T_ETHEREUM, home, exe, sid, tm, cs_valid, platform, script);
+        if ((strstr(lp, "/bitcoin/") || strstr(lp, "/.bitcoin/")) &&
+            tool_is(&T_BITCOIN, home, exe, sid, tm, cs_valid, platform, script)) return 1;
+        /* The wallet's own app, never when an agent started it: many are
+         * Electron apps, which can be told to run any script. */
+        if (by_agent || !tm[0]) return 0;
+        for (size_t i = 0; i < sizeof WALLET_APPS / sizeof WALLET_APPS[0]; i++)
+            if (strstr(lp, WALLET_APPS[i].path) && signed_app_match(&WALLET_APPS[i].app, 1, home, exe, sid, tm, cs_valid)) return 1;
+        return 0;
     case KAI_SW_BROWSER:
+        if (strstr(lp, "/" SLACK_ROOT "/")) return signed_app_match(SLACK, 1, home, exe, sid, tm, cs_valid);
         return signed_app_match(BROWSERS, sizeof BROWSERS / sizeof BROWSERS[0], home, exe, sid, tm, cs_valid);
     case KAI_SW_SHELL_HISTORY: return history_owner(home, path, exe, sid, tm, cs_valid, platform);
     case KAI_SW_EDITOR_EXT:
@@ -1534,7 +1645,7 @@ void kai_sw_fingerprint(int category, const char *path, char *out, size_t n) {
 static int read_category(int c) {
     return c == KAI_SW_SSH_KEY || c == KAI_SW_CLOUD || c == KAI_SW_KUBE || c == KAI_SW_DOTENV ||
            c == KAI_SW_AI_LOGIN || c == KAI_SW_GPG || c == KAI_SW_GIT_HOST || c == KAI_SW_PKG_REGISTRY ||
-           c == KAI_SW_DEPLOY || c == KAI_SW_KEYSTORE || c == KAI_SW_BROWSER ||
+           c == KAI_SW_DEPLOY || c == KAI_SW_KEYSTORE || c == KAI_SW_BROWSER || c == KAI_SW_WALLET ||
            c == KAI_SW_SHELL_HISTORY;
 }
 
@@ -1798,6 +1909,7 @@ const char *kai_sw_health_text(const kai_sw_health_in *h, int *tone) {
     else if (h->gap_open) { w = "Incomplete: Kai missed file events"; t = KAI_TONE_AMBER; }
     else if (h->paused) { w = "Paused"; t = KAI_TONE_AMBER; }
     else if (h->mode == KAI_STORAGE_LOG) { w = "Watching"; t = KAI_TONE_GREY; }
+    else if (h->limited) { w = "Limited"; t = KAI_TONE_AMBER; }
     else { w = "Protected"; t = KAI_TONE_GREEN; }
     if (tone) *tone = t;
     return w;
@@ -1843,9 +1955,15 @@ void kai_valve_init(kai_valve *v) { memset(v, 0, sizeof *v); v->mode = KAI_VALVE
 int kai_valve_protecting(const kai_valve *v) { return v && v->mode == KAI_VALVE_PROTECT; }
 
 int kai_valve_critical(int c) {
-    return c == KAI_SW_SSH_KEY || c == KAI_SW_KEYSTORE || c == KAI_SW_GPG || c == KAI_SW_AI_LOGIN ||
-           c == KAI_SW_KAI_STATE || c == KAI_SW_AGENT_SETTINGS ||
-           c == KAI_SW_DOTENV;   /* preview.4: a busy Mac must not show .env values */
+    /* preview.5: every secret, and what guards Kai and the agents. Only checks
+     * on files that hold no secret may turn into a record on a busy Mac: login
+     * items, shell startup files, tool and MCP settings, editor extensions, git
+     * hooks. A category added later is blocked unless it is listed here. */
+    switch (c) {
+    case KAI_SW_NONE: case KAI_SW_AUTH_KEYS: case KAI_SW_LAUNCH_AGENTS: case KAI_SW_PERSISTENCE: case KAI_SW_SHELL_RC:
+    case KAI_SW_TOOL_CONFIG: case KAI_SW_MCP: case KAI_SW_EDITOR_EXT: case KAI_SW_GIT_HOOK: return 0;
+    default: return 1;   /* includes KAI_SW_ANCESTOR: a folder moved away takes its secrets along */
+    }
 }
 
 /* ------------------------------------------------- repeated stops (preview.4) */

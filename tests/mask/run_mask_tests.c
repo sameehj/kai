@@ -3,6 +3,7 @@
  * add and the storage rule. Fake values only. Never prints a value. */
 #include "kai.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -228,7 +229,7 @@ int main(void) {
     {
         char d1[] = "/tmp/kai-envadd-XXXXXX";
         if (mkdtemp(d1)) {
-            char t[600], p2[700], real[1024];
+            char t[600], p2[700], real[PATH_MAX];
             snprintf(t, sizeof t, "%s/.env", d1);
             CHECK(realpath(d1, real) != NULL, "realpath of the test folder");
             snprintf(p2, sizeof p2, "%s/.env", real);

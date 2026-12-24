@@ -43,6 +43,13 @@ enum ProtectionLive {
     /// The measured heartbeat wins; macOS's answer says what's missing.
     static func files(_ storage: StorageWall) -> WallReading {
         guard StorageWall.included else { return .notIncluded }
+        if let r = updateReading(storage.update.phase) { return r }
+        switch kai_wall_truth("storage") {
+        case Int32(KAI_WALL_TRUE_NO_ACCESS): return .needsFullDiskAccess
+        case Int32(KAI_WALL_TRUE_OLD): return .oldBuild
+        case Int32(KAI_WALL_TRUE_LIMITED): return .limited
+        default: break
+        }
         let level = Int(kai_wall_observed_level("storage"))
         if level >= 1 { return .running(level: level) }
         if storage.needsFullDiskAccess { return .needsFullDiskAccess }
@@ -55,7 +62,21 @@ enum ProtectionLive {
         }
     }
 
+    /// nil: no update under way, or it failed (then the heartbeat says which build runs).
+    static func updateReading(_ p: ExtensionUpdate.Phase) -> WallReading? {
+        switch p {
+        case .updating: return .updating
+        case .needsApproval: return .needsApproval
+        case .restart: return .restartToUpdate
+        case .idle, .failed: return nil
+        }
+    }
+
     static func internet(_ wall: NetworkWall) -> WallReading {
+        if wall.state != .off {
+            if let r = updateReading(wall.update.phase) { return r }
+            if kai_wall_truth("network") == Int32(KAI_WALL_TRUE_OLD) { return .oldBuild }
+        }
         let level = Int(kai_wall_observed_level("network"))
         if level >= 1 && wall.state != .off { return .running(level: level) }
         switch wall.state {

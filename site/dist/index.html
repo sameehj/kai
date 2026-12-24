@@ -10,9 +10,17 @@ description: Kai helps you see and control what AI coding agents can access and 
       <p class="lead">Your agents can use your <code>.env</code> without seeing the values: Claude Code · Codex. Designed for Zero Trust · Zero Friction · Zero Exposure.</p>
       <p class="sublead">Set the boundaries, see the decisions, and keep working with Claude Code, Cursor or Codex.</p>
       <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai#-get-started">Get Kai on GitHub ↗</a><a class="btn btn-secondary" href="{{ '/blog/' | relative_url }}">Read the blog →</a></div>
-      <div class="meta">Open source · Local first · macOS and Linux CLI</div>
+      <div class="meta">Open source · Local first · macOS 13 or later</div>
     </div>
     <div class="hero-art" aria-hidden="true"><div class="orb"></div><img class="hero-shield" src="{{ '/assets/kai-logo.png' | relative_url }}" alt=""><div class="floating-label label-top"><span class="dot"></span>Agent action<strong>Read private config</strong></div><div class="floating-label label-bottom"><span class="dot"></span>Kai decision<strong>Blocked · protected file</strong></div></div>
+  </div>
+</section>
+<section class="section" id="check">
+  <div class="wrap example">
+    <div><div class="eyebrow">Free check · no install</div><h2>What secrets are sitting in your AI agents' chats?</h2><p>Check Claude Code, Codex and Cursor. It only reads, and nothing leaves your computer. It prints counts, never a value. macOS and Linux.</p><p>It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.</p><a class="btn btn-secondary" href="{{ '/check.sh' | relative_url }}">Read the script →</a></div>
+    <div class="terminal"><div class="term-top"><i></i><i></i><i></i></div><pre><span class="term-lime">curl</span> -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh
+<span class="term-lime">less</span> kai-check.sh   <span class="term-muted"># read it first</span>
+<span class="term-lime">sh</span> kai-check.sh</pre></div>
   </div>
 </section>
 <section class="section" id="features">

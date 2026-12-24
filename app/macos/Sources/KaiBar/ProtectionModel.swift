@@ -40,7 +40,16 @@ enum WallReading: Equatable {
     case needsFullDiskAccess
     case allowFilter
     case failed
+    /// preview.5: the running extension isn't the one this Kai carries.
+    case updating
+    case restartToUpdate
+    case oldBuild
+    /// The safety valve: secrets are still blocked, some other checks only record.
+    case limited
     case running(level: Int)
+
+    /// An old build is (or may still be) what runs.
+    var outdated: Bool { self == .updating || self == .restartToUpdate || self == .oldBuild }
 }
 
 struct AgentReading: Equatable {
@@ -93,11 +102,16 @@ struct ProtectionSummary: Equatable {
         let attention = i.paused || i.kaiProblem != nil || rows.contains(where: \.attention)
         let anyProtection: Bool = {
             if case .running(let l) = i.files, l >= 1 { return true }
+            if i.files == .limited { return true }
             return i.agents.contains(where: \.connected)
         }()
         let title: String
         if i.kaiProblem != nil { title = "Kai is off" }
         else if i.paused { title = "Kai is paused" }
+        else if i.files == .needsApproval { title = "Kai needs your approval" }
+        else if i.files == .restartToUpdate || i.internet == .restartToUpdate { title = "Kai needs a restart" }
+        else if i.files == .updating || i.internet == .updating { title = "Kai is updating" }
+        else if i.files.outdated || i.internet.outdated { title = "Kai's update isn't finished" }
         else if !anyProtection { title = "Not protecting yet" }
         else { title = "Protecting your secrets" }
         return ProtectionSummary(title: title, health: attention ? attentionWord : protectedWord, needsAttention: attention,
@@ -109,7 +123,9 @@ struct ProtectionSummary: Equatable {
         func r(_ v: String, _ fix: FixTarget?, attention: Bool = true) -> StatusRow {
             StatusRow(id: "files", label: "Files", value: v, attention: attention, fix: fix)
         }
+        if let u = updateRow(w, id: "files", label: "Files") { return u }
         switch w {
+        case .limited: return r("Limited while your Mac is busy. Your secrets are still blocked.", nil)
         case .running(let l) where l >= 2: return r("On", nil, attention: false)
         case .running(let l) where l == 1: return r("Watching only", .protection)
         case .running: return r("Off", .setup)                 // heartbeat says off, or none: not running
@@ -119,7 +135,20 @@ struct ProtectionSummary: Equatable {
         case .needsFullDiskAccess: return r("Needs Full Disk Access", .fullDiskAccess)
         case .failed: return r("Not running", .setup)
         case .notIncluded: return r("Not in this version", nil, attention: false)
+        case .updating, .restartToUpdate, .oldBuild: return r("Old version running", nil)   // updateRow has them
         }
+    }
+
+    /// The same words for both extensions while an old build is running.
+    static func updateRow(_ w: WallReading, id: String, label: String) -> StatusRow? {
+        let v: String
+        switch w {
+        case .updating: v = "Updating"
+        case .restartToUpdate: v = "Restart your Mac to finish updating"
+        case .oldBuild: v = "Old version running. Kai updates it when it next opens."
+        default: return nil
+        }
+        return StatusRow(id: id, label: label, value: v, attention: true, fix: nil)
     }
 
     /// Internet is recorded, never "Protected".
@@ -127,7 +156,10 @@ struct ProtectionSummary: Equatable {
         func r(_ v: String, _ fix: FixTarget?, attention: Bool = true) -> StatusRow {
             StatusRow(id: "internet", label: "Internet", value: v, attention: attention, fix: fix)
         }
+        if let u = updateRow(w, id: "internet", label: "Internet") { return u }
         switch w {
+        case .limited: return r("Recording", nil, attention: false)   // Files only
+        case .updating, .restartToUpdate, .oldBuild: return r("Old version running", nil)
         case .running(let l) where l >= 1: return r("Recording", nil, attention: false)
         case .running(let l) where l == 0: return r("Off", .setup)
         case .running: return r("Not confirmed", .setup)       // no verified heartbeat yet

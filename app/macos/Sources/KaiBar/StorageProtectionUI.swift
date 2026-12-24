@@ -37,7 +37,8 @@ enum StorageProtection {
             if let c = s.codex { agents.append((c.installed, c.working)) }
         }
         return StorageReadiness.measure(storageHealth: hb, networkLevel: Int(kai_wall_observed_level("network")),
-                                        hooksOK: StorageReadiness.hooksOK(agents))
+                                        hooksOK: StorageReadiness.hooksOK(agents),
+                                        bundledBuild: Int(kai_bundled_extension_build(Bundle.main.bundlePath, KAI_FILES_EXTENSION_ID)))
     }
 
     static func open(_ link: String) {

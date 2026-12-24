@@ -124,7 +124,8 @@ Locked groups can't be switched off in Settings → Files; the others can, one b
 | AI logins (locked) | `~/.codex/auth.json`, Gemini OAuth files, `~/.claude/.credentials.json`, GitHub Copilot | the agent itself (its Developer ID signature, wherever installed) | **denied**, notified, one-click allow by process identity |
 | .env files | `.env`, `.env.*` anywhere except `.env.example`, `.sample`, `.template`, `.defaults` and `/tmp` | Claude Code's commands through the signed `kai-mask` (read only; values hidden in output) | allowed, recorded, notified |
 | Key stores (locked) | `*.p12`, `*.pfx`, `*.keystore`, `*.jks`; `*.key`, `*.pem` only when they hold a private key | security, keytool, openssl run by a person | allowed, recorded, notified |
-| Browser sessions and passwords | Chrome, Brave, Edge, Arc, Vivaldi, Chromium cookies, logins, web data, Local State; Firefox cookies, logins, key4.db | the browser itself | allowed, recorded, notified |
+| Browser sessions and passwords | Chrome, Brave, Edge, Arc, Vivaldi, Chromium cookies, logins, web data, Local State; Firefox cookies, logins, key4.db; Opera; what browser extensions store; Slack's session | the browser itself | allowed, recorded, notified |
+| Crypto wallets | Exodus, Atomic, Guarda, Coinomi, Electrum, Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry keystores, Solana keys | the wallet's own app when a person starts it; solana, anchor, cast, forge, geth | allowed, recorded, notified |
 | Shell history | zsh, bash, fish, python, node, psql, mysql history | the shell or REPL itself | allowed, recorded, notified |
 | Agent settings | write: Claude, Codex, Cursor, Gemini settings and hooks, `/etc/codex` | the agent's own binary (not its children) | allowed |
 | MCP configuration | write: `.mcp.json`, Cursor and Claude Desktop MCP config, `~/.claude.json` | the agent's own binary | allowed |

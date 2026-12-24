@@ -3,8 +3,11 @@
 #
 #  changes       (seconds, Linux) what changed, and whether this exact code
 #                (git tree) already passed release-gate
-#  release-gate  REQUIRED. compile, unit, storage, hook and masking tests and
-#                the self-scan (`make test-gate`, about 2 min).
+#  release-gate  REQUIRED. compile, unit, storage, hook, masking and public-check
+#                tests and the self-scan (`make test-gate`, a few minutes). On
+#                Linux: the C core builds there, and a runner is always free.
+#                GitHub's Mac runners often never start (Dec 22-23). The
+#                macOS-only checks run on the release Mac and in nightly.yml.
 #  app-tests     app-model and release-script tests (`make test-app`)
 #  app-build     Kai.app + extensions (`make app`), Xcode packages and build
 #                output cached
@@ -57,6 +60,7 @@ jobs:
               git diff --name-only "$base" HEAD > "$RUNNER_TEMP/changed.txt"
               while IFS= read -r f; do
                   case "$f" in
+                      site/dist/check.sh) code=true; continue ;;
                       docs/*|site/*|LICENSE*) continue ;;
                       */*) ;;
                       *.md) continue ;;
@@ -79,8 +83,8 @@ jobs:
   release-gate:
     name: release-gate
     needs: changes
-    # Nothing to test: report success from a Linux runner in seconds.
-    runs-on: ${{ (needs.changes.outputs.code == 'true' && needs.changes.outputs.passed != 'true') && 'macos-15-intel' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       RUN: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.passed != 'true' }}
     steps:
@@ -93,6 +97,9 @@ jobs:
           fi
       - if: env.RUN == 'true'
         uses: actions/checkout@v4
+      - name: libcurl, SQLite
+        if: env.RUN == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libcurl4-openssl-dev sqlite3 openssh-client
       - name: build
         if: env.RUN == 'true'
         run: make

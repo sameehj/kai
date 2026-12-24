@@ -20,6 +20,7 @@ enum StorageReadiness {
         var health: String = ""           // the extension's own health word
         var valve: String = "protect"     // safety valve: protect / degraded / stuck (ship-live §1)
         var valveNumbers: String = ""     // the last degrade's reason and numbers, for diagnostics
+        var oldBuild: Bool = false        // older than the extension in this Kai.app
         var appMissing: Bool = false      // the extension saw no app heartbeat for 30 s
         var authP50: Double? = nil        // rolling 60 s AUTH response time, ms
         var authP99: Double? = nil
@@ -56,8 +57,9 @@ enum StorageReadiness {
 
     static let protectedHeader = "Your keys, logins and agents' configuration are protected"
     /// The safety valve fired (or the app was missing): amber, and the critical files are still denied.
-    static let degradedHeader = "Storage protection paused itself to keep your Mac fast. Your keys and AI logins are still protected."
-    static let stuckHeader = degradedHeader + " It paused three times today: open Repair."
+    static let degradedHeader = "Files protection is limited while your Mac is busy. Your secrets are still blocked; some other checks only record."
+    static let stuckHeader = degradedHeader + " It happened three times today, so it lasts until tomorrow."
+    static let oldBuildHeader = "An old version of Files protection is still running. Open Kai to finish updating."
     static func isProtectedHeader(_ h: String) -> Bool { h == protectedHeader }
     /// Rows 1-4 and 6 gate the header; row 5 (agent integrations) is shown but doesn't.
     static let requiredRows = [0, 1, 2, 3, 5]
@@ -99,6 +101,7 @@ enum StorageReadiness {
     /// or says the state is unknown when that gap wasn't measured.
     static func header(_ rows: [Row], _ m: Measured? = nil) -> String {
         guard rows.count == 6 else { return "Storage protection status is unknown" }
+        if m?.oldBuild == true { return oldBuildHeader }
         guard let gap = requiredRows.first(where: { rows[$0].check != .verified }) else {
             if m?.valve == "stuck" { return stuckHeader }
             if m?.valve == "degraded" || m?.appMissing == true { return degradedHeader }
@@ -148,7 +151,7 @@ enum StorageReadiness {
                 .compactMap { $0 }.joined(separator: ", ")
             extra.append("Safety valve: \(m.valve)" + (lat.isEmpty ? "" : "; file checks over the last minute: \(lat)") +
                          (m.valveNumbers.isEmpty ? "" : "; last pause: \(m.valveNumbers)"))
-            if m.appMissing { extra.append("Kai's app wasn't running: keys and AI logins only.") }
+            if m.appMissing { extra.append("Kai's app wasn't running: secrets were blocked, some other checks only recorded.") }
         }
         let head = r.header.hasSuffix(".") ? r.header : r.header + "."
         return [head] + extra + r.rows.map { row in
@@ -170,7 +173,7 @@ enum StorageReadiness {
     /// network wall's level, into measured facts. A heartbeat older than
     /// `staleAfter` seconds means the engine isn't running.
     static func measure(storageHealth json: Data?, networkLevel: Int, hooksOK: Bool?,
-                        now: Date = Date(), staleAfter: TimeInterval = 20) -> Measured {
+                        bundledBuild: Int = 0, now: Date = Date(), staleAfter: TimeInterval = 20) -> Measured {
         var m = Measured()
         m.networkFilter = networkLevel >= 1 ? true : (networkLevel == 0 ? false : nil)
         m.integrationsChecked = hooksOK
@@ -185,7 +188,8 @@ enum StorageReadiness {
         m.policyLoaded = fresh ? (obj["policy_loaded"] as? Bool) : nil
         let health = obj["health"] as? String ?? ""
         m.health = health
-        m.storageActive = fresh && health == "Protected"
+        m.storageActive = fresh && (health == "Protected" || health == "Limited")   // Limited: the header says so
+        m.oldBuild = fresh && bundledBuild > 0 && (Int(obj["build"] as? String ?? "") ?? 0) < bundledBuild
         if fresh, let v = obj["valve"] as? [String: Any] {
             m.valve = v["mode"] as? String ?? "protect"
             let reason = v["last_reason"] as? String ?? ""

@@ -11,7 +11,7 @@
 
   **Designed for Zero Trust · Zero Friction · Zero Exposure**
 
-  **2.0.0-preview.4 · macOS 13+ · Open source**
+  **2.0.0-preview.5 · macOS 13+ · Open source**
 </div>
 
 Kai runs on your Mac. Its Files protection (a macOS Endpoint Security extension) stops agents from opening your keys, logins and `.env` files; the agent's commands still get the real `.env` values through `kai-mask`, which hides them in what the agent sees. In Claude Code that happens by itself; in any other agent, `kai run -- <command>` and `kai show <file>` do the same, and Kai tells each agent so.
@@ -22,6 +22,20 @@ Kai runs on your Mac. Its Files protection (a macOS Endpoint Security extension)
     <img src="docs/screenshots/preview3/mini-light.png" width="420" alt="Kai's mini window: Protecting your secrets. Files: On · Internet: Recording. Today: values hidden and stops. The agents Kai protects. (Fake data.)" />
   </picture>
 </p>
+
+## What secrets are sitting in your AI agents' chats?
+
+Check Claude Code, Codex and Cursor. It only reads, and nothing leaves your computer. It prints counts, never a value. You don't need Kai for this. macOS and Linux.
+
+```sh
+curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh
+less kai-check.sh   # read it first
+sh kai-check.sh
+```
+
+It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.
+
+## Kai's limits
 
 > **Limits:** a script can disguise a value before printing it, and Kai won't recognize it. Programs you run can read `.env`, so use test keys where you can. An unknown agent that hides itself counts as you. Internet connections are recorded, not blocked. Kai is not a sandbox. See [coverage](docs/COVERAGE.md) and [known escapes](docs/ESCAPES.md).
 

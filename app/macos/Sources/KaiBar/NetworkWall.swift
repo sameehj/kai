@@ -22,6 +22,7 @@ final class NetworkWall: NSObject, ObservableObject {
         case .failed: os = Int32(KAI_WALL_OS_FAILED)
         case .on: os = Int32(KAI_WALL_OS_ON)
         }
+        if state == .on, kai_wall_truth("network") == Int32(KAI_WALL_TRUE_OLD) { return "old version" }
         return String(cString: kai_wall_state_word(os, kai_wall_observed_level("network")))
     }
 
@@ -49,7 +50,7 @@ final class NetworkWall: NSObject, ObservableObject {
         case .activating: return "Turning on…"
         case .needsApproval: return "macOS needs your OK in System Settings"
         case .allowFilter: return "macOS is asking to allow filtering: click Allow"
-        case .on: return "On: Kai checks where agents connect"
+        case .on: return kai_wall_truth("network") == Int32(KAI_WALL_TRUE_OLD) ? "An old version is running" : "On: Kai checks where agents connect"
         case .failed(let msg): return msg
         }
     }
@@ -79,47 +80,24 @@ final class NetworkWall: NSObject, ObservableObject {
                 }
                 if let error { self.state = .failed(Self.plain(error)); return }
                 self.state = (m.providerConfiguration != nil && m.isEnabled) ? .on : .off
-                if self.state == .on { self.updateExtensionOnce() }
+                if self.state == .on { self.updater.start(delegate: self) }
             }
         }
     }
 
-    /// The version of the network extension this Kai.app carries, read from the
-    /// embedded .systemextension bundle. It changes only when the extension's
-    /// own code does (its CFBundleVersion is KAI_EXT_VERSION, separate from the
-    /// app's), so an app-only update leaves it unchanged.
-    private var embeddedExtensionVersion: String? {
-        let dir = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/SystemExtensions")
-        guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-        else { return nil }
-        for url in items where url.pathExtension == "systemextension" {
-            if let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
-               let v = info["CFBundleVersion"] as? String { return v }
-        }
-        return nil
-    }
+    /// Files and Internet update the same way (ExtensionUpdate). Replacing this
+    /// one ends the connections it is filtering, so it happens only when its
+    /// own build is newer (KAI_EXT_VERSION), never for an app-only update.
+    private lazy var updater = ExtensionUpdater(
+        id: Self.extensionID, wall: "network", name: "Internet",
+        wanted: { [weak self] in self?.isWanted() ?? false }, changed: { [weak self] in self?.objectWillChange.send() })
+    var update: ExtensionUpdate { updater.update }
 
-    /// Re-submit activation only when the carried extension is actually newer
-    /// than the one macOS is already running. Replacing a system extension
-    /// tears down its content filter, which drops every open connection,
-    /// including agents' live API requests — so we never do it for an
-    /// app-only update. macOS still won't replace same-version extensions, but
-    /// skipping the request avoids even that round-trip and any edge cases.
-    private static let activatedVersionKey = "kaiActivatedExtensionVersion"
-    private var updateRequested = false
-    private func updateExtensionOnce() {
-        guard !updateRequested, Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
-        updateRequested = true
-        guard let carried = embeddedExtensionVersion else { return }
-        // Skip only when we already activated exactly this extension version:
-        // then nothing changed and there is nothing to do. Otherwise submit —
-        // macOS no-ops a same-version request (no filter teardown) and only
-        // replaces, once, when the version genuinely rose.
-        if UserDefaults.standard.string(forKey: Self.activatedVersionKey) == carried { return }
-        let req = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.extensionID,
-                                                             queue: .main)
-        req.delegate = self
-        OSSystemExtensionManager.shared.submitRequest(req)
+    /// Internet is on: its filter is on in macOS, not off in the policy, Kai not Off.
+    private func isWanted() -> Bool {
+        guard state == .on, kai_state_off() == 0, let p = kai_policy_load(nil, nil, 0) else { return false }
+        defer { kai_policy_free(p) }
+        return kai_policy_egress_mode(p) != KAI_EGRESS_OFF
     }
 
     /// 0.3: <kai home>/internet.on says the user turned Internet on, so `kai
@@ -225,6 +203,16 @@ final class NetworkWall: NSObject, ObservableObject {
         OSSystemExtensionManager.shared.submitRequest(req)
     }
 
+    /// After an update: save the filter's own settings again so macOS starts the
+    /// new build. A filter the person turned off meanwhile stays off.
+    private func keepFilter() {
+        let m = NEFilterManager.shared()
+        m.loadFromPreferences { error in
+            guard error == nil, m.providerConfiguration != nil, m.isEnabled else { return }
+            m.saveToPreferences { _ in }
+        }
+    }
+
     /// After the extension is active, register it as the system's content filter.
     private func enableFilter() {
         let m = NEFilterManager.shared()
@@ -264,7 +252,9 @@ extension NetworkWall: OSSystemExtensionRequestDelegate {
     }
 
     nonisolated func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
-        Task { @MainActor in self.state = .needsApproval }
+        Task { @MainActor in
+            if self.updater.isMine(request) { self.updater.needsApproval() } else { self.state = .needsApproval }
+        }
     }
 
     nonisolated func request(_ request: OSSystemExtensionRequest,
@@ -276,9 +266,10 @@ extension NetworkWall: OSSystemExtensionRequestDelegate {
                                                      : "Internet extension: removed.")
                 return
             }
-            // Remember what's now running, so we don't reactivate it next launch.
-            if let v = self.embeddedExtensionVersion {
-                UserDefaults.standard.set(v, forKey: Self.activatedVersionKey)
+            if self.updater.isMine(request) {
+                self.updater.finished(result)
+                self.keepFilter()
+                return
             }
             self.enableFilter()
         }
@@ -294,6 +285,7 @@ extension NetworkWall: OSSystemExtensionRequestDelegate {
                   : "Internet extension: still listed (\(ns.localizedDescription)).")
                 return
             }
+            if self.updater.isMine(request) { self.updater.failed(Self.plain(error)); return }
             self.state = .failed(Self.plain(error))
         }
     }

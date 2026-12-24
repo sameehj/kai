@@ -50,6 +50,9 @@ build storage2 storage2_main.swift $FEED "$S/KaiWords.swift" "$S/StorageGroups.s
     "$S/StorageReadiness.swift" "$S/LifecycleText.swift"
 # The app decodes the built kai's real `kai snapshot --json` with its own types.
 build sessions sessions_main.swift "$S/Sessions.swift"
+# preview.5: updating the extensions, and the words while an old build runs or the safety valve is on.
+# shellcheck disable=SC2086
+build update   update_main.swift   $FEED "$S/ExtensionUpdate.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/StorageReadiness.swift"
 build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
 # preview.3: protection lines, stop sentence, repeats, no-card rule, Hidden and stopped.
 # shellcheck disable=SC2086
@@ -57,7 +60,7 @@ build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swif
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).
-for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3; do
+for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update; do
     cat "$OUT/$n/build.log"
     [ "$(cat "$OUT/$n/build.rc")" = 0 ] || { echo "  FAIL $n: swiftc failed"; exit 1; }
 done
@@ -76,6 +79,7 @@ rc=0
 "$OUT/v053/run" || rc=1
 "$OUT/storage2/run" || rc=1
 "$OUT/preview3/run" || rc=1
+"$OUT/update/run" || rc=1
 # app and CLI can't drift apart: decode the built kai's snapshot
 if [ -x "$ROOT/kai" ]; then
     SO="$OUT/snap"

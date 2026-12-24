@@ -91,7 +91,8 @@ final class FilterDataProvider: NEFilterDataProvider {
         // B4: which policy this wall runs, so status can tell current from stale.
         var fp = [CChar](repeating: 0, count: 16)
         kai_policy_fingerprint(&fp, fp.count)
-        let json = "{\"wall\":\"network\",\"mode\":\"\(mode)\",\"enforcing\":\(mode == "block" || mode == "blocklist"),"
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+        let json = "{\"wall\":\"network\",\"build\":\"\(build)\",\"mode\":\"\(mode)\",\"enforcing\":\(mode == "block" || mode == "blocklist"),"
                  + "\"watch_only\":\(Engine.watchOnly),"
                  + "\"policy\":\"\(String(cString: fp))\",\"policy_state\":\"\(engine.policyState)\","
                  + "\"flows\":\(st.flows),\"agent_flows\":\(st.agentFlows),\"blocked\":\(st.blocked),"

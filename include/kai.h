@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "2.0.0-preview.4"
+#define KAI_VERSION "2.0.0-preview.5"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -101,6 +101,7 @@ char *kai_scan_text(const kai_policy *p, const char *text, kai_report *rep);
 
 /* Is this path protected (secrets, keys, Kai itself)? cwd resolves relative
  * paths; why receives the matching pattern. Returns 1 if protected. */
+int kai_path_protected_resolved(const kai_policy *p, const char *path, char *why, size_t whylen);   /* path from the kernel, not a symlink */
 int kai_path_protected(const kai_policy *p, const char *path, const char *cwd,
                        char *why, size_t whylen);
 
@@ -479,6 +480,23 @@ const char *kai_status_sentence(int files, int internet, int agents, int paused,
 /* A wall's VERIFIED level from its root-owned heartbeat: 2 block, 1 log, 0 off,
  * -1 not verified. Never inferred from the policy. */
 int kai_wall_observed_level(const char *wall);
+/* preview.5: what a running extension is really doing, for every place that
+ * shows a status. Only KAI_WALL_TRUE_OK may be called "On" or "Protected". */
+enum {
+    KAI_WALL_TRUE_NONE = 0,       /* no verified heartbeat */
+    KAI_WALL_TRUE_NO_ACCESS,      /* running, without Full Disk Access */
+    KAI_WALL_TRUE_OLD,            /* an older build than the one Kai.app carries */
+    KAI_WALL_TRUE_LIMITED,        /* the safety valve (or a missing app): some checks only record */
+    KAI_WALL_TRUE_OK
+};
+/* running: the heartbeat's build ("" = too old to say). bundled: 0 = unknown. */
+int kai_wall_truth_of(int level, const char *running, int bundled, const char *es, const char *valve, int app_missing);
+int kai_wall_truth(const char *wall);             /* "storage" | "network", on this Mac */
+int kai_wall_running_build(const char *wall);     /* -1 no heartbeat, 0 running but too old to say */
+/* The build of the extension `id` inside the app, by its identifier; 0 if it isn't there. */
+int kai_bundled_extension_build(const char *app, const char *id);
+#define KAI_FILES_EXTENSION_ID "io.github.sameehj.kai.storage"
+#define KAI_INTERNET_EXTENSION_ID "io.github.sameehj.kai.network"
 /* B3: wall state words for Settings: not installed · off · starting ·
  * watching · protecting · unhealthy. */
 enum { KAI_WALL_OS_NOT_INSTALLED = 0, KAI_WALL_OS_OFF = 1, KAI_WALL_OS_STARTING = 2,
@@ -538,6 +556,7 @@ int kai_state_current(long long now);             /* OFF > PAUSED > ON */
  * kai hook): they never open Kai's home for it (the pause markers, the signed
  * Off marker, the approval key). -1 = no verified heartbeat. */
 int kai_state_observed(void);
+const char *kai_state_word_shown(int state);      /* the same, but "not fully on" for an old build or the safety valve */
 const char *kai_state_word(int state);            /* "On", "Paused", "Off" */
 
 /* The app's heartbeat (<home>/registry/app-alive: an epoch, every 5 s). The
@@ -583,6 +602,7 @@ int kai_valve_protecting(const kai_valve *v);     /* 1 in PROTECT */
  * the app is missing: private keys and AI logins, plus Kai's own state and
  * agent settings (the never-tier a pause keeps too). */
 int kai_valve_critical(int sw_category);
+int kai_valve_may_soften_rule(const char *rule);
 /* Rolling AUTH response-time window: 12 slots of 5 s, log2-µs histogram.
  * Recording is lock-free (relaxed atomics); percentiles cover the last 60 s. */
 void kai_lat_record(unsigned long long ns, long long now);
@@ -879,7 +899,8 @@ int kai_claude_get_env(const char *key, char *out, size_t n);   /* 1 when set */
 int kai_claude_unset_env(const char *key);
 /* 2.0 ".env: use, not see": Claude Code's CLAUDE_CODE_SHELL_PREFIX = Kai's
  * kai-shell (+ CLAUDE_CODE_DISABLE_FILE_MENTIONS=1). install: 0 set, 2 the
- * user has another prefix (kept; .env stays blocked), -2 kai-shell missing.
+ * user has another prefix (kept; .env stays blocked), -2 kai-shell missing,
+ * -3 missing and Kai's own left-over setting removed.
  * remove (uninstall, before the files): only Kai's own prefix. */
 int kai_envmask_settings_install(void);
 int kai_envmask_settings_remove(void);
@@ -1010,6 +1031,10 @@ int kai_approval_store_decide_endpoint(kai_approval_store *s, const char *dest,
                                        char *why, size_t whylen);
 int kai_approval_store_own_state_exempt(kai_approval_store *s, const char *agent,
                                         const char *path, const char *cwd, const char *rule);
+/* The same for an open() of an existing file or folder (never a symlink), by
+ * the path Endpoint Security gives: already resolved, so no realpath, and a
+ * path this policy doesn't protect is remembered until the policy reloads. */
+int kai_approval_store_protected_open(kai_approval_store *s, const char *path, char *why, size_t whylen);
 int kai_approval_store_protected(kai_approval_store *s, const char *path,
                                  const char *cwd, char *why, size_t whylen);
 /* B2: the user's Keep blocked / Allow rule for (verified identity, dest, op),
@@ -1256,7 +1281,8 @@ enum {
     KAI_SW_GPG, KAI_SW_GIT_HOST, KAI_SW_PKG_REGISTRY, KAI_SW_DEPLOY, KAI_SW_KEYSTORE,
     KAI_SW_BROWSER, KAI_SW_KEYCHAIN, KAI_SW_SHELL_HISTORY,                  /* read-protected */
     KAI_SW_MCP, KAI_SW_PERSISTENCE, KAI_SW_TOOL_CONFIG, KAI_SW_EDITOR_EXT,  /* write-protected */
-    KAI_SW_GIT_HOOK         /* writes inside .git/hooks: recorded, never denied */
+    KAI_SW_GIT_HOOK,        /* writes inside .git/hooks: recorded, never denied */
+    KAI_SW_WALLET           /* crypto wallet files (read-protected) */
 };
 const char *kai_sw_category_word(int c);
 
@@ -1401,10 +1427,10 @@ void kai_seq_clear(kai_seq_state *s);
 
 enum { KAI_TONE_GREY = 0, KAI_TONE_GREEN = 1, KAI_TONE_AMBER = 2 };
 typedef struct {
-    int es_connected, not_permitted, policy_loaded, mode, gap_open, paused;
+    int es_connected, not_permitted, policy_loaded, mode, gap_open, paused, limited;   /* limited: the safety valve */
 } kai_sw_health_in;
 /* "Starting" | "Needs Full Disk Access" | "Off" | "Incomplete: ..." | "Paused"
- * | "Watching" | "Protected". Never "Protected" before a policy is loaded. */
+ * | "Watching" | "Limited" | "Protected". Never "Protected" before a policy is loaded. */
 const char *kai_sw_health_text(const kai_sw_health_in *h, int *tone);
 const char *kai_sw_start_event(int marker_left_running, int previous_starts_last_minute);
 /* Test-only second home for synthetic login files (KAI_SW_TEST_HOME, or the
@@ -1481,6 +1507,7 @@ enum {
     KAI_SWG_DEPLOY, KAI_SWG_AI_LOGIN, KAI_SWG_DOTENV, KAI_SWG_KEYSTORE, KAI_SWG_BROWSER,
     KAI_SWG_KEYCHAIN, KAI_SWG_SHELL_HISTORY, KAI_SWG_AGENT_CONTROL, KAI_SWG_MCP, KAI_SWG_KAI,
     KAI_SWG_PERSISTENCE, KAI_SWG_SHELL_STARTUP, KAI_SWG_TOOL_CONFIG, KAI_SWG_EDITOR_EXT,
+    KAI_SWG_WALLET,
     KAI_SWG_COUNT
 };
 const char *kai_sw_group_key(int g);    /* "ssh", "ai-login", ... (policy word) */

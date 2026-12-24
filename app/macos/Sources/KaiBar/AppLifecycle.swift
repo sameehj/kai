@@ -63,6 +63,9 @@ enum AppLifecycle {
             envMaskNote = "Claude Code already runs its commands through another program (CLAUDE_CODE_SHELL_PREFIX), "
                 + "so Kai can't hide .env values there and keeps .env blocked. Remove that setting to let Claude Code use .env."
             _ = kai_audit("kai", "envmask", "note", "shell_prefix_kept", "Claude Code has another shell prefix: .env stays blocked.")
+        case -3:
+            envMaskNote = "Part of Kai is missing, so .env stays blocked. Claude Code's commands work normally. Reinstall Kai to fix it."
+            _ = kai_audit("kai", "envmask", "note", "shell_prefix_removed", "kai-shell was missing: Kai took its setting out of Claude Code.")
         case -2: envMaskNote = nil   // kai-shell isn't installed (an older package): .env stays blocked
         default:
             envMaskNote = "Kai couldn't add its shell setting to Claude Code's settings, so .env stays blocked."
@@ -178,17 +181,19 @@ enum AppLifecycle {
     }
 }
 
-/// The menu-bar icon's glance at the storage extension's heartbeat: the safety
-/// valve paused itself (or saw no app heartbeat). Read at most every 5 s.
+/// The menu-bar icon's glance at both extensions' heartbeats: an old build is
+/// running, the safety valve limited Files, or Full Disk Access is missing.
+/// Read at most every 5 s.
 enum StorageValveGlance {
     private static var at = Date.distantPast
     private static var cached = false
     static var needsAttention: Bool {
         if Date().timeIntervalSince(at) < 5 { return cached }
         at = Date()
-        let hb = FileManager.default.contents(atPath: "/tmp/kai-storage-health.json")
-        let m = StorageReadiness.measure(storageHealth: hb, networkLevel: -1, hooksOK: nil)
-        cached = m.valve != "protect"
+        cached = ["storage", "network"].contains { w in
+            let t = kai_wall_truth(w)
+            return t != Int32(KAI_WALL_TRUE_OK) && t != Int32(KAI_WALL_TRUE_NONE)
+        }
         return cached
     }
 }

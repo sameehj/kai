@@ -32,6 +32,7 @@ enum StorageGroups {
         ("dotenv", ".env files", false),
         ("keystore", "Key stores", true),
         ("browser", "Browser sessions and passwords", false),
+        ("wallet", "Crypto wallets", false),
         ("shell-history", "Shell history", false),
         ("agent-control", "Agent settings", false),
         ("mcp", "MCP configuration", false),
@@ -196,7 +197,8 @@ enum StorageGroups {
         case "ai-login": return "ai-login"
         case "dotenv", "env-file": return "dotenv"
         case "keystore", "key-store": return "keystore"
-        case "browser", "browser-session": return "browser"
+        case "browser", "browser-session", "browser-data": return "browser"
+        case "wallet", "crypto-wallet": return "wallet"
         case "keychain": return "keychain"
         case "shell-history": return "shell-history"
         case "agent-settings", "agent-control": return "agent-control"
@@ -215,6 +217,7 @@ enum StorageGroups {
         "git-host", "pkg-registry", "deploy", "ai-login", "dotenv", "keystore", "browser", "keychain",
         "shell-history", "agent-settings", "agent-control", "mcp", "kai", "kai-state", "launch-agents",
         "persistence", "shell-startup", "tool-config", "editor-ext", "token-print", "protected-folder",
+        "browser-data", "wallet", "crypto-wallet",
     ]
 
     // MARK: tools that may use a group's files

@@ -1181,6 +1181,62 @@ static void test_sw_groups_3b(void) {
 #undef CLAUDE_BIN
 }
 
+static void test_sw_wallets(void) {
+    printf("storage wall 2.0.0-preview.5: crypto wallets, extension data, Opera, Slack\n");
+#define SUP SWHOME "/Library/Application Support/"
+    static const char *const W[] = {
+        SUP "Exodus/exodus.wallet/seed.seco", SUP "atomic/Local Storage/leveldb/000003.log",
+        SUP "Guarda/Local Storage/leveldb/000003.log", SUP "Coinomi/wallets/a.wallet", SUP "Bitcoin/wallets/w/wallet.dat",
+        SUP "Bitcoin/wallet.dat", SUP "Litecoin/wallet.dat", SUP "Dogecoin/wallet.dat",
+        SWHOME "/Library/Ethereum/keystore/UTC--1", SWHOME "/.ethereum/keystore/UTC--1", SWHOME "/.foundry/keystores/dev",
+        SWHOME "/.config/solana/id.json", SWHOME "/.config/solana/keys/a.json", SWHOME "/.electrum/wallets/default_wallet",
+        SWHOME "/.electrum/testnet/wallets/w", SWHOME "/.sparrow/wallets/a.mv.db",
+        SWHOME "/.walletwasabi/client/Wallets/Wallet0.json", SWHOME "/Monero/wallets/a/a.keys", SWHOME "/.bitcoin/wallet.dat"};
+    for (size_t i = 0; i < sizeof W / sizeof W[0]; i++) {
+        kai_sw_decision d = RAWR(AG, W[i], RD);
+        CHECK(DENIED(d) && d.category == KAI_SW_WALLET, W[i]);
+        CHECK(DENIED(RAWR(IND, W[i], RD)) && DENIED(RAWR(AG, W[i], WR)), "wallet: unattributed reads and agent writes denied");
+        CHECK(RAWR(VER, W[i], RD).verdict == KAI_SW_ALLOW_RECORD, "wallet: the person's own read is recorded, not stopped");
+    }
+    kai_sw_decision d = RAWR(AG, W[0], RD);
+    CHECK(strstr(d.text, "tried to read your crypto wallet. Kai stopped it."), "wallet: plain words");
+    CHECK(CAT(SWHOME "/.config/solana/cli/config.yml", 0) == 0 && CAT(SUP "Exodus/window-state.json", 0) == 0 &&
+          CAT("/work/app/wallet.json", 0) == 0, "wallet: settings and project files are not wallets");
+#define APP(attr, exe, sid, team, path) SUBJ(attr, exe, sid, team, 1, 0, NULL, path, RD, 0, -1)
+    CHECK(ALLOWED(APP(IND, "/Applications/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: its own app");
+    CHECK(DENIED(APP(IND, "/Applications/Exodus.app/Contents/MacOS/Exodus", "exodus", "", W[0])), "wallet: an app with no team is not it");
+    CHECK(DENIED(APP(IND, "/tmp/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: a copy elsewhere is not it");
+    CHECK(DENIED(APP(IND, "/Applications/Electrum.app/Contents/MacOS/x", "e", "TEAMID1234", W[0])), "wallet: another wallet's app is not it");
+    CHECK(DENIED(APP(AG, "/Applications/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: its app, run by an agent");
+    CHECK(ALLOWED(BREW(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", W[11], RD)) &&
+          ALLOWED(BREW(AG, SWHOME "/.foundry/bin/cast", W[10], RD)), "wallet: solana and cast use their own keys");
+    CHECK(DENIED(BREW(AG, "/work/app/solana", W[11], RD)), "wallet: a program named solana in a project is not it");
+    CHECK(kai_sw_group_from_key("wallet") == KAI_SWG_WALLET && kai_sw_group_of(KAI_SW_WALLET) == KAI_SWG_WALLET &&
+          kai_valve_critical(KAI_SW_WALLET), "wallet: its own group, blocked on a busy Mac too");
+    CHECK(ALLOWED(SUBJ(AG, "/usr/bin/x", "", "", 0, 0, NULL, W[0], RD, 1u << KAI_SWG_WALLET, -1)), "wallet: the person can switch the group off");
+    kai_sw_class kc;
+    CHECK(kai_sw_rename_source_protected(SWHOME, SUP "Exodus", 0, &kc), "wallet: its folder can't be moved away");
+    /* what browser extensions store (MetaMask, Phantom), Opera, Slack */
+    static const char *const X[] = {
+        SUP "Google/Chrome/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/000003.log",
+        SUP "Google/Chrome/Profile 1/IndexedDB/chrome-extension_abc_0.indexeddb.leveldb/000003.log",
+        SUP "BraveSoftware/Brave-Browser/Default/Sync Extension Settings/abc/1.log",
+        SUP "Firefox/Profiles/a.default/storage/default/moz-extension+++1/idb/1.sqlite",
+        SUP "com.operasoftware.Opera/Default/Cookies", SUP "com.operasoftware.OperaGX/Login Data",
+        SUP "Slack/Cookies", SUP "Slack/Local Storage/leveldb/000003.log"};
+    for (size_t i = 0; i < sizeof X / sizeof X[0]; i++) {
+        d = RAWR(AG, X[i], RD);
+        CHECK(DENIED(d) && d.category == KAI_SW_BROWSER, X[i]);
+    }
+    CHECK(CAT(SUP "Google/Chrome/Default/IndexedDB/https_app.example.com_0/1.log", 0) == 0, "a web page's own data: not protected");
+    CHECK(ALLOWED(APP(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", X[0])),
+          "extension data: Chrome itself");
+    CHECK(ALLOWED(APP(IND, "/Applications/Opera.app/Contents/MacOS/Opera", "com.operasoftware.Opera", "TEAMID1234", X[4])), "Opera itself");
+    CHECK(ALLOWED(APP(IND, "/Applications/Slack.app/Contents/MacOS/Slack", "com.tinyspeck.slackmacgap", "TEAMID1234", X[6])) &&
+          DENIED(APP(IND, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.Chrome", "EQHXZ8M8AV", X[6])),
+          "Slack itself, and no browser");
+}
+
 static void test_sw_groups_off(void) {
     printf("storage wall 2.0: groups (switch off, locked)\n");
     for (int g = 0; g < KAI_SWG_COUNT; g++) {
@@ -1601,7 +1657,7 @@ static void test_sw_failsafe_and_health(void) {
     CHECK(kai_seq_observe(&s, 2, 105) == 0 && !s.gap_open, "numbering restarted (new client): no gap");
     CHECK(kai_seq_observe(&s, 3, 106) == 0, "then consecutive again");
     int tone = -1;
-    kai_sw_health_in h = {1, 0, 0, KAI_STORAGE_BLOCK, 0, 0};
+    kai_sw_health_in h = {1, 0, 0, KAI_STORAGE_BLOCK, 0, 0, 0};
     CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Starting"), "no policy: Starting, never Protected");
     h.policy_loaded = 1; h.es_connected = 0;
     CHECK(!strcmp(kai_sw_health_text(&h, &tone), "Starting"), "not connected: Starting");
@@ -1905,8 +1961,15 @@ static void test_safety_valve(void) {
           kai_valve_critical(KAI_SW_GPG), "private keys and AI logins stay denied while degraded");
     CHECK(kai_valve_critical(KAI_SW_KAI_STATE) && kai_valve_critical(KAI_SW_AGENT_SETTINGS), "Kai's state and agent settings too");
     CHECK(kai_valve_critical(KAI_SW_DOTENV), "preview.4: .env stays denied on a busy Mac (values were shown)");
-    CHECK(!kai_valve_critical(KAI_SW_CLOUD) && !kai_valve_critical(KAI_SW_BROWSER),
-          "cloud keys, browser data: Record only while degraded");
+    static const int SECRETS[] = {KAI_SW_SSH_KEY, KAI_SW_CLOUD, KAI_SW_KUBE, KAI_SW_DOTENV, KAI_SW_AI_LOGIN, KAI_SW_GPG, KAI_SW_GIT_HOST,
+                                  KAI_SW_PKG_REGISTRY, KAI_SW_DEPLOY, KAI_SW_KEYSTORE, KAI_SW_BROWSER, KAI_SW_KEYCHAIN, KAI_SW_SHELL_HISTORY,
+                                  KAI_SW_ANCESTOR};
+    for (size_t i = 0; i < sizeof SECRETS / sizeof SECRETS[0]; i++)
+        CHECK(kai_valve_critical(SECRETS[i]), kai_sw_category_word(SECRETS[i]));
+    CHECK(!kai_valve_critical(KAI_SW_SHELL_RC) && !kai_valve_critical(KAI_SW_TOOL_CONFIG) && !kai_valve_critical(KAI_SW_LAUNCH_AGENTS),
+          "startup files and tool settings: Record only while degraded");
+    CHECK(kai_valve_may_soften_rule("persistence") && kai_valve_may_soften_rule("trust-store") && !kai_valve_may_soften_rule("~/my-file"),
+          "a file named by the person's rules stays blocked");
     /* latency window */
     kai_lat_reset();
     long long n = 5000000;
@@ -2065,6 +2128,7 @@ int main(void) {
     test_sw_groups_3a();
     test_sw_groups_3b();
     test_sw_groups_off();
+    test_sw_wallets();
     test_sw_taint();
     test_sw_token_print();
     test_sw_failsafe_and_health();

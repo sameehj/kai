@@ -961,6 +961,13 @@ int kai_path_protected_as(const kai_policy *p, const char *agent, const char *pa
     return 1;
 }
 
+/* preview.5: may the safety valve turn this rule's stop into a record? Only
+ * trust settings and login items: a file the user or Kai's policy names may
+ * hold a secret, so it stays blocked. */
+int kai_valve_may_soften_rule(const char *rule) {
+    return kai_rule_is_trust_store(rule) || kai_rule_is_persistence(rule);
+}
+
 kai_override_tier_t kai_override_tier(const char *rule) {
     if (kai_rule_is_kai_home(rule) || kai_rule_is_builtin(rule)) return KAI_TIER_NEVER;
     if (rule_is_secret_class(rule)) return KAI_TIER_BREAKGLASS;  /* keys / credentials */
@@ -1051,6 +1058,18 @@ int kai_path_protected(const kai_policy *p, const char *path, const char *cwd,
     if (!hit) hit = path_protected_norm(p, rv, why, whylen);
     else free(rv);
     return hit;
+}
+
+/* The same check for a path the kernel has already resolved: an existing file
+ * or folder (never a symlink) as Endpoint Security names it. There is nothing
+ * left to resolve, so no realpath. */
+int kai_path_protected_resolved(const kai_policy *p, const char *path, char *why, size_t whylen) {
+    if (why && whylen) why[0] = '\0';
+    if (!p || !path) return 0;
+    if (path[0] != '/' || !strncmp(path, "/System/Volumes/", 16))   /* not a plain resolved name */
+        return kai_path_protected(p, path, NULL, why, whylen);
+    char *np = kai_normalize_path(path, NULL);
+    return np ? path_protected_norm(p, np, why, whylen) : 0;
 }
 
 /* Takes ownership of np. */

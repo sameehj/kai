@@ -1,6 +1,19 @@
 # Changelog
 
-## 2.0.0-preview.4 (unreleased)
+## 2.0.0-preview.5 (unreleased)
+
+Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Includes previews 2, 3 and 4 (none was published). Files extension build 52, Internet extension build 34.
+
+- **Kai updates both extensions itself** when it opens after an update, only where that protection is on, and confirms it from the running extension's own heartbeat (which now carries its build).
+- **Honest status:** never "On" or "Protected" while an old build runs or the safety valve is recording only.
+- **The safety valve never drops the blocking of a secret,** only checks of files without secrets.
+- **Much less CPU:** an agent opening files 59.9 → about 5 µs per event; no check removed.
+- **Crypto wallets are protected:** Exodus, Atomic, Guarda, Coinomi, Electrum, Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry keystores, Solana keys, and what browser extensions such as MetaMask and Phantom store. Also Opera's logins and Slack's session. Their own apps keep working. One new group in Settings: Crypto wallets.
+- **Removing Kai no longer breaks Claude Code:** uninstall keeps one small pass-through script for open sessions, and Kai removes its own left-over setting when that script is missing.
+- **A free check** for secrets in saved chats: https://sameehj.github.io/kai/check.sh
+- **Fixed:** the Internet extension's bundled version could be read from the Files extension; the Full Disk Access page opened when access was already there.
+
+## 2.0.0-preview.4 (not published; it ships in 2.0.0-preview.5)
 
 Notes: [docs/release/2.0.0-preview.4.md](docs/release/2.0.0-preview.4.md). Includes preview.2 and preview.3 (neither was published). Storage extension build 51.
 
@@ -10,7 +23,7 @@ Notes: [docs/release/2.0.0-preview.4.md](docs/release/2.0.0-preview.4.md). Inclu
 - **The agent is told once** what was stopped and what to do instead (Claude Code's failed commands, Codex, Cursor, `kai run`).
 - **Plain wording:** "Codex tried to change its own configuration. Kai stopped it."
 
-## 2.0.0-preview.3 (not published; it ships in 2.0.0-preview.4)
+## 2.0.0-preview.3 (not published; it ships in 2.0.0-preview.5)
 
 Notes: [docs/release/2.0.0-preview.3.md](docs/release/2.0.0-preview.3.md). Includes 2.0.0-preview.2's fixes (preview.2 wasn't published).
 

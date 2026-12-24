@@ -71,7 +71,7 @@ func st(_ word: String, who: String = "Claude Code", op: String = "read", rule: 
     """)
 }
 let expect: [(String, StopReason)] = [
-    ("browser", .browserSession), ("token-print", .tokenPrint), ("persistence", .loginItem), ("launch-agents", .loginItem),
+    ("browser", .browserSession), ("crypto-wallet", .cryptoWallet), ("token-print", .tokenPrint), ("persistence", .loginItem), ("launch-agents", .loginItem),
     ("tool-config", .toolConfig), ("shell-history", .shellHistory), ("ai-login", .aiLogin), ("ssh-key", .privateKey),
     ("gpg", .gpgKey), ("keychain", .keychain), ("git-host", .gitHostLogin), ("pkg-registry", .packageToken),
     ("deploy", .deployLogin), ("keystore", .keyStore), ("mcp", .mcpConfig), ("editor-ext", .editorExtension),
@@ -158,7 +158,7 @@ check(grp(g4, "deploy")?.state == .off && grp(g4, "gpg")?.locked == true, "JSON 
 check(StorageGroups.parseList("") == nil, "empty output: nil (unknown)")
 check(StorageGroups.parseList("kai: unknown command 'storage'\nusage: kai <command>") == nil, "missing command: nil (unknown)")
 let unk = StorageGroups.unknownList
-check(unk.count == 19 && unk.allSatisfy { $0.state == .unknown }, "failure: all 19 groups (keychain retired) shown, every state unknown")
+check(unk.count == 20 && unk.allSatisfy { $0.state == .unknown }, "failure: all 20 groups (keychain retired) shown, every state unknown")
 check(unk.filter(\.locked).map(\.key).sorted() == ["ai-login", "gpg", "kai", "keystore", "ssh"], "the five locked groups")
 check(StorageGroups.toggleArgs("git-host", on: false) == ["storage", "group", "git-host", "off"], "toggle runs kai storage group <key> off")
 check(StorageGroups.listArgs == ["storage", "group", "list"], "refresh runs kai storage group list")
@@ -170,13 +170,13 @@ check(QuitSheetText.body == "Your agents won't be checked until you open Kai aga
 check(QuitSheetText.buttons == ["Pause for 15 minutes", "Quit and Turn Off", "Cancel"], "quit sheet buttons, Pause first (default)")
 check(!AppLifecycleText.loginItemsOff.isEmpty && AppLifecycleText.loginItemsOff.contains("Login Items"), "Repair names Login Items")
 var deg = all; deg.valve = "degraded"
-check(StorageReadiness.evaluate(deg).header == "Storage protection paused itself to keep your Mac fast. Your keys and AI logins are still protected.",
+check(StorageReadiness.evaluate(deg).header == "Files protection is limited while your Mac is busy. Your secrets are still blocked; some other checks only record.",
       "valve degraded: the amber header, exactly")
 check(!StorageReadiness.isProtectedHeader(StorageReadiness.evaluate(deg).header), "degraded is never the protected header")
 var stuck = all; stuck.valve = "stuck"
-check(StorageReadiness.evaluate(stuck).header.hasSuffix("open Repair."), "three degrades today: points to Repair")
+check(StorageReadiness.evaluate(stuck).header == StorageReadiness.stuckHeader, "three degrades today: says it lasts until tomorrow")
 var gone = all; gone.appMissing = true
-check(StorageReadiness.evaluate(gone).header == StorageReadiness.degradedHeader, "app missing: keys and AI logins only")
+check(StorageReadiness.evaluate(gone).header == StorageReadiness.degradedHeader, "app missing: secrets only")
 var degGap = deg; degGap.fullDiskAccess = false
 check(StorageReadiness.evaluate(degGap).header.hasPrefix("Storage protection isn't active"), "a real gap wins over the valve")
 let hb = """

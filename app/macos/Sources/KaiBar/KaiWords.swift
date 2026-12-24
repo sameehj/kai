@@ -133,6 +133,7 @@ enum StopReason: String, CaseIterable, Equatable {
     case keychain = "Keychain file"
     case mcpConfig = "MCP configuration"
     case editorExtension = "editor extension"
+    case cryptoWallet = "crypto wallet"
 
     /// "looked like a private key" (found in content: a prompt, a command, an
     /// MCP call, a file's text), else what the file is ("your .env file").
@@ -185,6 +186,7 @@ enum StopReason: String, CaseIterable, Equatable {
         case "shell-startup": return .shellStartup
         case "tool-config": return .toolConfig
         case "editor-ext": return .editorExtension
+        case "wallet": return .cryptoWallet
         default: return nil
         }
     }

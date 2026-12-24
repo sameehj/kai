@@ -174,8 +174,9 @@ Decisions are unit-tested (`make test`); the live rows are in `docs/release/2.0.
 | Pause Kai, `storage log` or `storage off`, a group switched off | Open by choice. Locked groups (AI logins, private keys, Kai's files) can't be switched off. |
 | Kai is **Off** (Quit and Turn Off, or Uninstall) | **Open by choice**: the storage extension, the network filter and the hooks allow everything and record nothing. Only the installed app sets Off, after owner authentication; the marker is signed with the approval key, so a hand-written file is not Off. A missing app is never Off. |
 | Kai's app crashed or was killed | Closed: launchd reopens it within seconds (LaunchAgent, `KeepAlive` SuccessfulExit=false) and the extensions keep enforcing meanwhile. |
-| Kai's app isn't running for 30 s (reopening failed, or Kai is switched off in Login Items) | **Partly open**: private keys, AI logins, Kai's files and agent settings stay denied; everything else is recorded only until the app returns. Repair says when Login Items has Kai switched off. |
-| The safety valve fired (a missed deadline, p99 over 5 ms or CPU over 25% for 60 s) | **Partly open for 10 minutes**, then Protect again; after three in a day, for the rest of the day. Same critical files stay denied. Each degrade is recorded with its numbers. |
+| Kai's app isn't running for 30 s (reopening failed, or Kai is switched off in Login Items) | **Partly open**: every secret (`.env`, private keys, cloud, GitHub, package, browser and AI logins, shell history), Kai's files and agent settings stay denied; startup files, login items, tool settings and trust settings are recorded only until the app returns. Repair says when Login Items has Kai switched off. |
+| An older build of an extension is still running after an update | That build's own rules apply; every status says so ("Updating", "Restart your Mac to finish updating", "Needs approval"), never "On". Kai asks macOS to replace it when it opens. |
+| The safety valve fired (a missed deadline, p99 over 5 ms or CPU over 25% for 60 s) | **Partly open for 10 minutes**, then Protect again; after three in a day, for the rest of the day. The same files stay denied: no secret is ever recorded only. Each degrade is recorded with its numbers. |
 | An agent signals Kai's app (`kill`, `pkill Kai`) | The app reopens (SIGTERM exits non-zero, SIGKILL is a crash to launchd); protection never drops. Denying the signal itself (`ES_EVENT_TYPE_AUTH_SIGNAL`) is planned for the next preview. |
 | An agent unloads Kai's LaunchAgent (`launchctl bootout`) and then kills the app | **Partly open** as "app missing" above, until the next login. Blocking that is planned for the next preview. |
 | Opened from Finder while launchd can't start Kai's job (right after an update) | Kai runs outside launchd until the next login, so a crash then isn't reopened (falls to "app missing"). |
@@ -241,7 +242,7 @@ Added by hand for 2.0.0-preview.3 (the escape suite can't regenerate this file f
 
 ## False stops and a busy Mac (2.0.0-preview.4)
 
-Added by hand. Decisions are unit-tested (`tests/preview4_tests.c`, `tests/hooks/run_stop_note_tests.sh`, `tests/mask/`); the live rows come from `scripts/test/live-preview4.sh`.
+Added by hand. Decisions are unit-tested (`tests/preview4_tests.c`, `tests/hooks/run_stop_note_tests.sh`, `tests/mask/`); the live rows come from `scripts/test/live-preview5.sh`.
 
 | What | Result |
 |---|---|
