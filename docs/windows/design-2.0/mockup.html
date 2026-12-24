@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial -->
+<!-- A mockup for docs/windows/DESIGN-2.0.md, not the app. Every name and number is made up. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Kai for Windows 2.0: mockup</title>
+<style>
+  .light { --ink:#FBFBFD; --side:#F2F3F7; --surface:#FFF; --raised:#EEEFF6; --border:#E2E4EB; --text:#242532; --soft:#4A4D5C; --muted:#666A7A; --amber:#8F5F1C; --tealtext:#0D7F75; }
+  .dark { --ink:#111218; --side:#161821; --surface:#1A1C25; --raised:#262935; --border:#30323E; --text:#F4F3F7; --soft:#C9CCD3; --muted:#989BA9; --amber:#E4AE66; --tealtext:#25C7B8; }
+  * { box-sizing:border-box; margin:0; }
+  body { font:13px/1.45 "Segoe UI Variable Text","Segoe UI",sans-serif; }
+  .theme { background:var(--ink); color:var(--text); padding:28px; display:flex; gap:28px; align-items:flex-start; width:1520px; }
+  .cap { font-size:12px; color:var(--muted); margin-bottom:8px; }
+  .win { border:1px solid var(--border); border-radius:8px; background:var(--ink); overflow:hidden; }
+  .tray { width:384px; padding:16px; display:grid; gap:12px; }
+  .brand { font-weight:600; font-size:15px; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:14px; }
+  h2 { font-size:15px; font-weight:600; line-height:1.3; } h3 { font-size:14px; font-weight:600; }
+  .soft { color:var(--soft); } .muted { color:var(--muted); } .amber { color:var(--amber); } .state { color:var(--tealtext); font-weight:600; }
+  .btn { font:inherit; white-space:nowrap; flex:none; font-weight:600; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:5px; padding:6px 14px; }
+  .main { background:#25C7B8; border-color:#25C7B8; color:#0B1F1D; }
+  .row { display:flex; gap:8px; align-items:center; } .between { justify-content:space-between; }
+  .sess { background:var(--raised); border-radius:6px; padding:8px 10px; }
+  .toast { width:384px; padding:14px; margin-top:20px; }
+  .set { width:640px; display:grid; grid-template-columns:128px 1fr; }
+  .nav { background:var(--side); padding:16px 10px; display:flex; flex-direction:column; gap:4px; }
+  .nav span { padding:6px 10px; border-radius:5px; } .nav .on { background:var(--raised); font-weight:600; }
+  .page { padding:18px; display:grid; gap:12px; }
+  .tabs { display:flex; gap:20px; border-bottom:1px solid var(--border); } .tabs span { padding:0 0 8px; color:var(--muted); } .tabs .on { color:var(--text); font-weight:600; border-bottom:2px solid #25C7B8; }
+  .sw { width:40px; height:20px; border-radius:10px; background:#25C7B8; position:relative; flex:none; } .sw::after { content:""; position:absolute; right:4px; top:4px; width:12px; height:12px; border-radius:6px; background:#0B1F1D; }
+  .top { align-items:flex-start; }
+</style>
+<body>
+<script>
+const theme = t => `<div class="theme ${t}">
+ <div><div class="cap">Tray window</div>
+  <div class="win tray">
+   <div class="brand">Kai</div>
+   <div class="card"><h2>Checking your agents</h2>
+    <div class="soft">Commands: Checked · Files: Watching · Internet: Recording</div>
+    <div class="muted">Today: 14 values hidden · 2 stopped</div>
+    <div class="muted">Claude Code · Codex · Cursor</div></div>
+   <div class="card"><h3>Codex tried to read your AWS credentials. Kai stopped it. (3 times)</h3>
+    <div class="row" style="margin-top:10px"><button class="btn">Keep blocked</button><button class="btn">Allow once</button></div></div>
+   <div class="sess row between"><div><b>Claude Code · acme-web</b><div class="muted">Editing Pricing.tsx · now</div></div><span class="state">Working</span></div>
+   <div class="sess row between"><div><b>Codex · api-server</b><div class="muted">Running pytest · 2 min</div></div><span class="state">Working</span></div>
+   <button class="btn main">Open Kai</button>
+   <div class="row between muted"><span>Pause…</span><span>Settings</span><span>Quit</span></div>
+  </div></div>
+ <div><div class="cap">The same card with a problem</div>
+  <div class="win tray"><div class="card"><h2>Checking your agents</h2>
+   <div class="soft">Commands: Checked · Internet: Recording</div>
+   <div class="row between" style="margin:6px 0"><span class="amber">Files: Watching stopped</span><button class="btn">Fix</button></div>
+   <div class="muted">Today: 14 values hidden · 2 stopped</div></div></div>
+  <div class="cap" style="margin-top:20px">Notification (Kai Watch)</div>
+  <div class="win toast"><b>Kai</b><div style="margin-top:4px">Python opened your SSH key while Claude Code was running it. Kai can't block this on Windows yet. If you didn't expect it, replace the key.</div>
+   <div class="row" style="margin-top:10px"><button class="btn">Show in Activity</button></div></div></div>
+ <div><div class="cap">Settings</div>
+  <div class="win set"><div class="nav"><span class="brand">Kai</span><span>Now</span><span>Activity</span><span>Ask Kai</span><span class="on">Settings</span></div>
+  <div class="page"><div class="tabs"><span class="on">Protection</span><span>Agents</span><span>General</span></div>
+   <div class="card row between top"><div><h3>Commands</h3><div class="muted">Kai checks what your agents ask to read and run, and stops it when it touches your keys or passwords.</div><div class="state">Checked</div></div><div class="sw"></div></div>
+   <div class="card row between top"><div><h3>Files</h3><div class="muted">Kai tells you when a program your agent runs opens a key or a login. It can't block this on Windows yet.</div><div class="state">Watching</div></div><div class="sw"></div></div>
+   <div class="card row between top"><div><h3>Internet</h3><div class="muted">Kai records where your agents connect. It doesn't read or block traffic.</div><div class="state">Recording</div></div><div class="sw"></div></div>
+   <div class="card"><h3>Blocked websites</h3><div class="muted">Kai stops agents' commands and fetches that name these sites. No sites yet.</div></div>
+   <div class="card row between"><div><h3>Your protected items</h3><div class="muted">2 added · 1 exception</div></div><button class="btn">Edit</button></div>
+   <div class="card row between"><div><h3>What Kai can't do on Windows</h3><div class="muted">A script can still open your files, and a command run without <b>kai run</b> in Codex or Cursor can print a value.</div></div><button class="btn">All limits</button></div>
+  </div></div></div>
+</div>`;
+document.body.innerHTML = theme("light") + theme("dark");
+</script>
+</body>
+</html>
