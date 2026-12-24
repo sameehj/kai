@@ -17,10 +17,11 @@ description: Kai helps you see and control what AI coding agents can access and 
 </section>
 <section class="section" id="check">
   <div class="wrap example">
-    <div><div class="eyebrow">Free check · no install</div><h2>What secrets are sitting in your AI agents' chats?</h2><p>Check Claude Code, Codex and Cursor. It only reads, and nothing leaves your computer. It says which ones and in which chats, and never prints a whole secret. macOS and Linux.</p><p>It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.</p><a class="btn btn-secondary" href="{{ '/check.sh' | relative_url }}">Read the script →</a></div>
-    <div class="terminal"><div class="term-top"><i></i><i></i><i></i></div><pre><span class="term-lime">curl</span> -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh
-<span class="term-lime">less</span> kai-check.sh   <span class="term-muted"># read it first</span>
-<span class="term-lime">sh</span> kai-check.sh
+    <div><div class="eyebrow">Free check · no install</div><h2>What secrets are sitting in your AI agents' chats?</h2><p>Claude Code, Codex, Cursor, Pi, OpenCode, Gemini CLI, Goose, Ollama, LM Studio and llama.cpp's web page. One command, no install. It only reads, nothing leaves your computer, and it shows counts only. macOS and Linux.</p><p>It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.</p><a class="btn btn-secondary" href="{{ '/check.sh' | relative_url }}">Read the script →</a></div>
+    <div class="terminal"><div class="term-top"><i></i><i></i><i></i></div><pre><span class="term-lime">curl</span> -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh &amp;&amp; <span class="term-lime">sh</span> kai-check.sh
+
+<span class="term-muted"># Which ones, and in which chats (just for you)</span>
+<span class="term-lime">sh</span> kai-check.sh --details
 <span class="term-muted"># Don't take our word for it: have macOS block the network</span>
 <span class="term-lime">sandbox-exec</span> -p '(version 1)(allow default)(deny network*)' sh kai-check.sh</pre></div>
   </div>
