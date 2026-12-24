@@ -40,7 +40,13 @@ Find out now. You don't need to install Kai.
 curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh && sh kai-check.sh
 ```
 
-It looks through the chats that Claude Code, Codex and Cursor saved on your computer (macOS and Linux). It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
+On Windows, in PowerShell (needs [Git for Windows](https://git-scm.com/download/win), and Python for chats kept in a database, such as Cursor's):
+
+```powershell
+curl.exe -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh; & "C:\Program Files\Git\bin\bash.exe" kai-check.sh
+```
+
+It looks through the chats that Claude Code, Codex and Cursor saved on your computer (macOS, Linux and Windows). It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
 
 ```text
 2 secrets in your AI agents' saved chats, in plain text
@@ -104,6 +110,8 @@ Your agent sees:   DATABASE_URL=<kai-hidden:DATABASE_URL>
 1. **[Download Kai](https://github.com/sameehj/kai/releases/latest)** and open the `.pkg`.
 2. **Open Kai.** It connects the agents it finds. Turn on **Files** and **Internet**.
 3. **Approve what macOS asks for.** It may ask you to restart.
+
+**Windows 10/11:** a preview (hooks, Kai Watch and the app; no blocking at the system level): [docs/windows/README.md](docs/windows/README.md).
 
 In Codex, also run `/hooks` once and trust Kai's. Restart any agent sessions that are already open.
 

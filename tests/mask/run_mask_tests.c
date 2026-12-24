@@ -14,7 +14,7 @@ static int fails = 0, checks = 0;
 #define CHECK(c, msg) do { checks++; if (c) printf("  ok   %s\n", msg); else { fails++; printf("  FAIL %s\n", msg); } } while (0)
 
 static void put(const char *path, const char *text) {
-    FILE *f = fopen(path, "w");
+    FILE *f = fopen(path, "wb");
     if (f) { fputs(text, f); fclose(f); }
 }
 static char *slurp(const char *path) {
@@ -226,6 +226,7 @@ int main(void) {
     kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
     CHECK(d.verdict == KAI_SW_DENY, "kai-mask without --env-add for that file can't write a .env");
     s.mask_root = 0;
+#ifndef _WIN32   /* the Mac's Files extension asks this, with its own '/' paths */
     {
         char d1[] = "/tmp/kai-envadd-XXXXXX";
         if (mkdtemp(d1)) {
@@ -244,6 +245,7 @@ int main(void) {
             rmdir(d1);
         }
     }
+#endif
     kai_sw_decide(&s, home, "/Users/kaitest/proj/.env", KAI_SW_OP_WRITE, 0, &d);
     CHECK(d.verdict == KAI_SW_DENY, "...but never writes it");
     kai_sw_decide(&s, home, "/Users/kaitest/.ssh/id_ed25519", KAI_SW_OP_READ, 0, &d);

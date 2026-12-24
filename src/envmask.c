@@ -12,6 +12,7 @@
  */
 #include "kai.h"
 #include "internal.h"
+#include "platform.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -79,6 +80,16 @@ int kai_mask_is_env_file(const char *base) {
     b = b ? b + 1 : base;
     const char *name = kai_mask_env_name();
     size_t n = strlen(name);
+    if (kai_plat_is_windows()) {   /* '\\', any letter case, ".env.", ".env::$DATA": all open .env */
+        const char *bs = strrchr(b, '\\');
+        if (bs) b = bs + 1;
+        char c[300];
+        if (strlen(b) >= sizeof c) return 0;
+        kai_strlcpy(c, b, sizeof c);
+        kai_plat_fix_component(c);
+        if (strcasecmp(c, name) != 0 && !(strncasecmp(c, name, n) == 0 && c[n] == '.')) return 0;
+        return !kai_mask_is_example(c);
+    }
     if (strcmp(b, name) != 0 && !(strncmp(b, name, n) == 0 && b[n] == '.')) return 0;
     return !kai_mask_is_example(b);
 }
@@ -223,14 +234,34 @@ static int url_password(const char *v, size_t *off, size_t *len) {
     return 1;
 }
 
+/* Windows: programs that write UTF-16 (cmd /u, wsl.exe) would otherwise print
+ * a value the byte patterns miss. ASCII values only (tokens and passwords). */
+static void add_utf16(kai_mask *m, const char *name, const char *v) {
+    size_t n = strlen(v);
+    char *o = malloc(n * 2 + 1);
+    if (!o) return;
+    size_t i = 0;
+    for (; i < n && (unsigned char)v[i] < 0x80; i++) { o[i * 2] = v[i]; o[i * 2 + 1] = '\0'; }
+    if (i == n) add_raw(m, name, o, n * 2);
+    memset(o, 0, n * 2 + 1);
+    free(o);
+}
+
 int kai_mask_add(kai_mask *m, const char *name, const char *value) {
     if (!m || !value || kai_mask_safe_value(value)) return 0;
     size_t before = m->np;
     size_t off, len;
     if (url_password(value, &off, &len) && len >= KAI_MASK_MIN) {
         char *pw = strndup(value + off, len);
-        if (pw) { add_raw(m, name, pw, len); add_url_encoded(m, name, pw); memset(pw, 0, len); free(pw); }
+        if (pw) {
+            add_raw(m, name, pw, len);
+            add_url_encoded(m, name, pw);
+            if (kai_plat_is_windows()) add_utf16(m, name, pw);
+            memset(pw, 0, len);
+            free(pw);
+        }
     }
+    if (kai_plat_is_windows() && strlen(value) >= KAI_MASK_MIN) add_utf16(m, name, value);
     add_raw(m, name, value, strlen(value));
     add_json_escaped(m, name, value);
     add_url_encoded(m, name, value);
@@ -292,6 +323,8 @@ static int next_assign(const char *s, const char **next, char *name, size_t nn, 
     *value = NULL;
     while (*s) {
         const char *line = s;
+        /* a UTF-8 byte-order mark (Notepad, PowerShell) isn't part of the name */
+        if (!strncmp(s, "\xEF\xBB\xBF", 3)) s += 3;
         while (*s == ' ' || *s == '\t') s++;
         if (*s == '#' || *s == '\n' || *s == '\r') { s = strchr(s, '\n'); s = s ? s + 1 : line + strlen(line); continue; }
         if (!strncmp(s, "export ", 7)) s += 7;
@@ -348,6 +381,32 @@ static int next_assign(const char *s, const char **next, char *name, size_t nn, 
     return 0;
 }
 
+/* UTF-16 with a byte-order mark (what `>` writes in Windows PowerShell) as
+ * UTF-8. The buffer is never smaller than the file: callers wipe st_size bytes. */
+static int is_utf16(const char *b, size_t n) {
+    return n >= 2 && ((unsigned char)b[0] == 0xFF ? (unsigned char)b[1] == 0xFE
+                                                  : (unsigned char)b[0] == 0xFE && (unsigned char)b[1] == 0xFF);
+}
+static char *from_utf16(const char *b, size_t n, size_t cap) {
+    int be = (unsigned char)b[0] == 0xFE;
+    size_t need = n * 2 + 4;
+    char *o = calloc(1, need > cap ? need : cap);
+    if (!o) return NULL;
+    size_t k = 0;
+#define U16(i) ((unsigned)(unsigned char)b[(i) + (be ? 0 : 1)] << 8 | (unsigned char)b[(i) + (be ? 1 : 0)])
+    for (size_t i = 2; i + 1 < n; i += 2) {
+        unsigned long c = U16(i);
+        if (c >= 0xD800 && c < 0xDC00 && i + 3 < n) { c = 0x10000 + ((c - 0xD800) << 10) + (U16(i + 2) - 0xDC00); i += 2; }
+        if (!c) continue;
+        if (c < 0x80) o[k++] = (char)c;
+        else if (c < 0x800) { o[k++] = (char)(0xC0 | c >> 6); o[k++] = (char)(0x80 | (c & 63)); }
+        else if (c < 0x10000) { o[k++] = (char)(0xE0 | c >> 12); o[k++] = (char)(0x80 | (c >> 6 & 63)); o[k++] = (char)(0x80 | (c & 63)); }
+        else { o[k++] = (char)(0xF0 | (c >> 18 & 7)); o[k++] = (char)(0x80 | (c >> 12 & 63)); o[k++] = (char)(0x80 | (c >> 6 & 63)); o[k++] = (char)(0x80 | (c & 63)); }
+    }
+#undef U16
+    return o;
+}
+
 static char *read_file(const char *path, size_t max) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -356,6 +415,12 @@ static char *read_file(const char *path, size_t max) {
     fclose(f);
     if (!b) return NULL;
     b[n] = '\0';
+    if (is_utf16(b, n)) {
+        char *u = from_utf16(b, n, max + 1);
+        memset(b, 0, n);
+        free(b);
+        return u;
+    }
     return b;
 }
 
@@ -769,6 +834,11 @@ int kai_env_add(const char *path, const char *name, const char *value, char *msg
     mode_t mode = 0600;
     if (stat(path, &st) == 0) {
         if (!S_ISREG(st.st_mode) || st.st_size > (4 << 20)) { MSG("not a regular file"); return -1; }
+        FILE *bf = fopen(path, "rb");
+        char bom[2];
+        int u16 = bf && fread(bom, 1, 2, bf) == 2 && is_utf16(bom, 2);
+        if (bf) fclose(bf);
+        if (u16) { MSG("the file is UTF-16, which most programs can't load; ask the user to save it as UTF-8"); return -1; }
         text = read_file(path, (size_t)st.st_size);
         if (!text) { MSG("can't read the file"); return -1; }
         n = (size_t)st.st_size;

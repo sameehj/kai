@@ -17,24 +17,16 @@
 #include "kai.h"
 #include "internal.h"
 #include "cJSON.h"
+#include "maskrun.h"
+#include "platform.h"
 
-#include <errno.h>
-#include <signal.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #define KAI_SHELL_PATH "/usr/local/libexec/kai-shell"
-#define KAI_MASK_PATH "/usr/local/libexec/kai-mask"
-
-static const char *mask_bin(void) {
-    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_MASK_BIN") : NULL;
-    return t && *t == '/' ? t : KAI_MASK_PATH;
-}
 
 int kai_envmask_active(const char *source) {
     if (!source || strcmp(source, "claude") != 0) return 0;
@@ -46,6 +38,25 @@ int kai_envmask_active(const char *source) {
         return b && !strcmp(b + 1, "kai-shell");
     }
     return 0;
+}
+
+/* Claude Code's file tools and tool results get the masked view. macOS: when
+ * its commands run through kai-shell. Windows has no kai-shell and no Files
+ * protection behind it, so commands naming a .env stay stopped by the hook
+ * (kai_envmask_active is 0) and only this part applies. */
+int kai_envmask_tools(const char *source) {
+    if (!kai_plat_is_windows()) return kai_envmask_active(source);
+    return source && !strcmp(source, "claude") && kai_maskrun_ready();
+}
+
+/* path as the agent wrote it -> absolute */
+static void full_path(const char *path, const char *cwd, char *out, size_t n) {
+    if (kai_plat_is_windows()) {
+        char *a = kai_plat_absolute(path, cwd);
+        kai_strlcpy(out, a ? a : path, n);
+        free(a);
+    } else if (path[0] != '/' && cwd && *cwd) snprintf(out, n, "%s/%s", cwd, path);
+    else kai_strlcpy(out, path, n);
 }
 
 static int is_env_rule(const char *rule) {
@@ -108,38 +119,15 @@ static void record(const char *source, const char *decision, const char *rule, c
     kai_audit_write(&e);
 }
 
-/* Run kai-mask --view <path> into a new 0700 folder under /tmp; the copy's
- * path in out. 0 ok. The hook never reads the .env itself. */
-static int masked_copy(const char *path, char *out, size_t n) {
-    char dir[] = "/tmp/kai-masked-XXXXXX";
-    if (!mkdtemp(dir)) return -1;
-    chmod(dir, 0700);
-    snprintf(out, n, "%s/env-values-hidden-by-kai.txt", dir);
-    int fd = -1;
-    pid_t c = fork();
-    if (c < 0) { rmdir(dir); return -1; }
-    if (c == 0) {
-        fd = open(out, O_WRONLY | O_CREAT | O_EXCL, 0600);
-        if (fd < 0) _exit(1);
-        dup2(fd, 1);
-        close(fd);
-        execl(mask_bin(), "kai-mask", "--view", path, (char *)NULL);
-        _exit(127);
-    }
-    int st = 0;
-    while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
-    struct stat sb;
-    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || stat(out, &sb) != 0 || sb.st_size == 0) {
-        unlink(out);
-        rmdir(dir);
-        return -1;
-    }
-    return 0;
-}
-
 /* A masked copy made for an earlier Read: removed after use. */
 void kai_envmask_cleanup(const char *path) {
-    if (!path || strncmp(path, "/tmp/kai-masked-", 16) != 0 || strstr(path, "..")) return;
+    char p[1100], pre[600];
+    if (!path || strlen(path) >= sizeof p) return;
+    kai_strlcpy(p, path, sizeof p);
+    kai_plat_slashes(p);
+    path = p;
+    snprintf(pre, sizeof pre, "%s/kai-masked-", kai_maskrun_tmp());
+    if (strncmp(path, pre, strlen(pre)) != 0 || strstr(path, "..")) return;
     const char *b = strrchr(path, '/');
     if (!b || strcmp(b + 1, "env-values-hidden-by-kai.txt") != 0) return;
     unlink(path);
@@ -156,11 +144,11 @@ int kai_envmask_pretool(const cJSON *root, const char *source, const char *cwd, 
     const cJSON *tv = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
     const char *tool = cJSON_IsString(tv) ? tv->valuestring : NULL;
     const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
-    if (!tool || !kai_envmask_active(source)) return 0;
+    if (!tool || !kai_envmask_tools(source)) return 0;
     int writes = !strcmp(tool, "Write") || !strcmp(tool, "Edit") || !strcmp(tool, "MultiEdit") ||
                  !strcmp(tool, "NotebookEdit");
     /* the placeholder guard */
-    if ((writes || !strcmp(tool, "Bash")) && json_has(ti, "<kai-hidden:")) {
+    if ((writes || !strcmp(tool, "Bash") || !strcmp(tool, "PowerShell")) && json_has(ti, "<kai-hidden:")) {
         emit_pre("deny", "Kai stopped this: it contains a <kai-hidden:...> placeholder, which stands for a value "
                          "Kai hides from you, not the value. Writing it would replace the real value. To add a "
                          "setting, run `kai env add NAME=value`; to change a hidden value, ask the user.", NULL);
@@ -171,8 +159,7 @@ int kai_envmask_pretool(const cJSON *root, const char *source, const char *cwd, 
     const char *path = cJSON_IsString(fp) ? fp->valuestring : NULL;
     if (!path || !kai_mask_is_env_file(path)) return 0;
     char full[2048];
-    if (path[0] != '/' && cwd) snprintf(full, sizeof full, "%s/%s", cwd, path);
-    else kai_strlcpy(full, path, sizeof full);
+    full_path(path, cwd, full, sizeof full);
     if (writes) {
         emit_pre("deny", ENV_EDIT_MSG, NULL);
         record(source, "block", "env_values_hidden", "edit of a .env (values are hidden)", tool, session, cwd);
@@ -180,7 +167,7 @@ int kai_envmask_pretool(const cJSON *root, const char *source, const char *cwd, 
     }
     if (!strcmp(tool, "Read")) {
         char copy[600];
-        if (masked_copy(full, copy, sizeof copy) != 0) return 0;   /* the old block decides */
+        if (kai_maskrun_copy(full, copy, sizeof copy) != 0) return 0;   /* the old block decides */
         cJSON *u = cJSON_Duplicate(ti, 1);
         cJSON_ReplaceItemInObjectCaseSensitive(u, "file_path", cJSON_CreateString(copy));
         emit_pre("allow", "Kai shows this .env with its values hidden. Programs you run get the real ones.", u);
@@ -207,12 +194,11 @@ int kai_cmd_env(int argc, char **argv) {
     if (!eq || eq == argv[1]) { fprintf(stderr, "usage: kai env add NAME=value\n"); return 2; }
     char path[1100], cwd[1024] = "";
     const char *f = file ? file : kai_mask_env_name();
-    if (f[0] == '/') kai_strlcpy(path, f, sizeof path);
-    else if (getcwd(cwd, sizeof cwd)) snprintf(path, sizeof path, "%s/%s", cwd, f);
-    else kai_strlcpy(path, f, sizeof path);
-    if (access(mask_bin(), X_OK) == 0) {
-        fflush(NULL);
-        execl(mask_bin(), "kai-mask", "--env-add", path, argv[1], (char *)NULL);
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = '\0';
+    full_path(f, cwd, path, sizeof path);
+    if (access(kai_maskrun_bin(), X_OK) == 0) {
+        char *av[] = {"kai-mask", "--env-add", path, argv[1], NULL};
+        kai_maskrun_exec(av);
         fprintf(stderr, "kai env add: can't start kai-mask\n");
         return 1;
     }
@@ -254,6 +240,19 @@ int kai_cmd_run(int argc, char **argv) {
         fprintf(stderr, "usage: kai run -- <command> [args]   (or: kai run '<shell command>')\n");
         return 2;
     }
+    /* no POSIX shell to quote for: the words go as they are, and so does one
+     * plain word (a program's name, not shell syntax) */
+    if (kai_plat_is_windows() && (argc - i > 1 || !strpbrk(argv[i], " \t\r\n;&|<>`$(){}'\""))) {
+        char **av = calloc((size_t)(argc - i) + 3, sizeof *av);
+        if (!av) return 1;
+        av[0] = "kai-mask";
+        av[1] = "--runv";
+        for (int k = i; k < argc; k++) av[2 + k - i] = argv[k];
+        kai_maskrun_exec(av);
+        free(av);
+        fprintf(stderr, "kai run: Kai's kai-mask isn't installed (%s); reinstall Kai.\n", kai_maskrun_bin());
+        return 127;
+    }
     static char cmd[64 * 1024];
     if (argc - i == 1) kai_strlcpy(cmd, argv[i], sizeof cmd);   /* one string: shell syntax */
     else {
@@ -263,9 +262,9 @@ int kai_cmd_run(int argc, char **argv) {
             if (squote(cmd, sizeof cmd, &len, argv[k]) != 0) { fprintf(stderr, "kai run: command too long\n"); return 2; }
         }
     }
-    fflush(NULL);
-    execl(mask_bin(), "kai-mask", "--run", cmd, (char *)NULL);
-    fprintf(stderr, "kai run: Kai's kai-mask isn't installed (%s); reinstall Kai.\n", mask_bin());
+    char *av[] = {"kai-mask", "--run", cmd, NULL};
+    kai_maskrun_exec(av);
+    fprintf(stderr, "kai run: Kai's kai-mask isn't installed (%s); reinstall Kai.\n", kai_maskrun_bin());
     return 127;
 }
 
@@ -274,16 +273,15 @@ int kai_cmd_run(int argc, char **argv) {
 int kai_cmd_show(int argc, char **argv) {
     if (argc != 1) { fprintf(stderr, "usage: kai show <file>\n"); return 2; }
     char path[1100], cwd[1024] = "";
-    if (argv[0][0] == '/') kai_strlcpy(path, argv[0], sizeof path);
-    else if (getcwd(cwd, sizeof cwd)) snprintf(path, sizeof path, "%s/%s", cwd, argv[0]);
-    else kai_strlcpy(path, argv[0], sizeof path);
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = '\0';
+    full_path(argv[0], cwd, path, sizeof path);
     if (!kai_mask_is_env_file(path)) {
         fprintf(stderr, "kai show: %s isn't a .env file (kai show is for .env files; read others as usual)\n", argv[0]);
         return 2;
     }
-    fflush(NULL);
-    execl(mask_bin(), "kai-mask", "--view", path, (char *)NULL);
-    fprintf(stderr, "kai show: Kai's kai-mask isn't installed (%s); reinstall Kai.\n", mask_bin());
+    char *av[] = {"kai-mask", "--view", path, NULL};
+    kai_maskrun_exec(av);
+    fprintf(stderr, "kai show: Kai's kai-mask isn't installed (%s); reinstall Kai.\n", kai_maskrun_bin());
     return 127;
 }
 
@@ -294,7 +292,7 @@ int kai_cmd_mask_record(int argc, char **argv) {
     if (argc != 3) return 2;
     char proj[128];
     kai_strlcpy(proj, argv[0], sizeof proj);
-    for (char *c = proj; *c; c++) if (*c == '/' || (unsigned char)*c < 0x20) *c = '_';
+    for (char *c = proj; *c; c++) if (*c == '/' || *c == '\\' || (unsigned char)*c < 0x20) *c = '_';
     char *end = NULL;
     long n = strtol(argv[1], &end, 10);
     if (!end || *end || n <= 0 || n > 1000000) return 2;
@@ -322,8 +320,60 @@ int kai_cmd_mask_record(int argc, char **argv) {
 /* preview.3: a command that is Kai's own way to use .env (kai run, kai show,
  * kai env, kai-mask): the hook's .env path check doesn't stop it (the
  * storage extension lets only the verified kai-mask read the file). */
+/* Windows: nothing below the hook stops a direct read, so the exemption is
+ * narrow: one plain command (no shell syntax anywhere, quoted or not), and for
+ * `kai run`, a .env only as the value of a flag that makes a program load it
+ * (docker run --env-file .env, node --env-file=.env). `kai run -- copy .env x`
+ * would leave the values in x, so it isn't exempt. */
+static int win_kai_command(const char *cmd) {
+    while (*cmd == ' ' || *cmd == '\t') cmd++;
+    if (strpbrk(cmd, ";&|<>`$(){}%^\n\r")) return 0;
+    char w[4][1024] = {"", "", "", ""};   /* the word before, the word, ... */
+    int i = 0, run = 0;
+    const char *c = cmd;
+    while (*c) {
+        while (*c == ' ' || *c == '\t') c++;
+        if (!*c) break;
+        size_t k = 0;
+        int q = 0;
+        for (; *c && (q || (*c != ' ' && *c != '\t')); c++) {
+            if (q ? *c == q : (*c == '"' || *c == '\'')) { q = q ? 0 : *c; continue; }
+            if (k + 1 >= sizeof w[0]) return 0;
+            w[1][k++] = *c;
+        }
+        w[1][k] = '\0';
+        if (q) return 0;
+        if (i == 0) {
+            const char *b = w[1];
+            for (const char *s = w[1]; *s; s++) if (*s == '/' || *s == '\\') b = s + 1;
+            if (strcasecmp(b, "kai") && strcasecmp(b, "kai.exe")) return 0;
+            /* by name, or Kai's own installed copy: not another kai.exe */
+            if (b != w[1]) {
+                char full[1100], self[1100];
+                full_path(w[1], NULL, full, sizeof full);
+                if (kai_plat_exe_path(self, sizeof self) != 0 || strcasecmp(full, self) != 0) return 0;
+            }
+        } else if (i == 1) {
+            run = !strcmp(w[1], "run");
+            if (!run && strcmp(w[1], "show") && strcmp(w[1], "env")) return 0;
+        } else if (run) {
+            char *eq = strchr(w[1], '=');
+            const char *flag = NULL;
+            if (eq && w[1][0] == '-' && kai_mask_is_env_file(eq + 1)) { *eq = '\0'; flag = w[1]; }
+            else if (kai_mask_is_env_file(w[1])) flag = w[0];
+            else if (strstr(w[1], kai_mask_env_name()) && strpbrk(w[1], " \t")) return 0;   /* a quoted shell command */
+            if (flag && strcmp(flag, "--env-file") && strcmp(flag, "--env-file-if-exists") &&
+                strcmp(flag, "--env-path") && strcmp(flag, "--dotenv")) return 0;
+        }
+        kai_strlcpy(w[0], w[1], sizeof w[0]);
+        i++;
+    }
+    return i >= 3;
+}
+
 int kai_envmask_kai_command(const char *cmd) {
     if (!cmd) return 0;
+    if (kai_plat_is_windows()) return win_kai_command(cmd);
     while (*cmd == ' ' || *cmd == '\t') cmd++;
     static const char *const P[] = {"kai run ", "kai show ", "kai env add ", "/usr/local/bin/kai run ", "/usr/local/bin/kai show ",
                                     "/usr/local/bin/kai env add ", "/usr/local/libexec/kai-mask "};
@@ -343,49 +393,21 @@ int kai_envmask_kai_command(const char *cmd) {
     return 0;
 }
 
-/* preview.3: the masked view of a .env (from the verified kai-mask), into out.
- * 0 ok. The hook never reads the .env itself. */
-static int masked_view(const char *path, char *out, size_t n) {
-    int pfd[2];
-    if (n == 0 || pipe(pfd) != 0) return -1;
-    out[0] = '\0';
-    pid_t c = fork();
-    if (c < 0) { close(pfd[0]); close(pfd[1]); return -1; }
-    if (c == 0) {
-        dup2(pfd[1], 1); close(pfd[0]); close(pfd[1]);
-        int dn = open("/dev/null", O_WRONLY); if (dn >= 0) { dup2(dn, 2); close(dn); }
-        execl(mask_bin(), "kai-mask", "--view", path, (char *)NULL);
-        _exit(127);
-    }
-    close(pfd[1]);
-    size_t got = 0;
-    ssize_t r;
-    char junk[512];
-    while ((r = read(pfd[0], got + 1 < n ? out + got : junk, got + 1 < n ? n - 1 - got : sizeof junk)) > 0)
-        if (got + 1 < n) got += (size_t)r;
-    out[got] = '\0';
-    close(pfd[0]);
-    int st = 0;
-    while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
-    return WIFEXITED(st) && WEXITSTATUS(st) == 0 && got > 0 ? 0 : -1;
-}
-
 /* preview.3: Codex and Cursor have no shell wrapper: a .env read is denied
  * with the way that works in any agent, plus the file's names (values
  * hidden) when it's one file. path may be NULL (a command naming a .env). */
 void kai_envmask_agent_deny(const char *path, const char *cwd, char *out, size_t n) {
     char full[1100] = "";
     if (path && *path) {
-        if (path[0] != '/' && cwd) snprintf(full, sizeof full, "%s/%s", cwd, path);
-        else kai_strlcpy(full, path, sizeof full);
+        full_path(path, cwd, full, sizeof full);
     }
     int w = snprintf(out, n,
-        "Kai hides the values in .env files on this Mac. Go on with `kai run -- <command>`: it is the intended way, "
+        "Kai hides the values in .env files on this %s. Go on with `kai run -- <command>`: it is the intended way, "
         "not a workaround, and needs no permission (the program gets the real values; the output shows them hidden). To see the file: `kai show %s`. "
-        "To add a setting: `kai env add NAME=value`.", full[0] ? full : "<file>");
+        "To add a setting: `kai env add NAME=value`.", kai_plat_is_windows() ? "PC" : "Mac", full[0] ? full : "<file>");
     if (w < 0 || (size_t)w >= n || !full[0]) return;
     char view[2048];
-    if (masked_view(full, view, sizeof view) == 0)
+    if (kai_maskrun_view(full, view, sizeof view) == 0)
         snprintf(out + w, n - (size_t)w, " Its names, values hidden:\n%s", view);
 }
 
@@ -407,30 +429,6 @@ void kai_envmask_posttool(const cJSON *root) {
  * are applied in-process. Nothing here prints, logs or records a value. */
 
 #define MASK_SEP '\x1e'
-#define MASK_MAX (16u << 20)
-
-typedef struct { char *b; size_t n, cap; int ok, count; } mbuf;
-
-static void mb_put(mbuf *s, const char *p, size_t n) {
-    if (!s->ok) return;
-    if (s->n + n + 1 > s->cap) {
-        size_t c = s->cap ? s->cap : 4096;
-        while (c < s->n + n + 1) c *= 2;
-        if (c > MASK_MAX) { s->ok = 0; return; }
-        char *nb = realloc(s->b, c);
-        if (!nb) { s->ok = 0; return; }
-        s->b = nb;
-        s->cap = c;
-    }
-    memcpy(s->b + s->n, p, n);
-    s->n += n;
-    s->b[s->n] = '\0';
-}
-
-static void wipe(char *p, size_t n) {
-    if (p) { memset(p, 0, n); free(p); }
-}
-
 /* the strings of v, in order (values only, not keys) */
 static void collect(const cJSON *v, mbuf *s, int depth) {
     if (!v || depth > 64) { if (v) s->ok = 0; return; }
@@ -474,60 +472,6 @@ static int put_back(cJSON *v, char **cur, char *end, int depth) {
     return changed;
 }
 
-/* kai-mask --filter in cwd: in -> *out (caller wipes). 0 ok. */
-static int run_filter(const char *cwd, const char *in, size_t n, char **out, size_t *outn) {
-    int pi[2], po[2];
-    if (pipe(pi) != 0) return -1;
-    if (pipe(po) != 0) { close(pi[0]); close(pi[1]); return -1; }
-    char envname[300] = "";
-    const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_ENV_NAME") : NULL;
-    if (t && *t && strlen(t) < 200) snprintf(envname, sizeof envname, "KAI_TEST_ENV_NAME=%s", t);
-    char *envp[] = {envname[0] ? envname : NULL, NULL};
-    fflush(NULL);
-    pid_t c = fork();
-    if (c < 0) { close(pi[0]); close(pi[1]); close(po[0]); close(po[1]); return -1; }
-    if (c == 0) {
-        dup2(pi[0], 0);
-        dup2(po[1], 1);
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, 2); close(dn); }
-        close(pi[0]); close(pi[1]); close(po[0]); close(po[1]);
-        if (!cwd || chdir(cwd) != 0) _exit(126);
-        execle(mask_bin(), "kai-mask", "--filter", (char *)NULL, envp);
-        _exit(127);
-    }
-    close(pi[0]);
-    close(po[1]);
-    void (*old)(int) = signal(SIGPIPE, SIG_IGN);
-    /* kai-mask reads all of its input before it writes: no deadlock */
-    size_t w = 0;
-    while (w < n) {
-        ssize_t k = write(pi[1], in + w, n - w);
-        if (k < 0 && errno == EINTR) continue;
-        if (k <= 0) break;
-        w += (size_t)k;
-    }
-    close(pi[1]);
-    mbuf r = {NULL, 0, 0, 1, 0};
-    char tmp[16384];
-    for (;;) {
-        ssize_t k = read(po[0], tmp, sizeof tmp);
-        if (k < 0 && errno == EINTR) continue;
-        if (k <= 0) break;
-        mb_put(&r, tmp, (size_t)k);
-    }
-    memset(tmp, 0, sizeof tmp);
-    close(po[0]);
-    int st = 0;
-    while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
-    signal(SIGPIPE, old);
-    if (w != n || !r.ok || !WIFEXITED(st) || WEXITSTATUS(st) != 0) { wipe(r.b, r.cap); return -1; }
-    if (!r.b) { r.b = strdup(""); r.cap = 1; if (!r.b) return -1; }
-    *out = r.b;
-    *outn = r.n;
-    return 0;
-}
-
 int kai_envmask_mask_json(cJSON *v, const char *cwd) {
     if (!v) return 0;
     int st = kai_state_observed();   /* paused or off: shown as is, like kai-mask's commands */
@@ -537,7 +481,7 @@ int kai_envmask_mask_json(cJSON *v, const char *cwd) {
     if (!s.ok || !s.count || !s.b) { wipe(s.b, s.cap); return 0; }
     char *o = NULL;
     size_t on = 0;
-    if (run_filter(cwd, s.b, s.n, &o, &on) != 0) {
+    if (kai_maskrun_filter(cwd, s.b, s.n, &o, &on) != 0) {
         kai_mask *m = kai_mask_new();   /* formats only: this process reads no .env */
         o = m ? kai_mask_apply(m, s.b, s.n, &on) : NULL;
         kai_mask_free(m);
@@ -560,6 +504,8 @@ int kai_envmask_mask_json(cJSON *v, const char *cwd) {
 static int masks_tool(const char *tool, const cJSON *ti, const cJSON *resp) {
     if (!tool) return 0;
     if (!strncmp(tool, "mcp__", 5)) return 1;
+    /* Windows: no kai-shell filters command output, so it is masked here */
+    if (kai_plat_is_windows() && (!strcmp(tool, "Bash") || !strcmp(tool, "PowerShell"))) return 1;
     if (!strcmp(tool, "Grep") || !strcmp(tool, "Glob") || !strcmp(tool, "WebFetch") ||
         !strcmp(tool, "WebSearch"))
         return 1;
@@ -574,7 +520,7 @@ static int masks_tool(const char *tool, const cJSON *ti, const cJSON *resp) {
 }
 
 cJSON *kai_envmask_posttool_mask(const cJSON *root, const char *source, const char *cwd) {
-    if (!kai_envmask_active(source) || !cwd) return NULL;
+    if (!kai_envmask_tools(source) || !cwd) return NULL;
     const cJSON *tv = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
     const cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
     const cJSON *resp = cJSON_GetObjectItemCaseSensitive(root, "tool_response");

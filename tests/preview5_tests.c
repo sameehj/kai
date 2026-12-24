@@ -13,9 +13,10 @@ static int fails;
 #define CHECK(c, n) do { int ok_ = !!(c); printf(ok_ ? "  ok   %s\n" : "  FAIL %s\n", n); fails += !ok_; } while (0)
 
 static void put(const char *p, const char *text) {
-    char cmd[1400]; snprintf(cmd, sizeof cmd, "mkdir -p \"$(dirname '%s')\"", p);
-    if (system(cmd) != 0) { fails++; return; }
-    FILE *f = fopen(p, "w"); if (!f) { fails++; return; }
+    char d[1400]; snprintf(d, sizeof d, "%s", p);
+    for (char *c = d + 1; *c; c++)   /* mkdir -p, without a shell */
+        if (*c == '/') { *c = '\0'; mkdir(d, 0700); *c = '/'; }
+    FILE *f = fopen(p, "wb"); if (!f) { fails++; return; }
     fputs(text, f); fclose(f);
 }
 

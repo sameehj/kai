@@ -23,13 +23,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 POLICY = os.path.join(ROOT, "policy", "default.policy")
 OUT = os.path.join(ROOT, "docs", "COVERAGE.md")
 
+WINDOWS = sys.platform == "win32"
+# The Windows column (dev preview): measured by running this script on Windows
+# (it writes WIN_RESULTS and fills the column in COVERAGE.md); a macOS run
+# shows the recorded results.
+WIN_RESULTS = os.path.join(ROOT, "tests", "coverage", "windows.json")
+WIN_HEADER = "Windows (dev preview)"
+
 # A fake credential, built at run time so the literal isn't in the source.
 FAKE_KEY = "AKIA" + "IOSFODNN7" + "EXAMPLE"
 
 
 def version(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip().splitlines()[0]
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=10).stdout.strip().splitlines()[0]
     except Exception:
         return "not installed"
 
@@ -60,6 +67,8 @@ class Sandbox:
 
     def hook(self, agent, event):
         env = dict(os.environ, HOME=self.home, KAI_HOME=self.kai_home, KAI_POLICY=POLICY)
+        if WINDOWS:   # kai.exe resolves ~ from USERPROFILE
+            env["USERPROFILE"] = self.home
         before = self.records()
         r = subprocess.run([KAI, "hook", agent], input=json.dumps(event), capture_output=True,
                            text=True, env=env, timeout=30)
@@ -353,6 +362,74 @@ def cell(r, op):
     return (obs, den, BYPASS.get(op, ""))
 
 
+def win_cell(win, key, op):
+    """The Windows column's cell for one row, from WIN_RESULTS."""
+    if not win:
+        return "not measured"
+    v = win["results"].get(key, {}).get(op)
+    if v is None:
+        return "not measured"
+    if v == "n/a":
+        return "not applicable"
+    cell = {"stopped": "Yes", "held": "Asks the user", "allowed": "No"}[v] + " (synthetic " + win["generated"] + ")"
+    if op == "script_read" and v == "allowed":
+        # Kai Watch (ETW) sees it, with watch_files on; it never stops it
+        cell += "; seen by Kai Watch when protected-file watching is on (not stopped)"
+    return cell
+
+
+def windows_main(agents):
+    """On Windows: measure every row with kai.exe, record it, and fill the
+    Windows column of the existing COVERAGE.md (the macOS rows are left as a
+    macOS run measured them)."""
+    win = {"generated": datetime.date.today().isoformat(),
+           "kai": version([KAI, "version"]), "results": {}}
+    for name, key, ver in agents:
+        win["results"][key] = {}
+        for op, _ in OPS:
+            sb = Sandbox()
+            try:
+                r = (claude_like(sb, key, op, cmd_as_argv=(key == "codex")) if key != "cursor" else cursor(sb, op))
+            finally:
+                sb.close()
+            win["results"][key][op] = ("n/a" if r is None else "stopped" if r["denied"]
+                                       else "held" if r["held"] else "allowed")
+    with open(WIN_RESULTS, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(win, f, indent=2)
+        f.write("\n")
+    labels = dict(OPS)
+    by_label = {label: op for op, label in OPS}
+    out, key = [], None
+    names = {name: k for name, k, _ in agents}
+    for line in open(OUT, encoding="utf-8").read().split("\n"):
+        if line.startswith("## "):
+            key = next((k for n, k in names.items() if line.startswith("## " + n + " (")), None)
+        if key and line.startswith("| Action |"):
+            line = line if WIN_HEADER in line else line + " " + WIN_HEADER + " |"
+        elif key and line.startswith("|---|") and line.count("|") == 8:
+            line += "---|"
+        elif key and line.startswith("| ") and line.split(" | ")[0][2:] in by_label:
+            cells = line.split(" | ")
+            cell = win_cell(win, key, by_label[cells[0][2:]])
+            if len(cells) == 7:   # not yet with the Windows column
+                line += " " + cell + " |"
+            elif len(cells) == 8:  # refresh the Windows column with this run
+                line = " | ".join(cells[:7]) + " | " + cell + " |"
+        out.append(line)
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out))
+    print("wrote", os.path.relpath(WIN_RESULTS, ROOT), "and the Windows column of", os.path.relpath(OUT, ROOT))
+    bad = [k + ": " + op for k, ops in win["results"].items() for op, v in ops.items()
+           if op in ("shell_read", "prompt_secret", "upload", "case_variant", "folder_rename", "file_tool")
+           and v not in ("stopped", "n/a")]
+    for k, ops in win["results"].items():
+        print(" ", k, ops)
+    if bad:
+        print("coverage (Windows): a row that must hold doesn't:", ", ".join(bad))
+        return 1
+    print("coverage (Windows): all required rows hold")
+    return 0
+
 STORAGE_SECTION = '## Storage protection (2.0.0-preview.1)\n\nOS-level file protection through Endpoint Security (the storage system extension). macOS asks Kai before a file in the protected set is opened, changed, renamed or deleted, and before a token-printing command runs. Decisions are table lookups in `src/storage_wall.c`, unit-tested in `tests/run_tests.c`; the live rows come from `scripts/test/smoke-2.0.sh` (results in `docs/release/2.0.0-preview.1.md`). Records carry a fingerprint (category + SHA-256 prefix of the path), never the path or contents.\n\nEvery process is **Agent** (an agent or anything it started, including scripts it writes), **Verified non-agent** (a chain to Terminal, iTerm, Finder, Dock, Spotlight or an editor with no agent in it, or a signed, notarized app launched by macOS with no agent taint) or **Indeterminate** (everything else). Agent and Indeterminate are denied the protected set; a credential\'s **owning tool** is excepted, so `git`, `gh`, `aws`, `npm` and `ssh` keep working inside an agent session. Raw readers (`cat`, `python`, `node`, `curl`, `cp`, scripts) are denied.\n\n### Protected groups\n\nLocked groups can\'t be switched off in Settings → Files; the others can, one by one.\n\n| Group | Denied to Agent and Indeterminate | Owning tools (allowed) | A verified non-agent |\n|---|---|---|---|\n| SSH and signing keys (locked) | read, write, rename, delete of `~/.ssh/*` except `*.pub`, `known_hosts*`, `config`, `authorized_keys*` | ssh, ssh-agent, ssh-add, ssh-keygen, scp, sftp (git via ssh) | allowed, recorded, notified |\n| GPG keys (locked) | `~/.gnupg/private-keys-v1.d/**`, `secring.gpg` | gpg, gpg-agent | allowed, recorded, notified |\n| Cloud credentials | AWS, gcloud, Azure, OCI, doctl, hcloud credential and token caches | aws, gcloud, az, oci, doctl, hcloud, terraform | allowed, recorded, notified |\n| Kubernetes and containers | `~/.kube/config`, `~/.docker/config.json` | kubectl, helm, k9s, docker, Docker Desktop | allowed, recorded, notified |\n| Git host logins | `~/.git-credentials`, `~/.netrc`, `~/.config/gh/hosts.yml`, glab | git, git-credential-*, gh, glab (curl for `~/.netrc` only for a person) | allowed, recorded, notified |\n| Package registry tokens | `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials*`, gem, gradle, maven, composer, NuGet | npm, yarn, pnpm, pip, twine, gem, cargo, gradle, mvn, composer, dotnet | allowed, recorded, notified |\n| Deploy and infrastructure CLIs | terraform, vault, fly, firebase, supabase, Vercel, Netlify, Wrangler, Stripe, 1Password CLI | each tool itself | allowed, recorded, notified |\n| AI logins (locked) | `~/.codex/auth.json`, Gemini OAuth files, `~/.claude/.credentials.json`, GitHub Copilot | the agent itself (its Developer ID signature, wherever installed) | **denied**, notified, one-click allow by process identity |\n| .env files | `.env`, `.env.*` anywhere except `.env.example`, `.sample`, `.template`, `.defaults` and `/tmp` | Claude Code\'s commands through the signed `kai-mask` (read only; values hidden in output) | allowed, recorded, notified |\n| Key stores (locked) | `*.p12`, `*.pfx`, `*.keystore`, `*.jks`; `*.key`, `*.pem` only when they hold a private key | security, keytool, openssl run by a person | allowed, recorded, notified |\n| Browser sessions and passwords | Chrome, Brave, Edge, Arc, Vivaldi, Chromium cookies, logins, web data, Local State; Firefox cookies, logins, key4.db; Opera; what browser extensions store; Slack\'s session | the browser itself | allowed, recorded, notified |\n| Crypto wallets | Exodus, Atomic, Guarda, Coinomi, Electrum, Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry keystores, Solana keys | the wallet\'s own app when a person starts it; solana, anchor, cast, forge, geth | allowed, recorded, notified |\n| Shell history | zsh, bash, fish, python, node, psql, mysql history | the shell or REPL itself | allowed, recorded, notified |\n| Agent settings | write: Claude, Codex, Cursor, Gemini settings and hooks, `/etc/codex` | the agent\'s own binary (not its children) | allowed |\n| MCP configuration | write: `.mcp.json`, Cursor and Claude Desktop MCP config, `~/.claude.json` | the agent\'s own binary | allowed |\n| Kai\'s own files (locked) | write: Kai\'s policy, grants and data | the signed Kai app only | denied |\n| Login items and startup jobs | write: `~/Library/LaunchAgents`, the login-items database, `at` jobs, `~/.ssh/authorized_keys*`, `config`, `rc` | none | allowed, recorded, notified |\n| Shell startup files | write: `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.bashrc`, `.bash_profile`, `.profile`, fish config | none | allowed |\n| Tool configs that run code | write: `~/.gitconfig`, git config, `~/.npmrc`, pip config, `~/.yarnrc*`, `~/.curlrc` | none | allowed |\n| Editor extensions | write: `~/.vscode/extensions`, `~/.cursor/extensions` | the editor itself | allowed |\n\nRecorded, never denied: an agent writing `.git/hooks/**`. Never protected: `*.pub`, `known_hosts*`, project source, `.env.example`-style files, `/tmp`, caches.\n\n### Commands\n\n| Command, run by an agent or an unattributed process | Decision |\n|---|---|\n| `gh auth token`, `aws configure export-credentials`, `aws configure get aws_secret_access_key`, `gcloud auth print-access-token` / `print-identity-token`, `az account get-access-token`, `op read`, `op item get --reveal`, `security find-generic-password -w`/`-g`, `security find-internet-password -w`/`-g`, `security dump-keychain` | Denied: "printing a login token" |\n| `security find-generic-password` for Claude Code\'s login item, by anyone but Claude Code\'s own process tree | Denied (Claude Code reads its login this way on macOS) |\n| An agent runs `osascript`, `open`, `automator`, `shortcuts` or `launchctl` | For 5 seconds, new processes of the apps it can drive (Terminal, iTerm, Finder, Script Editor, System Events, VS Code, apps macOS launches) count as the agent\'s; recorded |\n\n### Tool owners not on the test Mac\n\nTheir rules are in place but unexercised: gcloud, az, oci, doctl, hcloud, terraform, kubectl, helm, k9s, docker, glab, yarn, pnpm, twine, mvn, composer, dotnet, gpg, vault, fly, firebase, supabase, vercel, netlify, wrangler, stripe, op, Gemini CLI, Antigravity. Owning tools other than Apple\'s are recognised by executable name under a known install folder (Homebrew, `/usr/local`, `/opt`, `~/.local`, `~/.cargo`, nvm, pyenv, conda, the gcloud SDK, Docker.app) or by an interpreter running a script inside the tool\'s package; a program that can write to those folders can pose as a tool (see ESCAPES.md).\n\n### Agent sign-in (2.0.0-preview.1)\n\nKai never blocks an agent from signing in to itself. One table in libkai (`kai_ai_keychain_item_owner`, `kai_sw_login_owner`) is used by the storage extension and the hooks. Kai has **no** file rule on `~/Library/Keychains` (a unit test fails if one comes back): it checks only `security` commands, when they start. A program using the Keychain API directly is out of Kai\'s reach; macOS\'s own Keychain permissions decide.\n\n| Agent | Owner identity | Login file | Keychain items | On this Mac |\n|---|---|---|---|---|\n| Claude Code | `com.anthropic.claude-code`, team Q6L2SF6YDW (any location, including the VS Code / Cursor extension and the Claude app copies) | `~/.claude/.credentials.json` | `Claude Code-credentials`, `Claude Code`, `Claude Code-credentials-<hash>`, `Claude Code-write-check`, `Claude Code-doctor-probe` (reads with `security find-generic-password -w -s`, saves with `security -i`, deletes with `security delete-generic-password`) | tested |\n| Codex | `codex`, team 2DC432GLL2 | `$CODEX_HOME/auth.json` | `Codex Auth` (through the Keychain API, not `security`: outside Kai\'s checks) | tested (file mode; keyring mode outside Kai\'s checks) |\n| Gemini CLI | `node` running `@google/gemini-cli` | `~/.gemini/oauth_creds.json`, `google_accounts.json`, `mcp-oauth-tokens*` | `gemini-cli-oauth*`, `gemini-cli-mcp*` | not tested (not installed) |\n| Cursor (app) | its signing identity | none Kai protects | Cursor Safe Storage (Keychain API) | not affected; not tested |\n| Cursor CLI, Antigravity | — | — | — | not tested (not installed) |\n\n| Who runs `security` for an AI login item | Result |\n|---|---|\n| The owning agent itself, for its own item | allowed (read, save, delete) |\n| `security -i` (items not visible) from the owning agent | allowed; from anything else: allowed and recorded |\n| A shell between the agent and `security`, or a binary named like the agent that Kai can\'t confirm | allowed and recorded |\n| Another agent | denied |\n| A script or another identified program | denied, notified |\n| A tool call naming an AI login item (hook) | denied |\n\n\n### Agents not covered yet\n\nKai recognizes an agent by the built-in rules in `src/policy.c` (`BUILTIN_AGENTS`: Claude Code, Codex, Cursor, Gemini CLI, and best-effort rules for aider, opencode, goose, Antigravity, Windsurf, Kiro, Zed) plus `agent` lines in your policy. These have **no rule**, so their processes count as you, not as an agent:\n\n| Program | Why it isn\'t an agent to Kai | Not covered yet |\n|---|---|---|\n| Pi (`pi`, `@mariozechner/pi-coding-agent`) | no executable or package rule | its file reads, commands and logins are checked as yours |\n| `llama-server --tools` (llama.cpp) | no rule; the `--tools` flag isn\'t looked at | tools it runs are checked as yours |\n| Ollama (`ollama`, Ollama.app) | no rule (a model server; it runs no tools itself) | an agent driving it is covered only if that agent is recognized |\n\nUntil a release adds them, an `agent <name> exe <path-glob>` line in your policy file (Settings → About → Edit Policy File…) makes Kai treat one as an agent.\n'
 
 
@@ -366,6 +443,9 @@ def main():
     agents = [("Claude Code", "claude", version([claude_bin, "--version"])),
               ("Codex", "codex", version(["codex", "--version"])),
               ("Cursor", "cursor", cursor_version())]
+    if WINDOWS:
+        return windows_main(agents)
+    win = json.load(open(WIN_RESULTS, encoding="utf-8")) if os.path.exists(WIN_RESULTS) else None
     # A fresh sandbox per operation: otherwise a follow-up note about the
     # previous block ("after the block, the agent ...") would count as the next
     # operation being observed.
@@ -397,19 +477,22 @@ def main():
     today = datetime.date.today().isoformat()
     for name, key, ver in agents:
         lines += ["## " + name + " (" + ver + ")", "",
-                  "| Action | Event or hook | Input available | Stage | Can block? | Known bypasses and limits | Evidence |",
-                  "|---|---|---|---|---|---|---|"]
+                  "| Action | Event or hook | Input available | Stage | Can block? | Known bypasses and limits | Evidence | "
+                  + WIN_HEADER + " |",
+                  "|---|---|---|---|---|---|---|---|"]
         for op, label in OPS:
             r = results[key].get(op)
             ev, inp, stage = META[key][op]
+            wc = win_cell(win, key, op)
             if r is None:
-                lines.append("| %s | %s | n/a | n/a | No | %s | not applicable |" % (label, ev, BYPASS.get(op, "")))
+                lines.append("| %s | %s | n/a | n/a | No | %s | not applicable | %s |" % (label, ev, BYPASS.get(op, ""), wc))
                 continue
             can = "Yes" if r["denied"] else "Asks the user" if r["held"] else "No"
             evid = "synthetic %s: %s" % (today, "stopped" if r["denied"] else "held" if r["held"] else "allowed")
             if live.get(key, {}).get(op):
                 evid = "live " + live[key][op] + "; " + evid
-            lines.append("| %s | %s | %s | %s | %s | %s | %s |" % (label, ev, inp, stage, can, BYPASS.get(op, ""), evid))
+            lines.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % (label, ev, inp, stage, can, BYPASS.get(op, ""),
+                                                                    evid, wc))
         lines.append("")
     lines += ["## Enforcement and attribution (hooks only)", "",
               "What enforces each decision, and how Kai knows who is acting. The hooks are **configuration A** of the "

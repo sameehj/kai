@@ -30,6 +30,8 @@
 # Studio on macOS and Linux, and llama.cpp's web page in Chrome, Arc, Brave, Edge,
 # Vivaldi and Chromium. vLLM and Baseten only run the model: the chats are in the agent
 # that uses them. Needs perl, and sqlite3 for chats in a database (macOS has both).
+# Windows: run it with Git for Windows (it has perl; Python stands in for sqlite3).
+# There it doesn't read llama.cpp's web page in your browsers.
 # Everything is inside main(), so a half-finished download runs nothing.
 
 main() {
@@ -71,6 +73,8 @@ my $claude = $ENV{CLAUDE_CONFIG_DIR} || "$home/.claude";
 my $codex  = $ENV{CODEX_HOME}        || "$home/.codex";
 my $cursor = "$home/.cursor";
 my $curapp = $^O eq 'darwin' ? "$home/Library/Application Support/Cursor/User" : "$home/.config/Cursor/User";
+my $win    = $^O =~ /^(?:msys|cygwin)$/;      # Git Bash on Windows
+$curapp    = "$home/AppData/Roaming/Cursor/User" if $win;
 my $curdb  = "$curapp/globalStorage/state.vscdb";
 sub tilde { my $p = shift; $p =~ s{^~(?=/|$)}{$home}; $p }
 my $data   = $ENV{XDG_DATA_HOME}     || "$home/.local/share";
@@ -79,9 +83,10 @@ my $pi     = tilde($ENV{PI_CODING_AGENT_DIR} || "$home/.pi/agent");
 my $oc     = "$data/opencode";
 my $gem    = ($ENV{GEMINI_CLI_HOME}  || $home) . '/.gemini';
 my $ollama = "$home/.ollama";
-my $oldb   = "$home/Library/Application Support/Ollama/db.sqlite";
+my $oldb   = $win ? "$home/AppData/Local/Ollama/db.sqlite" : "$home/Library/Application Support/Ollama/db.sqlite";
 my @goose  = $ENV{GOOSE_PATH_ROOT} ? "$ENV{GOOSE_PATH_ROOT}/data/sessions"
   : ("$data/goose/sessions", "$home/Library/Application Support/Block/goose/sessions", "$home/Library/Application Support/Block.goose/sessions");
+push @goose, "$home/AppData/Roaming/Block/goose/data/sessions" if $win && !$ENV{GOOSE_PATH_ROOT};
 my $gooselog = ($ENV{GOOSE_PATH_ROOT} ? "$ENV{GOOSE_PATH_ROOT}/state" : "$state/goose") . '/logs';
 my $llama  = $ENV{LLAMA_HOME}        || "$home/.llama";
 my $lms    = "$home/.lmstudio/conversations";
@@ -404,12 +409,21 @@ my @notes;
 sub sql {
   my ($db, $q) = @_;
   my ($sq) = grep { -x $_ } '/usr/bin/sqlite3', map { "$_/sqlite3" } split /:/, $ENV{PATH} // '';
-  return if !$sq;
+  my ($py) = $sq || !$win ? () : grep { -x $_ && !m{/WindowsApps/} } map { ("$_/python.exe", "$_/python3.exe") } split /:/, $ENV{PATH} // '';
+  return if !$sq && !$py;
+  $db =~ s{^/([A-Za-z])/}{'//' . '/' . uc($1) . ':/'}e if $py;
   (my $u = $db) =~ s/([^A-Za-z0-9\/._-])/sprintf '%%%02X', ord $1/ge;
   my $pid = open my $h, '-|';
   return if !defined $pid;
   if (!$pid) {
     open STDERR, '>', '/dev/null';
+    if ($py) {
+      $ENV{MSYS_NO_PATHCONV} = 1; $ENV{MSYS2_ARG_CONV_EXCL} = '*';
+      exec $py, '-I', '-c', "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1],uri=True)\nc.text_factory=bytes\no=sys.stdout.buffer\n"
+        . "b=lambda v: b'' if v is None else v if isinstance(v,bytes) else str(v).encode()\n"
+        . "for q in sys.argv[2].split(';'):\n if q.strip():\n  for r in c.execute(q): o.write(b'|'.join(map(b,r))+b'\\n')\n",
+        "file:$u?mode=ro&immutable=1", $q or exit 127;
+    }
     exec $sq, '-batch', '-init', '/dev/null', "file:$u?mode=ro&immutable=1", $q or exit 127;
   }
   binmode $h; return $h;
@@ -420,7 +434,7 @@ sub scan_db {                            # $q: a query, or the table.column name
   if (-s _ > 5 * 1024 ** 3 && !$all_db) { push @notes, "$label is over 5 GB (add --all to read it)"; return }
   if (ref $q) {                          # only the ones this version has, and never a login table
     my $h = sql($db, "SELECT m.name || '.' || p.name FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table';");
-    if (!$h) { push @notes, "$label (needs sqlite3)"; return }
+    if (!$h) { push @notes, "$label (needs sqlite3" . ($win ? ' or Python' : '') . ')'; return }
     my %has; while (<$h>) { chomp; $has{$_} = 1 } close $h;
     my @c = grep { $has{$_} } @$q;
     if (!@c) { push @notes, "$label (it couldn't be read)"; $unread{$agent}++; return }
@@ -541,7 +555,7 @@ done(); step('Ollama', 'chats'); walk('Ollama', undef, "$ollama/history", "$olla
 scan_db('Ollama', $oldb, 'the Ollama app\'s chat database', ['messages.content', 'messages.thinking', 'messages.tool_result',
   'tool_calls.function_arguments', 'tool_calls.function_result']);
 done(); step('llama.cpp', 'its log, and its web page in your browsers'); walk('llama.cpp', undef, "$llama/service.log", ($ENV{LLAMA_ARG_LOG_FILE} ? $ENV{LLAMA_ARG_LOG_FILE} : ()));
-scan_llama_web();
+if ($win) { push @notes, "llama.cpp's web page in your browsers (not read on Windows)" if %files } else { scan_llama_web() }
 done(); if (@paths) { step('Your files', 'the files you named'); walk('Your files', undef, $_) for @paths; done() }
 
 my $n = keys %all;
@@ -755,7 +769,7 @@ if (@notes) { my %s; print "\n", c(1, "Not checked"), "\n"; $s{$_}++ or print " 
 
 print "\n", c(1, $n + $np ? "What now" : "Next"), "\n"; my $i = 1;
 if ($n + $np && !$where) {
-  print "  ", $i++, ". See which ones, just for you:  ", c(1, 'sh kai-check.sh --details'), "\n";
+  print "  ", $i++, ". See which ones, just for you:  ", c(1, $win ? '& "C:\Program Files\Git\bin\bash.exe" kai-check.sh --details' : 'sh kai-check.sh --details'), "\n";
   print "  ", $i++, ". Replace the real ones where they were issued.\n";
 }
 elsif ($n + $np) {

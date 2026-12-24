@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
  * Unit tests for libkai. Built and run by `make test`. */
 #include "kai.h"
+#include "../src/platform.h"
 #include "../src/internal.h" /* the shell view and exception helpers */
 #include <stdio.h>
 #include <sys/time.h>
@@ -1948,7 +1949,11 @@ static void test_lifecycle_state(void) {
             fprintf(h, "{\"wall\":\"storage\",\"mode\":\"block\",\"paused\":%s,\"state\":\"%s\"}", i == 1 ? "true" : "false", states[i]);
             fclose(h);
             chmod(hb, 0644);
-            CHECK(kai_state_observed() == want[i], "heartbeat state read");
+            /* Windows believes only a heartbeat SYSTEM or Administrators own and
+             * nobody else can write; the test's own file must never count, or an
+             * agent could write "Off" itself. */
+            if (kai_plat_is_windows()) CHECK(kai_state_observed() == -1, "Windows: a heartbeat the user can write isn't trusted");
+            else CHECK(kai_state_observed() == want[i], "heartbeat state read");
         }
         chmod(hb, 0666);
         CHECK(kai_state_observed() == -1, "a heartbeat others can write isn't trusted");
