@@ -26,9 +26,9 @@ static void truth(void) {
     CHECK(kai_wall_truth_of(2, "50", 52, "connected", "protect", 0) == KAI_WALL_TRUE_OLD, "an older build: never On");
     CHECK(kai_wall_truth_of(2, "", 52, "connected", "protect", 0) == KAI_WALL_TRUE_OLD &&
           kai_wall_truth_of(2, NULL, 34, NULL, NULL, 0) == KAI_WALL_TRUE_OLD, "a build too old to say its number: never On");
-    CHECK(kai_wall_truth_of(2, "52", 52, "connected", "degraded", 0) == KAI_WALL_TRUE_LIMITED &&
-          kai_wall_truth_of(2, "52", 52, "connected", "stuck", 0) == KAI_WALL_TRUE_LIMITED, "the safety valve: Limited");
-    CHECK(kai_wall_truth_of(2, "52", 52, "connected", "protect", 1) == KAI_WALL_TRUE_LIMITED, "Kai's app missing: Limited");
+    CHECK(kai_wall_truth_of(2, "52", 52, "connected", "degraded", 0) == KAI_WALL_TRUE_OK &&
+          kai_wall_truth_of(2, "52", 52, "connected", "stuck", 0) == KAI_WALL_TRUE_OK, "slow checks: still On, nothing is relaxed");
+    CHECK(kai_wall_truth_of(2, "52", 52, "connected", "protect", 1) == KAI_WALL_TRUE_OK, "Kai's app closed: still On");
     CHECK(kai_wall_truth_of(2, "52", 52, "not_permitted", "protect", 0) == KAI_WALL_TRUE_NO_ACCESS, "no Full Disk Access");
     CHECK(kai_wall_truth_of(-1, "52", 52, "connected", "protect", 0) == KAI_WALL_TRUE_NONE, "no verified heartbeat");
     CHECK(kai_wall_truth_of(1, "34", 34, NULL, NULL, 0) == KAI_WALL_TRUE_OK, "Internet, current build (no valve)");

@@ -131,7 +131,7 @@ struct ProtectionPanel: View {
         VStack(alignment: .leading, spacing: compact ? 5 : 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(s.title).font(.system(size: compact ? 14 : 19, weight: .semibold))
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)   // wraps beside the pill, never cut off
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 HealthPill(text: s.health, attention: s.needsAttention)
             }

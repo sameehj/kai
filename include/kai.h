@@ -486,7 +486,7 @@ enum {
     KAI_WALL_TRUE_NONE = 0,       /* no verified heartbeat */
     KAI_WALL_TRUE_NO_ACCESS,      /* running, without Full Disk Access */
     KAI_WALL_TRUE_OLD,            /* an older build than the one Kai.app carries */
-    KAI_WALL_TRUE_LIMITED,        /* the safety valve (or a missing app): some checks only record */
+    KAI_WALL_TRUE_LIMITED,        /* not used since preview.5: Kai never relaxes a check by itself */
     KAI_WALL_TRUE_OK
 };
 /* running: the heartbeat's build ("" = too old to say). bundled: 0 = unknown. */

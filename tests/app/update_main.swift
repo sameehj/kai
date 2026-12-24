@@ -88,5 +88,5 @@ func header(_ build: String, valve: String, health: String, bundled: Int) -> Str
 }
 check(StorageReadiness.isProtectedHeader(header(#""build":"52","#, valve: "protect", health: "Protected", bundled: 52)), "Repair: current build is protected")
 check(header("", valve: "protect", health: "Protected", bundled: 52) == StorageReadiness.oldBuildHeader, "Repair: build 50 (no number) is an old build")
-check(header(#""build":"52","#, valve: "degraded", health: "Limited", bundled: 52) == StorageReadiness.degradedHeader, "Repair: limited")
+check(header(#""build":"52","#, valve: "degraded", health: "Protected", bundled: 52) == StorageReadiness.protectedHeader, "Repair: slow checks, still protected")
 print(fails == 0 ? "all passed" : "\(fails) failed"); exit(fails == 0 ? 0 : 1)

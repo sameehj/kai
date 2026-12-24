@@ -195,21 +195,13 @@ static void print_state_line(void) {
     int files = kai_wall_truth("storage"), inet = kai_wall_truth("network");
     cJSON *sh = fresh_json("/tmp/kai-storage-health.json", 30);
     if (sh) {
-        cJSON *v = cJSON_GetObjectItemCaseSensitive(sh, "valve");
-        cJSON *vm = v ? cJSON_GetObjectItemCaseSensitive(v, "mode") : NULL;
         cJSON *mode = cJSON_GetObjectItemCaseSensitive(sh, "mode");
-        cJSON *missing = cJSON_GetObjectItemCaseSensitive(sh, "app_missing");
         const char *m = cJSON_IsString(mode) ? mode->valuestring : "?";
-        const char *val = cJSON_IsString(vm) ? vm->valuestring : "protect";
         if (files == KAI_WALL_TRUE_NO_ACCESS) snprintf(storage, sizeof storage, "needs Full Disk Access");
         else if (files == KAI_WALL_TRUE_OLD)
             snprintf(storage, sizeof storage, "an old build is running (build %d is installed): open Kai to finish updating",
                      kai_bundled_extension_build("/Applications/Kai.app", KAI_FILES_EXTENSION_ID));
-        else if (strcmp(m, "block") != 0) snprintf(storage, sizeof storage, "Record only");
-        else if (strcmp(val, "protect") != 0)
-            snprintf(storage, sizeof storage, "limited, Kai used too much CPU (secrets still blocked)");
-        else if (cJSON_IsTrue(missing)) snprintf(storage, sizeof storage, "limited, Kai's app isn't running (secrets still blocked)");
-        else snprintf(storage, sizeof storage, "Protect");
+        else snprintf(storage, sizeof storage, "%s", !strcmp(m, "block") ? "Protect" : "Record only");
         cJSON *sst = cJSON_GetObjectItemCaseSensitive(sh, "state");
         if (cJSON_IsString(sst) && !strcmp(sst->valuestring, "Off")) snprintf(storage, sizeof storage, "allowing everything (Off)");
         cJSON_Delete(sh);

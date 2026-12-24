@@ -674,8 +674,7 @@ int kai_wall_truth_of(int level, const char *running, int bundled, const char *e
     if (level < 0) return KAI_WALL_TRUE_NONE;
     if (es && !strcmp(es, "not_permitted")) return KAI_WALL_TRUE_NO_ACCESS;
     if (bundled > 0 && (!running || atoi(running) < bundled)) return KAI_WALL_TRUE_OLD;
-    /* Limited means secrets are still blocked: never said of a wall that only records. */
-    if (level == 2 && ((valve && *valve && strcmp(valve, "protect") != 0) || app_missing)) return KAI_WALL_TRUE_LIMITED;
+    (void)valve; (void)app_missing;   /* slow checks or a closed app: every check still blocks */
     return KAI_WALL_TRUE_OK;
 }
 

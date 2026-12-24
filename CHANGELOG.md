@@ -5,8 +5,8 @@
 Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Includes previews 2, 3 and 4 (none was published). Files extension build 53, Internet extension build 34.
 
 - **Kai updates both extensions itself** when it opens after an update, only where that protection is on, and confirms it from the running extension's own heartbeat (which now carries its build).
-- **Honest status:** never "On" or "Protected" while an old build runs or the safety valve is recording only.
-- **The safety valve never drops the blocking of a secret,** only checks of files without secrets.
+- **Honest status:** never "On" or "Protected" while an old build runs.
+- **Kai never relaxes a check by itself.** Earlier previews could switch some blocks to recording only when Kai was slow or its app was closed. That is gone: every check stays on. Slow periods are only noted in the diagnostics.
 - **Much less CPU:** an agent opening files 59.9 → about 5 µs per event; no check removed.
 - **Crypto wallets are protected:** Exodus, Atomic, Guarda, Coinomi, Electrum, Sparrow, Wasabi, Monero, Bitcoin Core, Litecoin, Dogecoin, Ethereum and Foundry keystores, Solana keys, and what browser extensions such as MetaMask and Phantom store. Also Opera's logins and Slack's session. Their own apps keep working. One new group in Settings: Crypto wallets.
 - **Removing Kai no longer breaks Claude Code:** uninstall keeps one small pass-through script for open sessions, and Kai removes its own left-over setting when that script is missing.

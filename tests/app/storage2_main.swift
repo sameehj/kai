@@ -170,13 +170,11 @@ check(QuitSheetText.body == "Your agents won't be checked until you open Kai aga
 check(QuitSheetText.buttons == ["Pause for 15 minutes", "Quit and Turn Off", "Cancel"], "quit sheet buttons, Pause first (default)")
 check(!AppLifecycleText.loginItemsOff.isEmpty && AppLifecycleText.loginItemsOff.contains("Login Items"), "Repair names Login Items")
 var deg = all; deg.valve = "degraded"
-check(StorageReadiness.evaluate(deg).header == "Kai limited itself. Your secrets are still blocked; some other checks only record.",
-      "valve degraded: the amber header, exactly")
-check(!StorageReadiness.isProtectedHeader(StorageReadiness.evaluate(deg).header), "degraded is never the protected header")
+check(StorageReadiness.isProtectedHeader(StorageReadiness.evaluate(deg).header), "slow checks: still protected, nothing is relaxed")
 var stuck = all; stuck.valve = "stuck"
-check(StorageReadiness.evaluate(stuck).header == StorageReadiness.stuckHeader, "three degrades today: says it lasts until tomorrow")
+check(StorageReadiness.evaluate(stuck).header == StorageReadiness.protectedHeader, "slow three times today: still protected")
 var gone = all; gone.appMissing = true
-check(StorageReadiness.evaluate(gone).header == StorageReadiness.degradedHeader, "app missing: secrets only")
+check(StorageReadiness.evaluate(gone).header == StorageReadiness.protectedHeader, "app closed: still protected")
 var degGap = deg; degGap.fullDiskAccess = false
 check(StorageReadiness.evaluate(degGap).header.hasPrefix("Storage protection isn't active"), "a real gap wins over the valve")
 let hb = """
