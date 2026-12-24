@@ -465,6 +465,8 @@ struct TimelineEvent: Identifiable, Equatable {
     var fullPath: String = ""
     /// A connection's site (Seen or Stopped): Block site / Unblock.
     var site: String? = nil
+    /// Stops: why, in plain words (the copied text carries it too).
+    var why: String = ""
     var isConnection: Bool { kind == .connection || site != nil }
 }
 
@@ -674,7 +676,8 @@ extension Timeline {
                                           title: StopWords.line(e), object: shownObj, outcome: "Stopped",
                                           evidence: item.source, what: item.explanation, stopEventID: e.id,
                                           evidenceLevel: EventWords.evidenceLevel(.stop),
-                                          fullPath: e.actionLabel == "Command" ? "" : (e.excerpt ?? "")))
+                                          fullPath: e.actionLabel == "Command" ? "" : (e.excerpt ?? ""),
+                                          why: CardText.why(e.detail)))
             if g.start == 0 || ts < g.start { g.start = ts }
             out[gid] = g
         }

@@ -141,6 +141,7 @@ enum CardText {
         }
         lines.append("Action: \(e.title)")
         lines.append("Decision: \(e.outcome)")
+        if !e.why.isEmpty { lines.append("Why: \(e.why)") }
         lines.append("Evidence: \(CopyText.label(e.evidenceLevel.isEmpty ? e.evidence : e.evidenceLevel))")
         lines.append("Event ID: \(e.stopEventID ?? e.id)")
         return CopyText.clean(lines)

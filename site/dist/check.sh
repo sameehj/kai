@@ -7,13 +7,22 @@
 #
 #   - Reads only. It changes nothing and installs nothing.
 #   - No network. Nothing leaves this computer.
-#   - Never prints a secret, a file name or a project name. Only counts, plus
-#     the folder name of any skill it flags, so you can remove it.
-#   - Never opens login files (auth.json, .credentials.json).
+#   - Never prints a whole secret: at most its last 4 characters, so you can find
+#     it on the service's page. It also names the chats that hold one.
+#   - Never opens login files (auth.json, .credentials.json) or your key files.
+#
+#   sh kai-check.sh                 which secrets, and in which chats, so you can
+#                                   replace them. For you: don't share it.
+#   sh kai-check.sh --share         counts only: no file names, safe to share
+#   sh kai-check.sh --env .env      also: are the values of this .env file in your
+#                                   chats? Reads that one file, prints names only.
+#   sh kai-check.sh --all           also a Cursor database over 5 GB
+#
+# Don't take our word for "no network". On a Mac, macOS itself can forbid it:
+#   sandbox-exec -p '(version 1)(allow default)(deny network*)' sh kai-check.sh
 #
 # Covers Claude Code, Codex and Cursor on macOS and Linux.
 # Needs perl, and sqlite3 for Cursor's main chat database (macOS has both).
-# A Cursor database over 5 GB is skipped; add --all to read it anyway.
 # Everything is inside main(), so a half-finished download runs nothing.
 
 main() {
@@ -21,9 +30,15 @@ main() {
   perl - "$@" <<'PERL'
 use strict; use warnings;
 use Cwd (); use File::Find (); use JSON::PP (); use Digest::SHA qw(sha256);
+use MIME::Base64 qw(decode_base64 encode_base64);
 $| = 1;
 
-my $all_db = grep { $_ eq '--all' } @ARGV;
+my ($all_db, $where, @envs) = (0, 1);
+while (defined(my $a = shift @ARGV)) {
+  if ($a eq '--all') { $all_db = 1 } elsif ($a eq '--where') { $where = 1 } elsif ($a eq '--share') { $where = 0 }
+  elsif ($a eq '--env' && @ARGV) { push @envs, shift @ARGV }
+  else { die "usage: sh kai-check.sh [--share] [--env FILE] [--all]\n" }
+}
 my $home   = $ENV{HOME} or die "HOME is not set\n";
 my $claude = $ENV{CLAUDE_CONFIG_DIR} || "$home/.claude";
 my $codex  = $ENV{CODEX_HOME}        || "$home/.codex";
@@ -35,25 +50,58 @@ sub c { my ($n, $s) = @_; $tty ? "\e[${n}m$s\e[0m" : $s }
 
 # ---------- 1. Secrets in saved chats ----------
 # Only formats that are hard to mistake for anything else. A missed secret is
-# better than a false alarm. Quotes and newlines may be JSON-escaped, hence \\.
+# better than a false alarm. Each rule: name, plural, literals that must appear
+# (a fast skip), pattern, and a test that says how sure the match is:
+#   2  complete: a checksum or the key's own structure proves nothing is missing
+#   1  looks right, but this format has nothing to check against
+#   0  cut off, hidden or made up: reported apart, never counted
+my $B = qr/(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))/; my $E = qr/(?![A-Za-z0-9_-])/;
+sub crc_ok {                             # GitHub and npm end in a CRC32 of the rest
+  my ($body, $sum) = $_[0] =~ /_([A-Za-z0-9]{30})([A-Za-z0-9]{6})$/ or return 1;   # another length: can't tell
+  my $crc = 0xFFFFFFFF;
+  for my $ch (unpack 'C*', $body) { $crc ^= $ch; $crc = $crc & 1 ? ($crc >> 1) ^ 0xEDB88320 : $crc >> 1 for 1 .. 8 }
+  $crc ^= 0xFFFFFFFF;
+  my $o = ''; for (1 .. 6) { $o = ('0' .. '9', 'A' .. 'Z', 'a' .. 'z')[$crc % 62] . $o; $crc = int($crc / 62) }
+  return $o eq $sum ? 2 : 0;
+}
+my $one = sub { 1 }; my $two = sub { 2 };
 my @RULES = (
-  ['private key', 'private keys', ['PRIVATE KEY-----'],
-    qr/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----(?:\\+[nr]|\s)+([A-Za-z0-9+\/=]{40,})/],
-  ['AWS secret key', 'AWS secret keys', ['aws_secret_access_key', 'AWS_SECRET_ACCESS_KEY'],
-    qr/(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY)[\\"'\s=:]+([A-Za-z0-9\/+]{40})(?![A-Za-z0-9\/+=])/],
-  ['GitHub token', 'GitHub tokens', ['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_'],
-    qr/(?<![A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})/],
-  ['GitLab token', 'GitLab tokens', ['glpat-'], qr/(?<![A-Za-z0-9_])(glpat-[A-Za-z0-9_-]{20,})/],
-  ['Slack token', 'Slack tokens', ['xoxb-', 'xoxa-', 'xoxp-', 'xoxr-', 'xoxs-'],
-    qr/(?<![A-Za-z0-9_])(xox[baprs]-[0-9]{8,}-[A-Za-z0-9-]{16,})/],
-  ['Stripe live key', 'Stripe live keys', ['k_live_'], qr/(?<![A-Za-z0-9_])([sr]k_live_[A-Za-z0-9]{20,})/],
-  ['Anthropic key', 'Anthropic keys', ['sk-ant-'], qr/(?<![A-Za-z0-9_-])(sk-ant-(?:api|admin|oat)[0-9]{2}-[A-Za-z0-9_-]{40,})/],
+  ['private key', 'private keys', ['PRIVATE KEY-----'], undef],
+  ['Anthropic key', 'Anthropic keys', ['sk-ant-'], qr/$B(sk-ant-[a-z]+[0-9]{2}-[A-Za-z0-9_-]{20,})/,
+    sub { $_[0] =~ /^sk-ant-(?:api03|admin01)-[\w-]{93}AA$/ || $_[0] =~ /^sk-ant-(?!api03|admin01)[a-z]+\d\d-[\w-]{80,}AA$/ ? 2 : 0 }],
   ['OpenAI key', 'OpenAI keys', ['sk-proj-', 'sk-svcacct-', 'sk-admin-', 'T3BlbkFJ'],
-    qr/(?<![A-Za-z0-9_-])(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})/],
-  ['OpenRouter key', 'OpenRouter keys', ['sk-or-v1-'], qr/(?<![A-Za-z0-9_-])(sk-or-v1-[a-f0-9]{48,})/],
+    qr/$B(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})/,
+    sub { $_[0] =~ /^sk-(?:[a-z]+-(?:[\w-]{74}|[\w-]{58})T3BlbkFJ(?:[\w-]{74}|[\w-]{58})|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})$/ ? 2
+        : $_[0] =~ /T3BlbkFJ[\w-]{20,}$/ ? 1 : 0 }],
+  ['GitHub token', 'GitHub tokens', ['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_'],
+    qr/$B(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})$E/, sub { $_[0] =~ /^gh._/ ? crc_ok($_[0]) : 1 }],
+  ['npm token', 'npm tokens', ['npm_'], qr/$B(npm_[A-Za-z0-9]{36})$E/, \&crc_ok],
+  ['AWS secret key', 'AWS secret keys', ['aws_secret_access_key', 'AWS_SECRET_ACCESS_KEY', 'SecretAccessKey', 'secretAccessKey'],
+    qr/(?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY|[Ss]ecretAccessKey)[\\"'\s=:]+([A-Za-z0-9\/+]{40})(?![A-Za-z0-9\/+=])/, $one],
+  ['Google API key', 'Google API keys', ['AIza'], qr/$B(AIza[A-Za-z0-9_-]{35})$E/, $one],
+  ['Google OAuth secret', 'Google OAuth secrets', ['GOCSPX-'], qr/$B(GOCSPX-[A-Za-z0-9_-]{28})$E/, $one],
+  ['GitLab token', 'GitLab tokens', ['glpat-'], qr/$B(glpat-[A-Za-z0-9_.-]{20,})/, $one],
+  ['Slack token', 'Slack tokens', ['xoxb-', 'xoxa-', 'xoxp-', 'xoxr-', 'xoxs-'], qr/$B(xox[baprs]-[0-9]{8,}-[A-Za-z0-9-]{16,})/, $one],
+  ['Stripe live key', 'Stripe live keys', ['k_live_'], qr/$B([sr]k_live_[A-Za-z0-9]{20,})/, $one],
+  ['OpenRouter key', 'OpenRouter keys', ['sk-or-v1-'], qr/$B(sk-or-v1-[a-f0-9]{64})$E/, $one],
+  ['Hugging Face token', 'Hugging Face tokens', ['hf_'], qr/$B(hf_[A-Za-z]{34})$E/, $one],
+  ['Groq key', 'Groq keys', ['gsk_'], qr/$B(gsk_[A-Za-z0-9]{52})$E/, $one],
+  ['xAI key', 'xAI keys', ['xai-'], qr/$B(xai-[A-Za-z0-9]{80})$E/, $one],
+  ['Perplexity key', 'Perplexity keys', ['pplx-'], qr/$B(pplx-[A-Za-z0-9]{48})$E/, $one],
+  ['Replicate token', 'Replicate tokens', ['r8_'], qr/$B(r8_[A-Za-z0-9]{37})$E/, $one],
+  ['SendGrid key', 'SendGrid keys', ['SG.'], qr/$B(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})$E/, $one],
+  ['PyPI token', 'PyPI tokens', ['pypi-AgEIcHlwaS5vcmc'], qr/$B(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,})/, $one],
+  ['DigitalOcean token', 'DigitalOcean tokens', ['dop_v1_'], qr/$B(dop_v1_[a-f0-9]{64})$E/, $one],
+  ['Databricks token', 'Databricks tokens', ['dapi'], qr/$B(dapi[a-f0-9]{32}(?:-\d)?)$E/, $one],
+  ['Notion token', 'Notion tokens', ['ntn_'], qr/$B(ntn_[0-9]{11}[A-Za-z0-9]{35})$E/, $one],
+  ['Linear key', 'Linear keys', ['lin_api_'], qr/$B(lin_api_[A-Za-z0-9]{40})$E/, $one],
+  ['Shopify token', 'Shopify tokens', ['shpat_', 'shpca_', 'shppa_', 'shpss_'], qr/$B(shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})$E/, $one],
+  ['crypto wallet key', 'crypto wallet keys', ['PRIVATE_KEY', 'private_key', 'privateKey'],
+    qr/(?:PRIVATE_KEY|private_key|privateKey)[\\"'\s=:]+((?:0x)?[a-f0-9]{64})(?![a-f0-9])/, $one],
   ['database password', 'database passwords',
     ['postgres://', 'postgresql://', 'mysql://', 'mongodb://', 'mongodb+srv://', 'redis://', 'rediss://'], undef],
 );
+my $ANY = join '|', map { quotemeta } map { @{ $_->[2] } } @RULES; $ANY = qr/$ANY/;
 my $DB = qr{(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?)://[^\s:@/"'\\<>]*:([^\s@/"'\\<>]{6,})@([A-Za-z0-9.-]+)};
 
 sub fake {                               # documentation and test values
@@ -71,36 +119,92 @@ sub fake_db {
   return $pw =~ /x{4,}|\.{3}|your|(.)\1{4,}/i;
 }
 
-my (%found, %all, %kinds, %oldest, %files, %unread);
-sub scan_text {
-  my ($agent, $l) = @_;
-  my $hit = 0;
-  for my $r (@RULES) {
-    my ($one, undef, $lits, $re) = @$r;
-    my $may = 0; for (@$lits) { if (index($l, $_) >= 0) { $may = 1; last } }   # fast skip
-    next unless $may;
-    if (!$re) {
-      while ($l =~ /$DB/g) { my ($p, $o) = ($1, $2); next if fake_db($p, $o); note($agent, $one, "$p\@$o"); $hit = 1 }
-      next;
-    }
-    while ($l =~ /$re/g) { my $v = $1; next if fake($v); note($agent, $one, $v); $hit = 1 }
+# A private key's text -> (how sure, id, what it is). OpenSSH and PEM keys carry
+# their own length, so a cut or altered one shows.
+sub key_check {
+  my ($label, $t) = @_;
+  $t =~ s/\\+r//g; $t =~ s/\\+n|\n/\n/g; $t =~ s/\\+t/\t/g;
+  $t =~ s/^[ \t>|+-]*\d+(?:\t|:|\xe2\x86\x92)[ \t]*//mg;           # line numbers an agent's file view adds
+  my $locked = $label =~ /ENCRYPTED/ || $t =~ s/^\s*Proc-Type:[^\n]*ENCRYPTED[^\n]*\n(?:[ \t]*DEK-Info:[^\n]*\n)?//m;
+  $t =~ s/[\s"'\\>|]+//g;
+  return (0) if length $t < 60 || $t =~ m{[^A-Za-z0-9+/=]} || $t =~ /EXAMPLE|x{6,}/;
+  my $d = decode_base64($t);
+  if (substr($d, 0, 15) eq "openssh-key-v1\0") {
+    my $p = 15; my $str = sub { return if $p + 4 > length $d; my $n = unpack 'N', substr $d, $p, 4;
+      return if $n > length($d) - $p - 4; my $v = substr $d, $p + 4, $n; $p += 4 + $n; $v };
+    my $cipher = $str->(); my $kdf = $str->(); my $opt = $str->(); $p += 4; my $pub = $str->(); my $prv = $str->();
+    return (0) unless defined $prv && length $prv;
+    my ($type) = length $pub > 4 ? substr($pub, 4, unpack 'N', $pub) : '';
+    (my $fp = encode_base64(sha256($pub), '')) =~ s/=+$//;
+    return (2, $pub, 'SSH key ' . ($type =~ /ed25519/ ? 'ed25519' : $type =~ /rsa/ ? 'RSA' : $type =~ /ecdsa/ ? 'ECDSA' : ''), "SHA256:$fp", $cipher ne 'none');
   }
-  if ($hit && $l =~ /"(?:timestamp|createdAt)"\s*:\s*"(\d{4}-\d\d-\d\d)T/) {
-    $oldest{$agent} = $1 if !$oldest{$agent} || $1 lt $oldest{$agent};
+  my $kind = $label =~ /RSA/ ? 'RSA key' : $label =~ /EC/ && !$locked ? 'EC key' : 'private key';
+  return (2, $d, $kind, '', 1) if $locked && $label !~ /ENCRYPTED/ && length($d) > 100 && length($d) % 8 == 0;
+  my ($b0, $l) = unpack 'CC', $d; return (0) if $b0 != 0x30;
+  my $h = 2; if ($l & 0x80) { my $n = $l & 0x7f; return (0) if !$n || $n > 4; $l = 0; $l = $l * 256 + ord substr $d, $h++, 1 for 1 .. $n }
+  return (0) if $h + $l != length $d;
+  return (2, $d, $kind, '', $locked);
+}
+
+my (%found, %all, %kinds, %oldest, %files, %unread, %sure, %info, %bad, $locked);
+my (%envval, $ENVRE, %envhit);
+for my $f (@envs) {                      # --env: names and values of the file you named
+  open my $h, '<', $f or die "can't read $f\n";
+  while (<$h>) {
+    next unless /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#]*))/;
+    my ($k, $v) = ($1, $2 // $3 // $4);
+    $envval{$v}{$k} = 1 if length $v >= 10 && $v !~ m{^(?:https?://(?:localhost|127\.)|\d+$|/)} && !fake($v);
+  }
+}
+if (%envval) { my $r = join '|', map { quotemeta } sort { length $b <=> length $a } keys %envval; $ENVRE = qr/$r/ }
+
+sub scan_text {
+  my ($agent, $l, $file) = @_;
+  if ($ENVRE) { while ($l =~ /($ENVRE)/g) { $envhit{$_}{$agent} = 1 for keys %{ $envval{$1} } } }
+  return unless $l =~ $ANY;
+  my $date = $l =~ /"(?:timestamp|createdAt)"\s*:\s*"(\d{4}-\d\d-\d\d)T/ ? $1 : '';
+  for my $r (@RULES) {
+    my ($name, undef, $lits, $re, $test) = @$r;
+    my $may = 0; for (@$lits) { if (index($l, $_) >= 0) { $may = 1; last } }
+    next unless $may;
+    if ($name eq 'private key') {
+      while ($l =~ /-----BEGIN ((?:[A-Z]+ )?PRIVATE KEY)-----((?:(?!-----(?:BEGIN|END)).){0,20000})(-----END [A-Z ]*PRIVATE KEY-----)?/gs) {
+        my ($sure, $id, $what, $fp, $lock) = $3 ? key_check($1, $2) : (0);
+        if ($sure) { note($agent, $name, $id, $sure, $what, $fp || '', $date, $file, $lock) }
+        elsif (length $2 > 20) { my $x = substr $2, 0, 400; $bad{$name}{sha256($x)} = 1 }
+      }
+    } elsif ($name eq 'database password') {
+      while ($l =~ /$DB/g) { my ($p, $o) = ($1, $2); next if fake_db($p, $o); note($agent, $name, "$p\@$o", 1, $name, $o, $date, $file) }
+    } else {
+      while ($l =~ /$re/g) {
+        my $v = $1; my $sure = fake($v) ? 0 : $test->($v);
+        if ($sure) { note($agent, $name, $v, $sure, $name, '...' . substr($v, -4), $date, $file) } else { $bad{$name}{sha256($v)} = 1 }
+      }
+    }
   }
 }
 sub scan_file {
   my ($agent, $f) = @_;
   open my $h, '<:raw', $f or do { $unread{$agent}++; return };
   $files{$agent}++;
-  while (my $l = <$h>) { scan_text($agent, $l) }
+  while (my $l = <$h>) {
+    if ($l !~ /^\s*\{/ && $l =~ /-----BEGIN [A-Z ]*PRIVATE KEY-----/) {      # a plain-text file: the key is on many lines
+      my $n = 0; while ($l !~ /-----END/ && $n++ < 200) { my $m = <$h>; last unless defined $m; $l .= $m }
+    }
+    scan_text($agent, $l, $f);
+  }
   close $h;
 }
 sub note {                               # keep a hash in memory, never the value
-  my ($agent, $kind, $v) = @_;
+  my ($agent, $kind, $v, $sure, $what, $tail, $date, $file, $lock) = @_;
   my $id = sha256($v);
   $found{$agent}{$id} = 1;
-  $kinds{$kind}++ unless $all{$id}++;
+  if (!$all{$id}++) { $kinds{$kind}++; $sure{$sure}++; $locked++ if $lock; $info{$id} = { what => $what . ($lock ? ' (has a passphrase)' : ''), tail => $tail } }
+  my $i = $info{$id}; $i->{agent}{$agent} = 1; $i->{file}{$file} = 1 if keys %{ $i->{file} || {} } < 200;
+  if ($date) {
+    $i->{first} = $date if !$i->{first} || $date lt $i->{first}; $i->{last} = $date if !$i->{last} || $date gt $i->{last};
+    $oldest{$agent} = $date if !$oldest{$agent} || $date lt $oldest{$agent};
+  }
 }
 sub walk {
   my ($agent, $want, @paths) = @_;
@@ -131,7 +235,7 @@ sub scan_cursor_db {
   }
   binmode $h;
   my $rows = 0;
-  while (my $l = <$h>) { $rows++; scan_text('Cursor', $l) }
+  while (my $l = <$h>) { $rows++; scan_text('Cursor', $l, 'Cursor\'s chat database') }
   my $ok = close $h;
   $files{Cursor}++ if $ok || $rows;
   $curnote = 'part or all of Cursor\'s main chat database (it couldn\'t be read)' if !$ok;
@@ -148,7 +252,7 @@ my $n = keys %all;
 my $nfiles = 0; $nfiles += $_ for values %files;
 if (!$has_claude && !$has_codex && !$has_cursor) { print "Claude Code, Codex and Cursor weren't found here, so no chats were checked.\n" }
 elsif (!$nfiles) { print c(33, "No saved chats could be read, so there is no result."), "\n" }
-elsif ($n)       { print c('1;31', "$n secret" . ($n == 1 ? '' : 's') . " found in your AI agents' saved chats, in plain text"), "\n" }
+elsif ($n)       { print c('1;31', "$n secret" . ($n == 1 ? '' : 's') . " in your AI agents' saved chats, in plain text"), "\n" }
 else             { print c('1;32', "No known secret formats found in your saved chats"), "\n" }
 for my $a ('Claude Code', 'Codex', 'Cursor') {
   next unless $files{$a} || $unread{$a};
@@ -160,7 +264,33 @@ if ($n) {
   my %pl = map { $_->[0] => $_->[1] } @RULES;
   print "  Types: ", join(', ', map { "$kinds{$_} " . ($kinds{$_} == 1 ? $_ : $pl{$_}) }
     sort { $kinds{$b} <=> $kinds{$a} || $a cmp $b } keys %kinds), "\n";
-  print "  Saved chats usually hold what was sent to the AI provider. Replace these keys.\n";
+  my ($s2, $s1) = ($sure{2} || 0, $sure{1} || 0);
+  print "\n";
+  printf "  %d %s complete: the key's own checksum or structure is intact, nothing hidden.\n", $s2, $s2 == 1 ? 'is' : 'are' if $s2;
+  printf "  %d %s the right format, but this kind can't be checked further.\n", $s1, $s1 == 1 ? 'has' : 'have' if $s1;
+  printf "  %d private key%s a passphrase, so %s useless without it.\n", $locked, $locked == 1 ? ' has' : 's have', $locked == 1 ? "it's" : "they're" if $locked;
+  print "  Some may be test keys or already replaced. Only the service can say if one still\n",
+        "  works, and asking it would mean sending your key out, so this check doesn't.\n";
+}
+my $nbad = 0; $nbad += keys %$_ for values %bad;
+print "  Not counted: $nbad cut off, hidden or made up.\n" if $nbad;
+if (@envs) {
+  my %names; $names{$_} = 1 for map { keys %$_ } values %envval;
+  my @h = sort keys %envhit;
+  print "\n", c(1, "Your .env"), "\n";
+  if (@h) { line('warn', scalar(@h) . ' of ' . keys(%names) . ' values', 'are in your saved chats, exactly as in the file:');
+            print "       $_ (", join(', ', sort keys %{ $envhit{$_} }), ")\n" for @h }
+  else { line('ok', keys(%names) . ' values checked', 'none are in your saved chats') }
+}
+if ($where && $n) {
+  print "\n", c(1, "Which ones, and where"), "  (for you: don't share this part)\n";
+  for my $i (sort { ($a->{what} cmp $b->{what}) || (($a->{first} || '~') cmp ($b->{first} || '~')) } values %info) {
+    my @f = sort keys %{ $i->{file} };
+    print "  $i->{what}  $i->{tail}\n     ", join(', ', sort keys %{ $i->{agent} }),
+      ($i->{first} ? $i->{first} eq $i->{last} ? ", $i->{first}" : ", $i->{first} to $i->{last}" : ''), "\n";
+    for my $f (@f[0 .. ($#f > 1 ? 1 : $#f)]) { (my $s = $f) =~ s/^\Q$home\E/~/; $s =~ s/[^\x20-\x7e]/?/g; print "     $s\n" }
+    print "     and ", @f - 2, " more files\n" if @f > 2;
+  }
 }
 
 # ---------- 2. Local settings ----------
@@ -267,8 +397,10 @@ print "  passwords with no known format";
 print %unread ? ", and files that could not be read.\n" : ".\n";
 
 print "\n", c(1, "Next"), "\n";
-print "  1. Replace any exposed key at the service that issued it.\n" if $n;
-print "  ", ($n ? 2 : 1), ". Keep new secrets away from your agents: https://github.com/sameehj/kai\n\n";
+if ($n && !$where) { print "  1. See which ones and where: run it again without --share.\n  2. Replace the real ones at the service that issued them, then delete the old key.\n" }
+elsif ($n) { print "  1. Replace the real ones at the service that issued them, then delete the old key.\n",
+             "     For an SSH key, compare the SHA256 code with the keys page of GitHub or your server.\n" }
+print "  ", ($n ? ($where ? 2 : 3) : 1), ". Keep new secrets away from your agents: https://github.com/sameehj/kai\n\n";
 PERL
 }
 main "$@"

@@ -123,6 +123,8 @@ int kai_plausible_secret_value(const char *match, size_t len);
 int kai_plausible_password_value(const char *match, size_t len);
 /* validator for the private_key_block rule: real key material after the header? */
 int kai_pem_rule_validate(const char *match, size_t len);
+int kai_plausible_token(const char *match, size_t len);    /* 0: a cut-off, repeated or worded stand-in */
+int kai_plausible_db_url(const char *match, size_t len);   /* 0: a variable, a stock password or localhost */
 
 #define KAI_MAX_LIST 256
 

@@ -461,6 +461,55 @@ int kai_plausible_password_value(const char *match, size_t len) {
     return !word;
 }
 
+/* A known token format that is plainly not a token: a cut-off one completed by a
+ * variable ("xoxb-123$(rand)", f"sk-{x}"), one character repeated
+ * ("ghp_xxxxxxxx"), or words ("sk-your-api-key-goes-here"). Test scripts and
+ * docs are full of these, and stopping them stopped work for nothing. A whole
+ * token followed by a variable is still a token. Reads one character past the
+ * match (the text is NUL-terminated). */
+int kai_plausible_token(const char *match, size_t len) {
+    static const struct { const char *prefix; size_t whole; } T[] = {   /* longest prefix first */
+        {"sk-ant-api03-", 90}, {"sk-ant-", 80}, {"sk-or-v1-", 60}, {"sk-proj-", 60}, {"sk-", 40},
+        {"github_pat_", 80}, {"ghp_", 40}, {"gho_", 40}, {"ghu_", 40}, {"ghs_", 40}, {"ghr_", 40},
+        {"glpat-", 26}, {"xox", 40}, {"sk_live_", 30}, {"sk_test_", 30}, {"rk_live_", 30}, {"rk_test_", 30},
+    };
+    size_t skip = 0, whole = 0;
+    for (size_t i = 0; i < sizeof T / sizeof T[0] && !whole; i++) {
+        size_t l = strlen(T[i].prefix);
+        if (len >= l && !strncmp(match, T[i].prefix, l)) { skip = l; whole = T[i].whole; }
+    }
+    if (!whole) return 1;
+    if (len < whole && match[len] && strchr("${<", match[len])) return 0;
+    int seen[256] = {0}, kinds = 0, digit = 0, upper = 0;
+    for (size_t k = skip; k < len; k++) {
+        unsigned char c = (unsigned char)match[k];
+        if (!seen[c]++) kinds++;
+        digit |= isdigit(c) != 0; upper |= isupper(c) != 0;
+    }
+    return kinds >= 4 && (digit || upper);
+}
+
+/* "postgres://user:<password>@": a variable, a stock example password or a
+ * database on this computer isn't a leaked password. */
+int kai_plausible_db_url(const char *match, size_t len) {
+    const char *end = match + len - 1;                       /* the '@' */
+    const char *u = strstr(match, "://"), *pw = u ? memchr(u + 3, ':', (size_t)(end - u - 3)) : NULL;
+    if (!pw++) return 1;
+    size_t n = (size_t)(end - pw);
+    if (n > 1 && *pw == '$') {
+        size_t k = 1;
+        while (k < n && ident_char((unsigned char)pw[k])) k++;
+        if (k == n) return 0;                                /* $NAME, whole */
+        if ((pw[1] == '{' && pw[n - 1] == '}') || (pw[1] == '(' && pw[n - 1] == ')')) return 0;
+    }
+    if (n > 1 && ((*pw == '{' && pw[n - 1] == '}') || (*pw == '<' && pw[n - 1] == '>') || !strncmp(pw, "%s", 2))) return 0;
+    static const char *const STOCK[] = {"password", "pass", "passwd", "pwd", "pw", "secret", "changeme", "example",
+                                        "user", "postgres", "mysql", "root", "admin", "xxx", "xxxx", "***", "****"};
+    for (size_t i = 0; i < sizeof STOCK / sizeof STOCK[0]; i++)
+        if (strlen(STOCK[i]) == n && !strncasecmp(pw, STOCK[i], n)) return 0;
+    return strncmp(end + 1, "localhost", 9) != 0 && strncmp(end + 1, "127.0.0.1", 9) != 0;
+}
+
 /* Generic key=value detectors: a match is a guess, not a known secret format. */
 static int generic_secret_rule(const char *rule) {
     return !strcmp(rule, "secret:password_assign") || !strcmp(rule, "secret:generic_secret_assign");

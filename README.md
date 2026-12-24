@@ -25,15 +25,22 @@ Kai runs on your Mac. Its Files protection (a macOS Endpoint Security extension)
 
 ## What secrets are sitting in your AI agents' chats?
 
-Check Claude Code, Codex and Cursor. It only reads, and nothing leaves your computer. It prints counts, never a value. You don't need Kai for this. macOS and Linux.
+Check Claude Code, Codex and Cursor. It only reads, and nothing leaves your computer. It says which ones and in which chats, and never prints a whole secret. You don't need Kai for this. macOS and Linux.
 
 ```sh
 curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh
 less kai-check.sh   # read it first
 sh kai-check.sh
+sh kai-check.sh --share   # counts only, safe to share
 ```
 
-It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.
+**Don't take our word for it.** On a Mac, macOS itself can forbid the script from using the network:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' sh kai-check.sh
+```
+
+It tells complete keys from cut-off or made-up ones, but it can't tell whether a key still works. It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.
 
 ## Kai's limits
 
