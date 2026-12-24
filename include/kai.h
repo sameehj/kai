@@ -1197,6 +1197,8 @@ int kai_audit_verify_rotation(char *err, size_t errlen);
 void kai_hook_seen(const char *agent);
 long long kai_hook_last_seen(const char *agent);
 const char *kai_home(void);       /* $KAI_HOME or ~/.kai */
+void kai_home_changed(void);      /* HOME was set to another user's: forget remembered paths */
+int kai_home_stale(unsigned *seen);   /* 1 once per change (and at first use) */
 const char *kai_audit_path(void); /* <home>/audit.log    */
 
 /* ==== 2.0 Storage Wall slice (src/storage_wall.c) ===========================

@@ -205,10 +205,11 @@ static void print_state_line(void) {
         else if (files == KAI_WALL_TRUE_OLD)
             snprintf(storage, sizeof storage, "an old build is running (build %d is installed): open Kai to finish updating",
                      kai_bundled_extension_build("/Applications/Kai.app", KAI_FILES_EXTENSION_ID));
+        else if (strcmp(m, "block") != 0) snprintf(storage, sizeof storage, "Record only");
         else if (strcmp(val, "protect") != 0)
             snprintf(storage, sizeof storage, "limited, Kai used too much CPU (secrets still blocked)");
         else if (cJSON_IsTrue(missing)) snprintf(storage, sizeof storage, "limited, Kai's app isn't running (secrets still blocked)");
-        else snprintf(storage, sizeof storage, "%s", !strcmp(m, "block") ? "Protect" : "Record only");
+        else snprintf(storage, sizeof storage, "Protect");
         cJSON *sst = cJSON_GetObjectItemCaseSensitive(sh, "state");
         if (cJSON_IsString(sst) && !strcmp(sst->valuestring, "Off")) snprintf(storage, sizeof storage, "allowing everything (Off)");
         cJSON_Delete(sh);

@@ -147,7 +147,7 @@ enum SetupSteps {
         let filesDone: Bool = { if case .running(let l) = i.files { return l >= 2 }; return false }()
         let files = Step(id: "files", title: "Files",
                          detail: filesDone ? "On: agents can't open your keys and passwords, even from a script."
-                                           : "\(f.value). Stops agents opening your keys and passwords.",
+                                           : "\(f.value)\(f.value.hasSuffix(".") ? "" : ".") Stops agents opening your keys and passwords.",
                          done: filesDone, attention: f.attention,
                          action: filesDone ? nil : action(i.files, files: true))
         let n = s.rows.first { $0.id == "internet" }!

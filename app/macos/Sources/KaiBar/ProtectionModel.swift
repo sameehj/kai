@@ -71,6 +71,8 @@ struct ProtectionInputs: Equatable {
     var paused = false
     /// Kai itself can't run (its program is missing, its policy has an error).
     var kaiProblem: String? = nil
+    /// Files is limited: why, and until when (StorageReadiness.limitedText).
+    var limitedText: String? = nil
 }
 
 struct StatusRow: Equatable, Identifiable {
@@ -97,7 +99,7 @@ struct ProtectionSummary: Equatable {
     static let attentionWord = "Needs attention"
 
     static func make(_ i: ProtectionInputs) -> ProtectionSummary {
-        var rows = [filesRow(i.files), internetRow(i.internet)]
+        var rows = [filesRow(i.files, limited: i.limitedText), internetRow(i.internet)]
         if let a = agentsRow(i.agents) { rows.append(a) }
         let attention = i.paused || i.kaiProblem != nil || rows.contains(where: \.attention)
         let anyProtection: Bool = {
@@ -119,13 +121,13 @@ struct ProtectionSummary: Equatable {
                                  agentsLine: agentsLine(i.agents))
     }
 
-    static func filesRow(_ w: WallReading) -> StatusRow {
+    static func filesRow(_ w: WallReading, limited: String? = nil) -> StatusRow {
         func r(_ v: String, _ fix: FixTarget?, attention: Bool = true) -> StatusRow {
             StatusRow(id: "files", label: "Files", value: v, attention: attention, fix: fix)
         }
         if let u = updateRow(w, id: "files", label: "Files") { return u }
         switch w {
-        case .limited: return r("Limited while your Mac is busy. Your secrets are still blocked.", nil)
+        case .limited: return r(limited ?? "Kai limited itself. Your secrets are still blocked.", nil)
         case .running(let l) where l >= 2: return r("On", nil, attention: false)
         case .running(let l) where l == 1: return r("Watching only", .protection)
         case .running: return r("Off", .setup)                 // heartbeat says off, or none: not running

@@ -14,9 +14,22 @@
 
 void kai_sha256_hex(const void *data, size_t n, char out[65]);
 
+/* The Files extension starts as root and can start before anyone logs in, so its
+ * home changes once (kai_home_changed). Remembered paths are per thread and
+ * dropped then: a file event handled first must not pin root's home. */
+static _Atomic unsigned home_gen = 1;
+void kai_home_changed(void) { home_gen++; }
+int kai_home_stale(unsigned *seen) {
+    unsigned g = home_gen;
+    if (*seen == g) return 0;
+    *seen = g;
+    return 1;
+}
+
 const char *kai_home(void) {
-    static char buf[1024];
-    if (buf[0]) return buf;
+    static _Thread_local char buf[1024];
+    static _Thread_local unsigned seen;
+    if (!kai_home_stale(&seen) && buf[0]) return buf;
     /* Release builds ignore KAI_HOME (only dev and test builds honour it). */
     const char *env = KAI_ENV_OVERRIDES ? getenv("KAI_HOME") : NULL;
     if (env && *env) { kai_strlcpy(buf, env, sizeof buf); return buf; }
@@ -27,8 +40,9 @@ const char *kai_home(void) {
 }
 
 const char *kai_audit_path(void) {
-    static char buf[1100];
-    if (!buf[0]) snprintf(buf, sizeof buf, "%s/audit.log", kai_home());
+    static _Thread_local char buf[1100];
+    static _Thread_local unsigned seen;
+    if (kai_home_stale(&seen) || !buf[0]) snprintf(buf, sizeof buf, "%s/audit.log", kai_home());
     return buf;
 }
 
