@@ -206,12 +206,12 @@ struct StorageTurnOnBar: View {
             HStack(spacing: 10) {
                 Image(systemName: "folder.badge.questionmark").foregroundStyle(Theme.muted)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Storage protection is off.").font(.system(size: 12.5))
+                    Text("Files protection is off.").font(.system(size: 12.5))
                     Text("When it's on, Kai stops agents opening your keys, logins and agents' configuration, even from a script they wrote.")
                         .font(.system(size: 11.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button("Turn on Storage protection (preview)") { StorageProtection.turnOn(model: model, storage: storage) }
+                Button("Turn on Files protection") { StorageProtection.turnOn(model: model, storage: storage) }
                     .buttonStyle(LimeButtonStyle(subtle: true))
                     .disabled(model.busy || storage.state == .activating)
             }

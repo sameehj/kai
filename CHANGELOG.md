@@ -1,6 +1,14 @@
 # Changelog
 
-## 2.0.0-preview.5 (unreleased)
+## 2.0.0
+
+Notes: [docs/release/2.0.0.md](docs/release/2.0.0.md). Everything in 2.0.0-preview.5 (not published), and:
+
+- **Updating reopens Kai,** so the new version and its extensions take over. A release installs over its previews.
+- **Setup says when part of Kai is missing,** and a development copy can't uninstall the installed Kai.
+- `kai status` and the installer describe Files protection as it is.
+
+## 2.0.0-preview.5 (not published; it ships in 2.0.0)
 
 Notes: [docs/release/2.0.0-preview.5.md](docs/release/2.0.0-preview.5.md). Includes previews 2, 3 and 4 (none was published). Files extension build 54, Internet extension build 34.
 

@@ -140,9 +140,10 @@ enum SetupSteps {
         let s = ProtectionSummary.make(i)
         let connected = i.agents.filter(\.connected)
         let agents = Step(id: "agents", title: "Agents",
-                          detail: connected.isEmpty ? "Kai didn't find a supported agent yet. Kai connects Claude Code, Cursor and Codex by itself."
-                                                    : "Kai connected \(s.agentsLine).",
-                          done: !connected.isEmpty, attention: false, action: connected.isEmpty ? .agents : nil)
+                          detail: i.kaiProblem.map { $0 + "." } ?? (connected.isEmpty ? "Kai didn't find a supported agent yet. Kai connects Claude Code, Cursor and Codex by itself."
+                                                    : "Kai connected \(s.agentsLine)."),
+                          done: !connected.isEmpty && i.kaiProblem == nil, attention: i.kaiProblem != nil,
+                          action: connected.isEmpty ? .agents : nil)
         let f = s.rows.first { $0.id == "files" }!
         let filesDone: Bool = { if case .running(let l) = i.files { return l >= 2 }; return false }()
         let files = Step(id: "files", title: "Files",

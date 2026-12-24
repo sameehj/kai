@@ -842,7 +842,7 @@ static void version_record(void) {
 /* Spec §2: the first save. After installing, say what is watched and how to
  * see Kai work in ten seconds. */
 static void try_it(const char *names) {
-    printf("\nKai Preview now checks %s before supported actions run. It's an extra safety layer, not "
+    printf("\nKai now checks %s before supported actions run. It's an extra safety layer, not "
            "isolation: a program the agent runs can get around it.\n"
            "See it work: kai demo (a fake secret; nothing real is touched).\n"
            "Confirm with a real agent session: kai demo --live (uses the agent and its model quota).\n"

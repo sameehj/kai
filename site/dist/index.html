@@ -9,7 +9,7 @@ description: Kai helps you see and control what AI coding agents can access and 
       <h1>Kai keeps your keys and passwords away from your AI agents.</h1>
       <p class="lead">Your agents can use your <code>.env</code> without seeing the values: Claude Code · Codex. Designed for Zero Trust · Zero Friction · Zero Exposure.</p>
       <p class="sublead">Set the boundaries, see the decisions, and keep working with Claude Code, Cursor or Codex.</p>
-      <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai#-get-started">Get Kai on GitHub ↗</a><a class="btn btn-secondary" href="{{ '/blog/' | relative_url }}">Read the blog →</a></div>
+      <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai/releases/latest">Download Kai for Mac ↗</a><a class="btn btn-secondary" href="{{ '/blog/' | relative_url }}">Read the blog →</a></div>
       <div class="meta">Open source · Local first · macOS 13 or later</div>
     </div>
     <div class="hero-art" aria-hidden="true"><div class="orb"></div><img class="hero-shield" src="{{ '/assets/kai-logo.png' | relative_url }}" alt=""><div class="floating-label label-top"><span class="dot"></span>Agent action<strong>Read private config</strong></div><div class="floating-label label-bottom"><span class="dot"></span>Kai decision<strong>Blocked · protected file</strong></div></div>
@@ -50,8 +50,8 @@ description: Kai helps you see and control what AI coding agents can access and 
   <div class="wrap">
     <div class="section-head"><div><div class="eyebrow">Current state</div><h2>What works today.</h2></div><p class="section-intro">The project documents its limits alongside its features. Known limits: a script can disguise a value; programs you run can read <code>.env</code>, so use test keys; an unknown agent that hides itself counts as you; Internet is recorded, not blocked.</p></div>
     <div class="feature-grid">
-      <div class="feature"><div class="feature-icon">◇</div><div><h3>Files protection</h3><p>A macOS Endpoint Security extension stops agents opening your keys, logins and <code>.env</code> files. Your agents' commands get the real <code>.env</code> values through <code>kai-mask</code>, which hides them in what the agent sees.</p><span class="status preview">Preview</span></div></div>
-      <div class="feature"><div class="feature-icon">✓</div><div><h3>Agent checks</h3><p>Claude Code, Codex and Cursor hooks check tool calls. In any other agent, <code>kai run</code> and <code>kai show</code> use <code>.env</code> with the values hidden.</p><span class="status preview">Preview</span></div></div>
+      <div class="feature"><div class="feature-icon">◇</div><div><h3>Files protection</h3><p>A macOS Endpoint Security extension stops agents opening your keys, logins and <code>.env</code> files. Your agents' commands get the real <code>.env</code> values through <code>kai-mask</code>, which hides them in what the agent sees.</p><span class="status">Working</span></div></div>
+      <div class="feature"><div class="feature-icon">✓</div><div><h3>Agent checks</h3><p>Claude Code, Codex and Cursor hooks check tool calls. In any other agent, <code>kai run</code> and <code>kai show</code> use <code>.env</code> with the values hidden.</p><span class="status">Working</span></div></div>
       <div class="feature"><div class="feature-icon">◎</div><div><h3>Activity</h3><p>What Kai hid and stopped, with the reason. Never a value.</p><span class="status">Working</span></div></div>
       <div class="feature"><div class="feature-icon">↗</div><div><h3>Internet</h3><p>Connections are recorded, not blocked.</p><span class="status preview">Recording</span></div></div>
     </div>

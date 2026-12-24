@@ -74,6 +74,15 @@ final class UninstallModel: ObservableObject {
         running = true
         lines = []
         leftovers = []
+        // A development copy must never take the installed Kai apart (Dec 24).
+        guard KaiInstance.isRelease else {
+            say(false, "This is a development copy of Kai. Nothing was removed. To uninstall, open Kai from Applications.")
+            result = "Nothing was removed"
+            resultOK = false
+            running = false
+            finished = true
+            return
+        }
         // 1. hooks. Claude Code's shell prefix goes first, before any file, so
         // Claude Code never points at a kai-shell that's gone (2.0).
         if kai_envmask_settings_remove() != 0 {

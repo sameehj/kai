@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
+# Never install an older Kai over a newer one (A4). A preview is older than its
+# release: 2.0.0-preview.5 < 2.0.0 (sort -V says the opposite). The package
+# build fills in @VERSION@. KAI_PREINSTALL_BIN: tests only.
+new="@VERSION@"
+kai="${KAI_PREINSTALL_BIN:-/usr/local/bin/kai}"
+key() { echo "$1" | awk -F- '{ n = split($1, v, "."); p = 99999
+    if (NF > 1) { m = split($2, w, "."); p = m > 1 ? w[m] + 0 : 0 }
+    printf("%05d%05d%05d%05d\n", v[1], v[2], v[3], p) }'; }
+if [ -x "$kai" ]; then
+    cur=$("$kai" version 2>/dev/null | awk '{print $2}')
+    if [ -n "$cur" ] && [ "$cur" != "$new" ] && expr "x$(key "$cur")" \> "x$(key "$new")" >/dev/null; then
+        echo "Kai $cur is installed; this package is the older $new. Nothing changed." >&2
+        exit 1
+    fi
+fi
+exit 0

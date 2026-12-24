@@ -84,7 +84,7 @@ static int internet_opted_in(void) {
 
 /* Spec v2.1 A.1: the security contract, word for word wherever it's shown. */
 static const char *CONTRACT =
-    "Kai Preview checks supported actions inside Claude Code, Codex and Cursor before they run. It is an extra "
+    "Kai checks supported actions inside Claude Code, Codex and Cursor before they run. It is an extra "
     "safety layer, not isolation or OS-level enforcement: hooks run with your permissions, cover only the actions "
     "each agent reports to them, and a program the agent runs can get around them. Codex runs hooks only after "
     "you trust them.";
@@ -239,15 +239,18 @@ int kai_cmd_status_text(void) {
     free(codex);
     const char *head = installed && checking == installed ? "Checking"
                      : any_on ? "Partly checking" : "Not checking";
-    printf("Kai%s %s · %s\n", app ? "" : " Preview", KAI_VERSION, head);
-    if (!app) printf("%s\nKai Preview checks inside your agents. The Kai app adds the Internet wall, which "
-                     "records the connections it observes and blocks nothing in this release.\n", CONTRACT);
+    printf("Kai %s · %s\n", KAI_VERSION, head);
+    if (!app) printf("%s\nKai checks inside your agents. The Kai app adds Files protection by macOS, and "
+                     "records the connections it observes.\n", CONTRACT);
     printf("Agents\n%s", buf ? buf : "");
     free(buf);
 
 
     int files = kai_wall_observed_level("storage"), internet = kai_wall_observed_level("network");
-    (void)files;   /* Files protection is not included in this release */
+    char fw[80] = "not included in this release";
+    if (files_included())
+        kai_strlcpy(fw, kai_wall_truth("storage") == KAI_WALL_TRUE_OLD ? "an old version is running (open Kai)"
+                      : files == 2 ? "blocking" : files == 1 ? "recording only, not blocking" : files == 0 ? "off" : "not running", sizeof fw);
     char pstate[16] = "";
     kai_heartbeat_field("network", "policy_state", pstate, sizeof pstate);
     /* Nov 1 corrective change: release builds never run strict "only allowed
@@ -271,13 +274,13 @@ int kai_cmd_status_text(void) {
         kai_policy_free(sp);
     }
     if (!app)
-        printf("%-16s Internet: not installed (comes with the Kai app)%s%s · Files: not included in this release\n",
-               "OS enforcement", watch_only, asked);
+        printf("%-16s Internet: not installed (comes with the Kai app)%s%s · Files: %s\n",
+               "OS enforcement", watch_only, asked, fw);
     else
-        printf("%-16s Internet: %s%s%s%s%s · Files: not included in this release\n", "OS enforcement",
+        printf("%-16s Internet: %s%s%s%s%s · Files: %s\n", "OS enforcement",
                internet < 0 ? "unknown (Kai can't confirm the wall's mode)" : wall_word(internet, 1), internet >= 1 ? watch_only : "", asked,
                !strcmp(pstate, "builtin") ? " (running without a policy: built-in defaults)" : "",
-               kai_wall_paused("network", (long long)time(NULL)) ? " (Kai is paused)" : "");
+               kai_wall_paused("network", (long long)time(NULL)) ? " (Kai is paused)" : "", fw);
 
     printf("%-16s %s\n", "Not checked", "what a program the agent runs does on its own, tool results, other "
                                           "model traffic, and actions an agent doesn't report to its hooks "
