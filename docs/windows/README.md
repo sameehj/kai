@@ -206,7 +206,7 @@ settings (`.claude\settings.json`, `.codex\hooks.json`, `.cursor\hooks.json`,
 and Codex's and Claude Code's machine-wide files under `%ProgramData%` and
 `Program Files`).
 
-`kai status --json` reports `"state": "degraded"` when the policy file's access
+`kai status --json` reports `"health": "degraded"` when the policy file's access
 list lets another account change it (`policy.others_can_write`,
 `policy.writable_by`), or when Internet watching is on but Kai Watch isn't
 watching. Accounts that can change anything anyway (SYSTEM, Administrators)

@@ -253,7 +253,8 @@ int kai_cmd_status_json(void) {
         cJSON_AddStringToObject(no, "problem", why && *why ? why : "Kai Watch isn't running");
     }
     if (nh) cJSON_AddItemToObject(no, "health", nh);
-    cJSON_AddStringToObject(o, "state", cJSON_GetArraySize(deg) ? "degraded" : "ok");
+    /* not "state": that is on/off/paused, above, and a name may appear once */
+    cJSON_AddStringToObject(o, "health", cJSON_GetArraySize(deg) ? "degraded" : "ok");
 
     kai_policy_free(p);
     print_json(o);

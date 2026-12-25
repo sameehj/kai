@@ -39,7 +39,10 @@ internal static class J
         n?[key] is JsonArray a ? a.Where(x => x is not null).Select(x => x!) : Enumerable.Empty<JsonNode>();
     public static JsonNode? Parse(string json)
     {
-        try { return JsonNode.Parse(json); } catch (JsonException) { return null; }
+        // Strict about repeated names: JsonNode otherwise accepts them here and
+        // throws ArgumentException at the first read, which closed the app.
+        try { return JsonNode.Parse(json, null, new JsonDocumentOptions { AllowDuplicateProperties = false }); }
+        catch (JsonException) { return null; }
     }
 }
 
@@ -95,7 +98,7 @@ public sealed record KaiStatus
             Agents = agents,
             AuditPath = J.S(o["audit"], "path"),
             AuditIntact = J.B(o["audit"], "intact", true),
-            State = J.S(o, "state", "ok"),
+            State = J.S(o, "health", "ok"),
             Degraded = J.Arr(o, "degraded").Select(x => x.GetValueKind() == JsonValueKind.String ? x.GetValue<string>() : "")
                         .Where(s => s.Length > 0).ToList(),
             NetworkConfigured = J.S(o["walls"]?["configured"], "network", "off"),

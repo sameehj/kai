@@ -50,11 +50,27 @@ static class Fx
         {"version":"0.5.0-preview.1","commit":"abc","home":"C:/Users/ann/.kai","policy":{"ok":true,"file":"x","file_exists":true,"error":""},
          "claude":{"installed":true,"detected":true,"config":"c","working":true,"problem":"","last_hook":5},
          "codex":{"installed":true,"detected":true,"config":"c","working":true,"problem":"","last_hook":0},
-         "audit":{"path":"","records":3,"intact":true,"error":""},"state":"ok","degraded":[],
+         "audit":{"path":"","records":3,"intact":true,"error":""},"state":"on","health":"ok","degraded":[],
          "walls":{"configured":{"network":"log"},"observed":{"network":{"running":true}}}}
         """)!;
         return new Snapshot0 { Status = status, Sessions = snap, Activity = act, Events = events, Now = Now };
     }
+}
+
+public class StatusTests
+{
+    [Fact]
+    public void Health_is_not_the_on_off_state()
+    {
+        var s = KaiStatus.Parse("""{"version":"2.0.0","state":"on","health":"degraded","degraded":["Internet watching stopped: x"]}""")!;
+        Assert.Equal("degraded", s.State);
+        Assert.Single(s.Degraded);
+    }
+
+    /// 2.0.0's first Windows build sent "state" twice and the app closed at start.
+    [Fact]
+    public void A_repeated_name_is_unreadable_not_a_crash() =>
+        Assert.Null(KaiStatus.Parse("""{"version":"2.0.0","state":"on","degraded":[],"state":"ok"}"""));
 }
 
 public class CountTests
