@@ -93,7 +93,7 @@ public class KaiCheckWin {
   const string B = @"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))", E = @"(?![A-Za-z0-9_-])";
   List<Rule> Rules = new List<Rule>();
   void R(string name, string plural, string lits, string re, Func<string, double> test) {
-    Rules.Add(new Rule { Name = name, Plural = plural, Lits = lits.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Replace('~', ' ')).ToArray(),
+    Rules.Add(new Rule { Name = name, Plural = plural, Lits = lits.Split(new[] { ' ', '|' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Replace('~', ' ')).ToArray(),
       Re = re == null ? null : Rx(re), Test = test ?? (v => 1) });
   }
   static readonly Regex Ant1 = Rx(@"^sk-ant-(?:api03|admin01)-[A-Za-z0-9_-]{93}AA$"), Ant2 = Rx(@"^sk-ant-(?!api03|admin01)[a-z]+[0-9][0-9]-[A-Za-z0-9_-]{80,}AA$"),
@@ -129,7 +129,7 @@ public class KaiCheckWin {
     R("Notion token", "Notion tokens", "ntn_", B + @"(ntn_[0-9]{11}[A-Za-z0-9]{35})" + E, null);
     R("Linear key", "Linear keys", "lin_api_", B + @"(lin_api_[A-Za-z0-9]{40})" + E, null);
     R("Shopify token", "Shopify tokens", "shpat_ shpca_ shppa_ shpss_", B + @"(shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})" + E, null);
-    R("crypto wallet key", "crypto wallet keys", "PRIVATE_KEY private_key privateKey rivate~key",
+    R("crypto wallet key", "crypto wallet keys", "PRIVATE_KEY|private_key|privateKey|rivate~key",
       @"(?:PRIVATE_KEY|private_key|privateKey|[Pp]rivate key(?: is)?)[\\""'\s=:]+((?:0x)?[A-Fa-f0-9]{64})(?![A-Fa-f0-9])", null);
     R("wallet master key", "wallet master keys", "xprv", B + @"(xprv[1-9A-HJ-NP-Za-km-z]{107})" + E, B58Ok);
     R("wallet recovery phrase", "wallet recovery phrases", "", null, null);
