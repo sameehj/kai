@@ -19,7 +19,7 @@
 # the C# below in your temp folder when it starts.
 #
 # Covers Claude Code, Codex, Cursor, Pi, OpenCode, Gemini CLI, Goose, Ollama and LM Studio.
-# It doesn't read llama.cpp's web page in your browsers.
+# Not in this version: llama.cpp's web page in your browsers, and installed skills.
 
 $KaiCheckSource = @'
 using System;
