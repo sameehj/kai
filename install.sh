@@ -33,6 +33,8 @@ have() { command -v "$1" >/dev/null 2>&1; }
 if [ "${KAI_FROM_SOURCE:-0}" != 1 ]; then
   case "$(uname -s)" in
     Darwin) say "Kai is a Mac app. Download it here: https://github.com/$REPO/releases/latest" ;;
+    MINGW*|MSYS*|CYGWIN*) say "Kai runs on macOS. The free check for secrets in your agents' chats also runs on Windows, in PowerShell:"
+       echo "    curl.exe -fsSL https://sameehj.github.io/kai/check.ps1 -o kai-check.ps1; powershell -ExecutionPolicy Bypass -File kai-check.ps1" ;;
     *) say "Kai runs on macOS. The free check for secrets in your agents' chats also runs on Linux:"
        echo "    curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh && sh kai-check.sh" ;;
   esac

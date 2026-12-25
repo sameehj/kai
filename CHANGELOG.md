@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The free check runs on Windows 10 and 11.** One command in PowerShell, nothing to install: https://sameehj.github.io/kai/check.ps1. The same rules as `check.sh` on macOS and Linux, and a test that both give the same answers. It doesn't read llama.cpp's web page in your browsers or look at installed skills, and doesn't have `--env`, `--path` or `--audit`. Kai itself still runs on macOS only.
+
 ## 2.0.0
 
 Notes: [docs/release/2.0.0.md](docs/release/2.0.0.md). Everything in 2.0.0-preview.5 (not published), and:

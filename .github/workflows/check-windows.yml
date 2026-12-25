@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
+# The free check on Windows (site/dist/check.ps1): on made-up chats, it gives the
+# same answers as check.sh. Runs only when one of them, or this test, changes.
+name: check-windows
+on:
+  push:
+    branches: [master]
+    paths:
+      - site/dist/check.ps1
+      - site/dist/check.sh
+      - tests/check/run_check_ps1_tests.py
+      - .github/workflows/check-windows.yml
+  pull_request:
+    paths:
+      - site/dist/check.ps1
+      - site/dist/check.sh
+      - tests/check/run_check_ps1_tests.py
+      - .github/workflows/check-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-windows-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: check.ps1 gives the same answers as check.sh
+        run: python -I tests/check/run_check_ps1_tests.py
