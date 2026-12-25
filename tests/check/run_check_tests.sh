@@ -24,16 +24,25 @@ snap(){ (cd "$T" && find . -type f -exec cksum {} + | sort); }
 B=$(snap); cd "$T"
 out=$(env -i PATH="$PATH" HOME="$T" sh "$S"); echo "$out"
 has(){ case "$out" in *"$2"*) ok "$1" y y;; *) ok "$1" n y;; esac; }
-has "7 unique secrets" "7 secrets in your"
-has "Claude Code 4, oldest date" "Claude Code  4 found in 1 file, oldest 2026-10-02"
-has "Codex 2" "Codex        2 found in 1 file"
-has "Cursor 2: transcript and database" "Cursor       2 found in 2 files, oldest 2026-09-09"
-has "bad skill named" "~/.agents/skills/bad"
+hasnt(){ case "$out" in *"$2"*) ok "$1" y n;; *) ok "$1" n n;; esac; }
+has "7 unique secrets" "7 potential secrets in your"
+has "Claude Code 4" "Claude Code  4 found     1 file checked"
+has "Codex 2" "Codex        2 found     1 file checked"
+has "Cursor 2: transcript and database" "Cursor       2 found     2 files checked"
+has "a bad skill is counted" "1 installed skill shows"
+hasnt "counts only: no paths" "~/"; hasnt "counts only: no dates" "2026-"
 ok "no value printed" "$(printf '%s' "$out" | grep -cFf vals)" 0
+plain=$out; out=$(env -i PATH="$PATH" HOME="$T" sh "$S" --details); echo "$out"
+has "--details: oldest date" "4 found     1 file checked, oldest 2026-10-02"
+has "--details: oldest date in Cursor's database" "2 files checked, oldest 2026-09-09"
+has "--details: the chat's file" "~/.claude/projects/p/a.jsonl"
+has "--details: bad skill named" "~/.agents/skills/bad"
+ok "--details: no value printed" "$(printf '%s' "$out" | grep -cFf vals)" 0
+out=$plain
 ok "nothing changed or created" "$(snap)" "$B"
 ok "piped into sh: same result" "$(env -i PATH="$PATH" HOME="$T" sh < "$S")" "$out"
 ok "half a download runs nothing" "$(head -c 6000 "$S" | env -i PATH="$PATH" HOME="$T" sh 2>/dev/null)" ""
-# second round: how sure, private keys, --where, --env
+# second round: how sure, private keys, --details, --env
 N=$(mktemp -d); mkdir -p "$N/.claude/projects" "$N/.claude/paste-cache"; J="$N/.claude/projects/a.jsonl"; cd "$N"
 js(){ perl -MJSON::PP -0777 -ne 'print JSON::PP->new->encode({timestamp=>"2026-12-01T00:00:00Z",x=>$_}),"\n"'; }
 for i in 1 2; do ssh-keygen -q -t ed25519 -N '' -C "" -f k$i; js < k$i >> "$J"; done
@@ -49,16 +58,20 @@ printf 'export DB_PASSWORD="%s"\nOTHER_TOKEN=%s\nPORT=3000\nURL=http://localhost
 sh_="$(env -i PATH="$PATH" HOME="$N" sh "$S" --share)"; case "$sh_" in *SHA256*|*jsonl*|*"$N"*) ok "--share: counts only" n y;; *"$(ls k1 >/dev/null; echo secrets in your)"*) ok "--share: counts only" y y;; *) ok "--share: counts only" "no result" y;; esac
 out=$(env -i PATH="$PATH" HOME="$N" sh "$S" --env my.env); echo "$out"
 if [ "$(openssl version 2>/dev/null | cut -d' ' -f1)" = LibreSSL ] && [ ! -s k6 ]; then W=5; else W=6; fi
-has "$W whole private keys, each counted once" "$W secrets in your"
-has "all of them complete" "$W are complete"
-has "a passphrase is noted" "1 private key has a passphrase"
-has "6 cut, hidden or made-up ones not counted" "Not counted: 6 "
-has "SSH fingerprint, as ssh-keygen prints it" "$(ssh-keygen -lf k1 | cut -d' ' -f2)"
+has "$W whole private keys, each counted once" "$W potential secrets in your"
+has "all of them complete" "All $W look complete"
+has "a passphrase is noted" "$W private keys (1 with a passphrase)"
+has "6 cut, hidden or made-up ones not counted" "Skipped 6 that were cut off, hidden or made up"
 has ".env: the password found by exact value" "1 of 2 values"
-has ".env: names only" "DB_PASSWORD (Claude Code)"
-ok "--where and --env print no value" "$(printf '%s' "$out" | grep -cF -e "$PW" -e "$(sed -n 2p k1)" -e "$(sed -n 4p k4)")" 0
+hasnt "counts only: no names from .env" "DB_PASSWORD"; hasnt "counts only: no fingerprint" "SHA256:"
+plain=$out; out=$(env -i PATH="$PATH" HOME="$N" sh "$S" --env my.env --details); echo "$out"
+has "--details: SSH fingerprint, as ssh-keygen prints it" "$(ssh-keygen -lf k1 | cut -d' ' -f2)"
+has "--details: .env names only" "DB_PASSWORD (Claude Code)"
+out="$plain$out"
+ok "--env, with and without --details: no value printed" "$(printf '%s' "$out" | grep -cF -e "$PW" -e "$(sed -n 2p k1)" -e "$(sed -n 4p k4)")" 0
 rm -rf "$N"
 E=$(mktemp -d); cd "$E"; out=$(env -i PATH="$PATH" HOME="$E" sh "$S"); has "no agents" "weren't found here"
 mkdir -p "$E/.claude/projects"; echo '{bad' > "$E/.claude/settings.json"; echo hi > "$E/.claude/projects/z.jsonl"
-out=$(env -i PATH="$PATH" HOME="$E" sh "$S"); has "clean wording" "No known secret formats found"; has "bad settings file" "may be wrong"
+out=$(env -i PATH="$PATH" HOME="$E" sh "$S"); has "clean wording" "No known secret formats found"
+out=$(env -i PATH="$PATH" HOME="$E" sh "$S" --audit); has "--audit: bad settings file" "may be wrong"
 rm -rf "$T" "$E"; exit $F
