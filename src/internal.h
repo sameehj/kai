@@ -76,7 +76,8 @@ typedef struct {
  * (quotes resolved, $(), ``, sh -c and eval included) and on_text for
  * heredoc bodies that don't feed a shell. Nothing is executed. */
 typedef void (*kai_shell_cmd_fn)(char **argv, int argc, void *ud);
-typedef void (*kai_shell_text_fn)(const char *text, void *ud);
+/* prog: the program that reads the text (python3), "" when the shell expands it first. */
+typedef void (*kai_shell_text_fn)(const char *text, const char *prog, void *ud);
 void kai_shell_walk(const char *cmd, kai_shell_cmd_fn on_cmd, kai_shell_text_fn on_text, void *ud);
 /* Index of the command actually run, past VAR=value and sudo/env/nohup/...
  * wrappers; argc if there is none. */

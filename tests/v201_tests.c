@@ -59,9 +59,34 @@ static void tools(void) {
     CHECK(decide(KAI_ATTR_INDETERMINATE, hosts, gh, "", "", 0, NULL, 0, &d) == KAI_SW_DENY, "a gh Kai can't trace: stopped");
     CHECK(decide(KAI_ATTR_AGENT, "/Users/u/.ssh/id_ed25519", gh, "", "", 0, NULL, 1, &d) == KAI_SW_DENY,
           "an approved gh doesn't get other secrets");
-    CHECK(decide(KAI_ATTR_AGENT, aws, py, "", "", 0, awss, 0, &d) == KAI_SW_DENY && d.needs_tool == KAI_TOOL_SESSION &&
-          !strcmp(d.tool, "aws"), "aws: asked per session");
-    CHECK(decide(KAI_ATTR_AGENT, aws, py, "", "", 0, awss, 1, &d) == KAI_SW_ALLOW, "aws allowed for this session: open");
+    CHECK(decide(KAI_ATTR_AGENT, aws, py, "", "", 0, awss, 0, &d) == KAI_SW_DENY && d.needs_tool == KAI_TOOL_DAILY &&
+          !strcmp(d.tool, "aws"), "aws: asked once a day");
+    CHECK(decide(KAI_ATTR_AGENT, aws, py, "", "", 0, awss, 1, &d) == KAI_SW_ALLOW, "aws allowed today: open");
+    CHECK(decide(KAI_ATTR_AGENT, "/Users/u/.config/solana/id.json", "/Users/u/.cargo/bin/solana", "", "", 0, NULL, 0, &d) == KAI_SW_DENY &&
+          d.needs_tool == KAI_TOOL_SESSION, "a wallet tool: asked per session");
+    CHECK(strstr(d.text, "Kai can't verify this copy") != NULL, "the stop says what to do");
+    static const char *const DIRS[] = {"/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/Users/u/.local/bin", "/Users/u/homebrew/bin",
+                                       "/Users/u/.cargo/bin", "/Users/u/.asdf/shims", "/Users/u/.nvm/bin", "/Users/u/google-cloud-sdk/bin"};
+    int silent = 0;
+    for (size_t i = 0; i < sizeof DIRS / sizeof DIRS[0]; i++) {
+        char p[200];
+        snprintf(p, sizeof p, "%s/gh", DIRS[i]);      silent |= decide(KAI_ATTR_AGENT, hosts, p, "", "", 0, NULL, 0, &d) != KAI_SW_DENY;
+        snprintf(p, sizeof p, "%s/aws", DIRS[i]);     silent |= decide(KAI_ATTR_AGENT, aws, p, "", "", 0, NULL, 0, &d) != KAI_SW_DENY;
+        snprintf(p, sizeof p, "%s/kubectl", DIRS[i]); silent |= decide(KAI_ATTR_AGENT, "/Users/u/.kube/config", p, "", "", 0, NULL, 0, &d) != KAI_SW_DENY;
+    }
+    CHECK(!silent, "a copy in any install folder, not approved: never silent");
+    CHECK(!kai_login_in_text("/Users/u/.npmrc", "registry=https://r.example.com/\n") &&
+          !kai_login_in_text("/Users/u/.npmrc", "//r.example.com/:_authToken=${NPM_TOKEN}\n") &&
+          kai_login_in_text("/Users/u/.npmrc", "a=b\n//r.example.com/:_authToken=abc\n"), "an .npmrc with and without a login");
+    CHECK(kai_login_in_text("/Users/u/.aws/credentials", "x") && !kai_login_in_text("/Users/u/.config/gh/hosts.yml", "github.com:\n    user: x\n"),
+          "a format Kai doesn't know counts as a login");
+    char lab[64];
+    const char *cf[] = {"git", "credential", "fill"}, *kv[] = {"kubectl", "config", "view", "--raw"}, *kv2[] = {"kubectl", "config", "view"};
+    const char *gc[] = {"gh", "auth", "git-credential", "get"};
+    CHECK(kai_sw_token_print("/usr/bin/git", cf, 3, lab, sizeof lab) && !strcmp(lab, "Git login") &&
+          kai_sw_token_print("/opt/homebrew/bin/gh", gc, 4, lab, sizeof lab) && !strcmp(lab, "Git login"), "commands that print Git's login");
+    CHECK(kai_sw_token_print("/opt/homebrew/bin/kubectl", kv, 4, lab, sizeof lab) && !kai_sw_token_print("/opt/homebrew/bin/kubectl", kv2, 3, lab, sizeof lab),
+          "kubectl config view --raw");
     CHECK(kai_sw_tool_name(gh) && !kai_sw_tool_name("/bin/ls"), "which programs Kai notes at start");
 }
 
@@ -116,6 +141,12 @@ static void copies(void) {
     put(at("script"), "#!/bin/sh\necho hi\n");
     CHECK(!kai_tool_fingerprint(at("script"), 0, 0, 0, c, NULL), "a script: no fingerprint");
     CHECK(kai_env_injects("DYLD_INSERT_LIBRARIES") && !kai_env_injects("PATH"), "a variable that puts code into a program");
+    CHECK(kai_env_injects_value("PYTHONPATH", "/tmp/x") && kai_env_injects_value("NODE_OPTIONS", "--require /tmp/x.js") &&
+          !kai_env_injects_value("NODE_OPTIONS", "--max-old-space-size=4096") && !kai_env_injects_value("PYTHONPATH", ""),
+          "...also into a script, only when it names code");
+    CHECK(kai_tool_day_id("npm", "/bin/sh", at("script"), a) && kai_tool_day_id("npm", "/bin/sh", at("script"), b) && !strcmp(a, b), "a script-run tool, the same day");
+    put(at("script"), "#!/bin/sh\necho changed\n");
+    CHECK(kai_tool_day_id("npm", "/bin/sh", at("script"), b) && strcmp(a, b), "...changed: asked again");
 }
 
 static void save(const char *dir, const char *name, char *json) {
@@ -139,11 +170,14 @@ static void approvals(void) {
     save("rules", "b.json", kai_rule_build_json_until("b", KAI_RULE_ALLOW, id, "gh", "/opt/homebrew/bin/gh", KAI_OP_TOOL, now, 0, 1, OTHER, 32));
     char proj[700];
     snprintf(proj, sizeof proj, "%s/proj", base);
-    save("rules", "c.json", kai_rule_build_json_until("c", KAI_RULE_ALLOW, KAI_KEYS_IDENTITY, "claude", proj, KAI_OP_KEYS, now, 0, 1, KEY, 32));
     char blob[41], blob2[41], ids[128];
     kai_git_blob_id("hello\n", 6, blob);
     CHECK(!strcmp(blob, "ce013625030ba8dba906f756967f9e9ca394464a"), "Git's own id for a file");
     kai_git_blob_id("other\n", 6, blob2);
+    snprintf(ids, sizeof ids, "%s\n", blob2);
+    save("project-keys", "a.keys", kai_project_keys_build(proj, ids, KEY, 32));
+    snprintf(ids, sizeof ids, "%s/proj3", base);
+    { char i2[64]; snprintf(i2, sizeof i2, "%s\n", blob2); save("project-keys", "b.keys", kai_project_keys_build(ids, i2, OTHER, 32)); }
     snprintf(ids, sizeof ids, "%s\n", blob);
     save("public-keys", "p.keys", kai_public_keys_build(ids, KEY, 32));
     snprintf(ids, sizeof ids, "%s\n", blob2);
@@ -154,6 +188,8 @@ static void approvals(void) {
                                                     "console-user", "S2", "", 0, 1, 1, OTHER, 32));
     snprintf(id, sizeof id, "%s%s", KAI_TOOL_IDENTITY, fp);
     save("rules", "sp.json", kai_rule_build_json_until("sp", KAI_RULE_ALLOW, id, "vault", "/Users/u/My Tools/vault", KAI_OP_TOOL, now, 0, 1, KEY, 32));
+    snprintf(id, sizeof id, "%s%s", KAI_TOOL_DAY_IDENTITY, fp);
+    save("rules", "d1.json", kai_rule_build_json_until("d1", KAI_RULE_ALLOW, id, "aws", "/usr/local/bin/aws", KAI_OP_TOOL, now, now + 2, 1, KEY, 32));
     kai_approval_store *s = kai_approval_store_open_ro(NULL, at("grants"), KEY, 32, 0);
     CHECK(s != NULL, "open the store");
     if (!s) { printf("  %s\n", err); return; }
@@ -167,8 +203,16 @@ static void approvals(void) {
     CHECK(kai_approval_store_tool_copy(s, "vault", fp), "a folder with a space in its name");
     CHECK(kai_approval_store_key_open(s, at("elsewhere/x"), blob) == 1, "a key anyone can download: open");
     CHECK(!kai_approval_store_key_open(s, at("elsewhere/x"), blob2), "a list signed with another key: refused");
-    CHECK(kai_approval_store_key_open(s, at("proj/certs/x"), blob2) == 2, "the project the owner allowed: open");
+    CHECK(kai_approval_store_key_open(s, at("proj/certs/x"), blob2) == 2, "a test key the owner opened: open");
+    char blob3[41];
+    kai_git_blob_id("changed\n", 8, blob3);
+    CHECK(!kai_approval_store_key_open(s, at("proj/certs/x"), blob3), "...a changed key isn't");
+    CHECK(!kai_approval_store_key_open(s, at("proj3/x"), blob2), "...nor a list signed with another key");
     CHECK(!kai_approval_store_key_open(s, at("proj2/x"), blob2), "...the folder next to it isn't");
+    CHECK(kai_approval_store_tool_day(s, "aws", fp) && !kai_approval_store_tool_day(s, "gcloud", fp) && !kai_approval_store_tool_day(s, "aws", fp2),
+          "allowed for a day: this tool, as it is");
+    sleep(2);
+    CHECK(!kai_approval_store_tool_day(s, "aws", fp), "...and it ends");
     kai_approval_store_close(s);
 }
 
@@ -180,10 +224,20 @@ static void projects(void) {
     snprintf(h, sizeof h, "%s/home", base);
     CHECK(kai_project_root(h, at("home/w/certs/x"), out, sizeof out) && !strcmp(out, at("home/w")), "the project of a file");
     CHECK(!kai_project_root(h, at("home/x/y"), out, sizeof out), "the home folder is never a project");
+    mkdir(at("home/Downloads"), 0755); mkdir(at("home/Downloads/lib-1.0"), 0755); mkdir(at("home/Downloads/lib-1.0/test"), 0755);
+    put(at("home/Downloads/lib-1.0/configure"), "x"); put(at("home/Downloads/lib-1.0/test/Makefile"), "x"); put(at("home/Downloads/Makefile"), "x");
+    rmdir(at("home/.git"));
+    CHECK(kai_project_root(h, at("home/Downloads/lib-1.0/test/x"), out, sizeof out) && !strcmp(out, at("home/Downloads/lib-1.0")),
+          "a downloaded archive without Git is one project");
+    CHECK(!kai_project_root(h, at("home/Downloads/x"), out, sizeof out), "...Downloads itself isn't");
+    mkdir(at("home/.conf"), 0755); put(at("home/.conf/Makefile"), "x");
+    CHECK(!kai_project_root(h, at("home/.conf/x"), out, sizeof out), "...nor a hidden folder in the home folder");
     CHECK(kai_mcp_agent_settings("/Users/u", "/Users/u/.claude.json") == 1 &&
           kai_mcp_agent_settings("/Users/u", "/Users/u/p/.mcp.json") == 2, "an agent's MCP settings");
     CHECK(!kai_mcp_agent_settings("/Users/u", "/Users/u/.config/my-server/mcp.json"), "an MCP server's own settings: its own");
 }
+
+#include "v201_text.h"
 
 int main(void) {
     char d[] = "/tmp/kai-v201-XXXXXX";
@@ -191,7 +245,7 @@ int main(void) {
     setenv("HOME", base, 1);
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
-    tools(); upkeep(); copies(); approvals(); projects();
+    tools(); upkeep(); copies(); approvals(); projects(); text_or_open();
     char rm[700];
     snprintf(rm, sizeof rm, "rm -rf '%s'", base);
     if (system(rm) != 0) printf("  note: couldn't remove %s\n", base);

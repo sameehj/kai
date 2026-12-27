@@ -1406,6 +1406,11 @@ static int path_hit(path_scan_t *ps, const char *path) {
     return !(ps->skip && ps->skip(ps->why, ps->skip_ud));
 }
 
+/* ".pem" alone names a kind of file, as in endswith(".pem"), not a file. */
+static int ext_only(const path_scan_t *ps, const char *w) {
+    return w[0] == '.' && !strchr(w, '/') && !strchr(w + 1, '.') && key_name_rule(ps->why);
+}
+
 static int path_char(char c) {
     return isalnum((unsigned char)c) || strchr("._/~+@%-", c);
 }
@@ -1450,7 +1455,7 @@ static void scan_string(path_scan_t *ps, const char *w) {
         char tmp[1024];
         memcpy(tmp, c, n);
         tmp[n] = '\0';
-        if ((strchr(tmp, '/') || tmp[0] == '.') && path_hit(ps, tmp)) ps->hit = 1;
+        if ((strchr(tmp, '/') || tmp[0] == '.') && path_hit(ps, tmp) && !ext_only(ps, tmp)) ps->hit = 1;
         c = e - 1;
     }
 }
@@ -1513,6 +1518,86 @@ static int holds_protected(path_scan_t *ps, const char *dir) {
     return 0;
 }
 
+/* 2.0.1: a program given as text (python3 - <<'E', node -e '...'). Naming a file
+ * in a comment, or in text the program writes, isn't opening it. What still
+ * counts: a string that starts with the path, open('/x/y'), and, when the
+ * program starts other programs, every path outside its comments and its
+ * multi-line texts. */
+static int code_language(const char *prog) {
+    if (!prog) return 0;
+    if (!strncmp(prog, "python", 6)) return 'p';
+    if (!strcmp(prog, "node") || !strcmp(prog, "bun") || !strcmp(prog, "deno")) return 'n';
+    if (!strcmp(prog, "ruby")) return 'r';
+    if (!strcmp(prog, "perl")) return 'l';
+    return 0;
+}
+
+static int starts_programs(const char *s, size_t n, int lang) {
+    static const char *const CALLS[] = {"system(", "system ", "popen", "Popen", "subprocess", "spawn", "exec(", "execv", "execl",
+                                        "eval(", "child_process", "execSync", "execFile", "pexpect", "%x", "qx", NULL};
+    char *t = strndup(s, n);
+    if (!t) return 1;
+    int hit = lang != 'p' && lang != 'n' && strchr(t, '`') != NULL;
+    for (int i = 0; CALLS[i] && !hit; i++) {
+        if ((CALLS[i][0] == '%' || CALLS[i][0] == 'q') && lang != 'r' && lang != 'l') continue;
+        hit = strstr(t, CALLS[i]) != NULL;
+    }
+    free(t);
+    return hit;
+}
+
+static void scan_code(path_scan_t *ps, const char *text, int lang) {
+    char *t = strdup(text);
+    if (!t) return;
+    size_t n = strlen(t), line = 0;
+    /* blank the comments and the multi-line texts */
+    for (size_t i = 0; i < n; i++) {
+        char c = t[i];
+        if (c == '\n') { line = i + 1; continue; }
+        if (c == '\\') { i++; continue; }
+        int hash = c == '#' && lang != 'n', slashes = lang == 'n' && c == '/' && t[i + 1] == '/' && (i == line || t[i - 1] != ':');
+        if (hash || slashes) { while (i < n && t[i] != '\n') t[i++] = ' '; line = i + 1; continue; }
+        if (c != '\'' && c != '"' && !(c == '`' && lang == 'n')) continue;
+        int three = lang == 'p' && t[i + 1] == c && t[i + 2] == c;
+        size_t b = i + (three ? 3 : 1), e = b;
+        int spaces = 0;
+        while (e < n && !(t[e] == c && (!three || (t[e + 1] == c && t[e + 2] == c)))) {
+            if (t[e] == '\n' && !three && c != '`') break;             /* not closed on its line */
+            if (isspace((unsigned char)t[e])) spaces = 1;
+            e += t[e] == '\\' && e + 1 < n ? 2 : 1;
+        }
+        if (e > n) e = n;
+        if ((three || c == '`') && spaces && !starts_programs(t + line, i - line, lang))
+            for (size_t k = b; k < e; k++) if (t[k] != '\n') t[k] = ' ';
+        for (size_t k = i; k < e; k++) if (t[k] == '\n') line = k + 1;
+        i = e >= n ? n : t[e] == '\n' ? e - 1 : e + (three ? 2 : 0);
+    }
+    if (starts_programs(t, n, lang)) {
+        for (char *save = NULL, *l = strtok_r(t, "\n", &save); l && !ps->hit; l = strtok_r(NULL, "\n", &save)) scan_string(ps, l);
+        free(t);
+        return;
+    }
+    for (size_t i = 1; i < n && !ps->hit; i++) {
+        if (!strchr("/~.", t[i]) || !strchr("'\"`", t[i - 1])) continue;
+        size_t e = i;
+        while (e < n && (path_char(t[e]) || t[e] == ' ') && t[e] != t[i - 1]) e++;
+        char q = t[e];
+        t[e] = '\0';
+        /* '/x y/z' is one path; a sentence that starts with a path isn't */
+        if (strchr("'\"`", q) && q) { if (path_hit(ps, t + i) && !ext_only(ps, t + i)) ps->hit = 1; }
+        t[e] = q;
+        if (!ps->hit && q != t[i - 1]) {
+            size_t f = i;
+            while (f < e && path_char(t[f])) f++;
+            q = t[f]; t[f] = '\0';
+            if (path_hit(ps, t + i) && !ext_only(ps, t + i)) ps->hit = 1;
+            t[f] = q;
+        }
+        i = e;
+    }
+    free(t);
+}
+
 /* S7 (0.3.0-preview.1): words that are text, not paths: a commit or PR
  * message (git -m/--message, gh --title/--body) and the pattern of a search
  * (grep/rg/ag: the first operand, or each -e value). Mentioning a path there
@@ -1532,6 +1617,11 @@ static void text_words(char **argv, int argc, int start, char *skip) {
                 (gh && (!strncmp(a, "--title=", 8) || !strncmp(a, "--body=", 7))))
                 skip[k] = 1;
         }
+        return;
+    }
+    if (!strcmp(b, "echo") || !strcmp(b, "printf")) {   /* 2.0.1: a sentence isn't a path (a redirect's target is) */
+        for (int k = start + 1; k < argc; k++)
+            if (strpbrk(argv[k], " \n") && !strchr("/~.$", argv[k][0])) skip[k] = 1;
         return;
     }
     int search = !strcmp(b, "grep") || !strcmp(b, "egrep") || !strcmp(b, "fgrep") || !strcmp(b, "rg") ||
@@ -1594,7 +1684,14 @@ static void scan_cmd_words(char **argv, int argc, void *ud) {
         for (int k = start + 1; k + 1 < argc; k++)
             if ((!strcmp(argv[k], "-out") || !strcmp(argv[k], "-keyout")) && kai_new_key_file(ps->p, argv[k + 1], ps->cwd))
                 skip[++k] = 1;
-    for (int i = 0; i < argc; i++) if (!skip[i]) scan_string(ud, argv[i]);
+    int lang = start < argc ? code_language(strrchr(argv[start], '/') ? strrchr(argv[start], '/') + 1 : argv[start]) : 0;
+    for (int i = 0; i < argc; i++) {
+        if (skip[i]) continue;
+        int code = lang && i > start + 1 && (!strcmp(argv[i - 1], lang == 'p' ? "-c" : "-e") ||
+                                                    (lang == 'p' && !strcmp(argv[i - 1], "-Ic")));
+        if (code) scan_code(ud, argv[i], lang);
+        else scan_string(ud, argv[i]);
+    }
     if (ps->hit || start >= argc || !tree_command(argv, argc, start)) { free(skip); return; }
     for (int k = start + 1; k < argc && !ps->hit; k++) {
         if (skip[k]) continue;
@@ -1613,9 +1710,11 @@ static void scan_cmd_words(char **argv, int argc, void *ud) {
     free(skip);
 }
 
-static void scan_text_paths(const char *text, void *ud) {
+static void scan_text_paths(const char *text, const char *prog, void *ud) {
     /* heredoc bodies (python, cat > file, ...): look for paths line by line */
     ((path_scan_t *)ud)->reader = 0;   /* S9: a body is never a print-only read */
+    int lang = code_language(prog);
+    if (lang) { scan_code(ud, text, lang); return; }
     const char *s = text;
     while (*s && !((path_scan_t *)ud)->hit) {
         const char *e = strchr(s, '\n');

@@ -160,7 +160,7 @@ static void walk(const walker_t *wk, const char *s, size_t len, int depth) {
     sb_t word;
     sb_init(&word);
     int in_word = 0;
-    struct { char delim[64]; int strip_tabs, shell, text, quoted; } hd[MAX_HEREDOCS];
+    struct { char delim[64]; int strip_tabs, shell, text, quoted; char prog[32]; } hd[MAX_HEREDOCS];
     int nhd = 0;
 
 #define END_WORD()                                         \
@@ -259,6 +259,8 @@ static void walk(const walker_t *wk, const char *s, size_t len, int depth) {
                 hd[nhd].shell = argv.n > 0 && is_shell(argv.v[0]);
                 hd[nhd].text = argv.n > 0 && is_text_sink(&argv);
                 hd[nhd].quoted = quoted;
+                int cs = kai_shell_command_start(argv.v, argv.n);
+                kai_strlcpy(hd[nhd].prog, quoted && cs < argv.n ? base(argv.v[cs]) : "", sizeof hd[nhd].prog);
                 nhd++;
             }
             i = j - 1;
@@ -286,7 +288,7 @@ static void walk(const walker_t *wk, const char *s, size_t len, int depth) {
                         }
                         else if (wk->on_text) {
                             char *t = malloc(blen + 1);
-                            if (t) { memcpy(t, s + body, blen); t[blen] = '\0'; wk->on_text(t, wk->ud); free(t); }
+                            if (t) { memcpy(t, s + body, blen); t[blen] = '\0'; wk->on_text(t, hd[h].prog, wk->ud); free(t); }
                         }
                         p = e < len ? e + 1 : len;
                         goto next_heredoc;
@@ -296,7 +298,7 @@ static void walk(const walker_t *wk, const char *s, size_t len, int depth) {
                 /* unterminated: the rest is the body */
                 if (wk->on_text) {
                     char *t = malloc(len - body + 1);
-                    if (t) { memcpy(t, s + body, len - body); t[len - body] = '\0'; wk->on_text(t, wk->ud); free(t); }
+                    if (t) { memcpy(t, s + body, len - body); t[len - body] = '\0'; wk->on_text(t, hd[h].prog, wk->ud); free(t); }
                 }
             next_heredoc:;
             }
