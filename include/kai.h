@@ -258,6 +258,7 @@ int kai_key_name_cleared(const kai_policy *p, const char *path, const char *cwd,
 int kai_new_key_file(const kai_policy *p, const char *path, const char *cwd);
 /* 2.0.1: is path protected by nothing but *.pem / *.key? */
 int kai_key_names_only(const kai_policy *p, const char *path, const char *cwd);
+int kai_is_keystore_name(const char *path);
 /* 2.0.1: the hook doesn't stop this *.pem / *.key: the running Files check
  * (build 56 or later) sees the file itself and decides, or, when that isn't
  * running, the owner's approvals say the key is open. */
@@ -686,7 +687,7 @@ int kai_session_pause_write(const char *session, long long minutes);
  * docs/SCOPED_APPROVALS.md. Nothing here changes a wall's live state. */
 typedef enum { KAI_OP_READ = 0, KAI_OP_WRITE = 1, KAI_OP_CONNECT = 2,
                KAI_OP_TOOL = 3,   /* 2.0.1: a login tool (kai_tool_*) */
-               KAI_OP_KEYS = 4    /* 2.0.1: the private keys of one project */ } kai_grant_op;
+               KAI_OP_KEYS = 4    /* 2.0.1: private keys of one project (records only) */ } kai_grant_op;
 typedef enum { KAI_GRANT_PROCESS = 0, KAI_GRANT_ONESHOT = 1 } kai_grant_scope;
 typedef enum { KAI_ID_WEAK = 0, KAI_ID_MEDIUM = 1, KAI_ID_STRONG = 2 } kai_identity_strength;
 
@@ -804,12 +805,18 @@ int kai_sha256_fd_hex(int fd, char out[65]);
 void kai_tool_command_path(const char *exe, char *out, size_t n);
 /* An environment variable that puts other code into a program (DYLD_*). */
 int kai_env_injects(const char *name);
+/* The same with its value, also for scripts (NODE_OPTIONS=--require x). */
+int kai_env_injects_value(const char *name, const char *value);
+/* A script-run tool as it is now: its name, its place and its own file. */
+int kai_tool_day_id(const char *name, const char *exe, const char *script, char out[65]);
 #define KAI_TOOL_IDENTITY "tool-copy:"      /* + the fingerprint: a rule's identity */
+#define KAI_TOOL_DAY_IDENTITY "tool-day:"   /* + kai_tool_day_id: a rule that ends after a day */
 #define KAI_TOOL_RESOURCE "tool:"           /* + the tool's name: a session grant's resource */
-#define KAI_KEYS_IDENTITY "project-keys"    /* a rule for one project folder (dest) */
 /* Git's id for a file with this content. */
 void kai_git_blob_id(const void *data, size_t n, char out[41]);
-/* The project folder (nearest .git) of path; never the home folder or above. */
+/* The project folder of path: the nearest one with a .git, else (a downloaded
+ * archive) the highest one with a build file. Never the home folder, a hidden
+ * folder in it, a folder for everything (Downloads) or above. */
 int kai_project_root(const char *home, const char *path, char *out, size_t n);
 int kai_path_in_project(const char *root, const char *path);
 /* Keys anyone can download: Git blob ids, one signed file per project under
@@ -819,6 +826,13 @@ typedef struct { char (*id)[41]; int n; } kai_public_keys;
 int kai_public_keys_load(const char *dir, const unsigned char *key, size_t keylen, kai_public_keys *out);
 int kai_public_keys_has(const kai_public_keys *k, const char *id);
 void kai_public_keys_free(kai_public_keys *k);
+/* Keys the owner called test keys: exactly these Git blob ids, inside this
+ * project folder. One signed file per project under <kai home>/project-keys. */
+char *kai_project_keys_build(const char *root, const char *ids, const unsigned char *key, size_t keylen);
+typedef struct { char root[1024]; kai_public_keys keys; } kai_project_keys;
+int kai_project_keys_load(const char *dir, const unsigned char *key, size_t keylen, kai_project_keys **out);
+int kai_project_keys_has(const kai_project_keys *k, int n, const char *path, const char *id);
+void kai_project_keys_free(kai_project_keys *k, int n);
 int kai_rule_dest_ok(int kind, const char *dest); /* no Allow rule for an IP */
 char *kai_rule_build_json(const char *id, int kind, const char *identity, const char *agent,
                           const char *dest, int op, long long created, int authenticated,
@@ -1074,6 +1088,8 @@ int kai_approval_store_revoke(kai_approval_store *s, const char *id_prefix);
 
 /* 2.0.1: has the owner approved this exact copy of `name`? */
 int kai_approval_store_tool_copy(kai_approval_store *s, const char *name, const char *fingerprint);
+/* 2.0.1: has the owner allowed this tool today? */
+int kai_approval_store_tool_day(kai_approval_store *s, const char *name, const char *day_id);
 /* 2.0.1: has the owner allowed `name` for this agent session? */
 int kai_approval_store_tool_session(kai_approval_store *s, const char *name, const char *session);
 /* 2.0.1: why a private key in a project is open: 1 anyone can download it (blob
@@ -1405,10 +1421,19 @@ void kai_sw_identity_key(const char *signing_id, const char *team, int cs_valid,
 int kai_sw_identity_listed(const char *list, const char *key);   /* one key per line */
 /* 2.0.1: how the process that kai_sw_tool_owner calls the file's own tool can
  * prove it. NONE: it isn't the tool. SIGNED: its signature proves it. COPY:
- * an owner-approved exact copy (kai_tool_fingerprint). SESSION: a script or a
+ * an owner-approved exact copy (kai_tool_fingerprint). DAILY: a script or a
  * tool that loads code from outside its own files (aws, gcloud, npm, ...), so
- * no copy can be pinned: the owner allows it for one agent session. */
-enum { KAI_TOOL_NONE = 0, KAI_TOOL_SIGNED = 1, KAI_TOOL_COPY = 2, KAI_TOOL_SESSION = 3 };
+ * no copy can be pinned: the owner allows it for a day (kai_tool_day_id).
+ * SESSION: a wallet tool, which can move money: one agent session. */
+enum { KAI_TOOL_NONE = 0, KAI_TOOL_SIGNED = 1, KAI_TOOL_COPY = 2, KAI_TOOL_SESSION = 3, KAI_TOOL_DAILY = 4 };
+/* What people call it: "GitHub CLI" for gh. */
+const char *kai_tool_title(const char *name);
+/* The login a tool of this name uses (a path under the home folder), and its
+ * category; 0 = none. For the app's one list of the tools on this Mac. */
+int kai_sw_tool_login(const char *name, char *rel, size_t n);
+/* Does this settings file's text hold a login? 0 only when Kai knows the format
+ * and there is none in it (an .npmrc with just a registry). */
+int kai_login_in_text(const char *path, const char *text);
 int kai_sw_tool_claim(int category, const char *home, const char *path, const char *exe,
                       const char *signing_id, const char *team, int cs_valid, int platform,
                       const char *script, int by_agent, char *name, size_t n);
@@ -1456,6 +1481,9 @@ typedef struct {
     /* 2.0.1: 1 when the owner approved this tool: this exact copy, or for this
      * session (kai_sw_tool_claim says which it needs). */
     int tool_approved;
+    int key_open;             /* 1: a private key that is no secret from this process (kai_approval_store_key_open,
+                               * or its own work made it) */
+    int no_login;             /* 1: the file was read and holds no login (kai_login_in_text) */
     /* 2.0.1: git or npm the agent app started itself (kai_sw_chain_direct). */
     int chain_direct;
 } kai_sw_subject;

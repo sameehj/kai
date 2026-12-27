@@ -488,6 +488,10 @@ static const struct {
     {"gh", "auth token", NULL, "GitHub login token"},
     {"gh", "auth status", "--show-token", "GitHub login token"},
     {"gh", "auth status", "-t", "GitHub login token"},
+    {"gh", "auth git-credential", NULL, "Git login"},
+    {"git", "credential fill", NULL, "Git login"},
+    {"git", "credential-* get", NULL, "Git login"},
+    {"kubectl", "config view", "--raw", "Kubernetes login"},
     {"aws", "configure export-credentials", NULL, "AWS credentials"},
     {"aws", "configure get *aws_secret_access_key", NULL, "AWS credentials"},
     {"aws", "configure get *aws_session_token", NULL, "AWS credentials"},
@@ -530,6 +534,8 @@ int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
                       : !strcmp(label, "keychain") ? "it prints your Keychain"
                       : !strcmp(label, "1Password secret") ? "it prints a 1Password secret"
                       : !strcmp(label, "AWS credentials") ? "it prints your AWS credentials"
+                      : !strcmp(label, "Git login") ? "it prints your Git login"
+                      : !strcmp(label, "Kubernetes login") ? "it prints your Kubernetes login"
                       : "it prints your login token";
         kai_strlcpy(why, r, wn);
     }
@@ -1639,6 +1645,95 @@ int kai_sw_tool_name(const char *exe) {
     return 0;
 }
 
+const char *kai_tool_title(const char *name) {
+    static const struct { const char *name, *title; } T[] = {
+        {"gh", "GitHub CLI"}, {"glab", "GitLab CLI"}, {"git", "Git"}, {"aws", "AWS CLI"}, {"gcloud", "Google Cloud CLI"},
+        {"az", "Azure CLI"}, {"oci", "Oracle Cloud CLI"}, {"docker", "Docker"}, {"terraform", "Terraform"},
+        {"vault", "Vault"}, {"op", "1Password CLI"}, {"firebase", "Firebase CLI"}, {"vercel", "Vercel CLI"},
+        {"netlify", "Netlify CLI"}, {"wrangler", "Wrangler"}, {"supabase", "Supabase CLI"}, {"stripe", "Stripe CLI"},
+        {"solana", "Solana CLI"}, {"cargo", "Cargo"}, {"gradle", "Gradle"}, {"mvn", "Maven"}, {"gpg", "GnuPG"},
+        {"helm", "Helm"}, {"pulumi", "Pulumi"}, {"poetry", "Poetry"},
+    };
+    for (size_t i = 0; name && i < sizeof T / sizeof T[0]; i++) if (!strcmp(name, T[i].name)) return T[i].title;
+    return name ? name : "";
+}
+
+int kai_sw_tool_login(const char *name, char *rel, size_t n) {
+    static const struct { const char *names; int cat; const char *rel; } L[] = {
+        {"gh", KAI_SW_GIT_HOST, ".config/gh/hosts.yml"}, {"glab", KAI_SW_GIT_HOST, ".config/glab-cli/config.yml"},
+        {"git", KAI_SW_GIT_HOST, ".git-credentials"}, {"gpg|gpg-agent", KAI_SW_GPG, ".gnupg/private-keys-v1.d"},
+        {"aws|eksctl", KAI_SW_CLOUD, ".aws/credentials"}, {"gcloud|gsutil|bq", KAI_SW_CLOUD, ".config/gcloud/credentials.db"},
+        {"az", KAI_SW_CLOUD, ".azure/msal_token_cache.json"}, {"oci", KAI_SW_CLOUD, ".oci/config"},
+        {"doctl", KAI_SW_CLOUD, ".config/doctl/config.yaml"}, {"hcloud", KAI_SW_CLOUD, ".config/hcloud/cli.toml"},
+        {"kubectl|helm|k9s", KAI_SW_KUBE, ".kube/config"}, {"docker", KAI_SW_KUBE, ".docker/config.json"},
+        {"npm|yarn|pnpm", KAI_SW_PKG_REGISTRY, ".npmrc"}, {"cargo", KAI_SW_PKG_REGISTRY, ".cargo/credentials.toml"},
+        {"pip|pip3|twine|poetry", KAI_SW_PKG_REGISTRY, ".pypirc"}, {"gradle", KAI_SW_PKG_REGISTRY, ".gradle/gradle.properties"},
+        {"gem", KAI_SW_PKG_REGISTRY, ".gem/credentials"}, {"mvn", KAI_SW_PKG_REGISTRY, ".m2/settings.xml"},
+        {"terraform|tofu", KAI_SW_DEPLOY, ".terraform.d/credentials.tfrc.json"}, {"vault", KAI_SW_DEPLOY, ".vault-token"},
+        {"flyctl|fly", KAI_SW_DEPLOY, ".fly/config.yml"}, {"stripe", KAI_SW_DEPLOY, ".config/stripe/config.toml"},
+        {"firebase", KAI_SW_DEPLOY, ".config/configstore/firebase-tools.json"},
+        {"vercel", KAI_SW_DEPLOY, "Library/Application Support/com.vercel.cli/auth.json"},
+        {"supabase", KAI_SW_DEPLOY, ".supabase/access-token"},
+    };
+    if (rel && n) rel[0] = '\0';
+    for (size_t i = 0; name && i < sizeof L / sizeof L[0]; i++)
+        if (any_glob(L[i].names, name)) { if (rel) kai_strlcpy(rel, L[i].rel, n); return L[i].cat; }
+    return 0;
+}
+
+/* A line of an .npmrc: `key = value`, with a value written in it (${NAME} is
+ * a reference to the environment). */
+static int npm_line_has_login(const char *l) {
+    const char *eq = strchr(l, '=');
+    if (!eq) return 0;
+    char k[256];
+    lower_copy(k, sizeof k, l);
+    char *e = strchr(k, '=');
+    if (e) *e = '\0';
+    if (!strstr(k, "_auth") && !strstr(k, "_password") && !strstr(k, "keyfile") && !strstr(k, "cert")) return 0;
+    for (eq++; *eq == ' ' || *eq == '"' || *eq == '\''; eq++) ;
+    return *eq && strncmp(eq, "${", 2);
+}
+
+int kai_login_in_text(const char *path, const char *text) {
+    static const struct { const char *file, *marks; } F[] = {   /* any of these words: assume a login */
+        {".pypirc", "password|token"}, {"gradle.properties", "password|token|secret|key|credential|pwd|passwd|auth"},
+        {"settings.xml", "<password|<passphrase|<privatekey"}, {".yarnrc.yml", "npmauth"}, {".netrc", "password|account"},
+        {"hosts.yml", "token|password"}, {"credentials", NULL},
+    };
+    if (!path || !text) return 1;
+    const char *b = strrchr(path, '/');
+    char name[256];
+    lower_copy(name, sizeof name, b ? b + 1 : path);
+    const char *t = text;
+    while (*t && isspace((unsigned char)*t)) t++;
+    if (!*t) return 0;                                    /* an empty file */
+    if (!strcmp(name, ".npmrc")) {
+        size_t n = strlen(text);
+        char *c = malloc(n + 1), *save = NULL;
+        if (!c) return 1;
+        memcpy(c, text, n + 1);
+        int hit = 0;
+        for (char *l = strtok_r(c, "\r\n", &save); l && !hit; l = strtok_r(NULL, "\r\n", &save)) {
+            while (*l == ' ' || *l == '\t') l++;
+            if (*l != '#' && *l != ';') hit = npm_line_has_login(l);
+        }
+        free(c);
+        return hit;
+    }
+    for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) {
+        if (strcmp(name, F[i].file) || !F[i].marks) continue;
+        size_t n = strlen(text);
+        char *c = malloc(n + 1);
+        if (!c) return 1;
+        lower_copy(c, n + 1, text);
+        int hit = any_substr(F[i].marks, c);
+        free(c);
+        return hit;
+    }
+    return 1;
+}
+
 /* What an interpreter-run tool is called, from its script: ".../bin/aws" is
  * aws, ".../npm/bin/npm-cli.js" is npm. For the owner's eyes and the grant. */
 static void script_tool_name(const char *script, char *out, size_t n) {
@@ -1678,7 +1773,7 @@ int kai_sw_tool_claim(int category, const char *home, const char *path, const ch
     /* A script runs under an interpreter anyone can start, and loads modules
      * from outside its folder. The AWS CLI's program does too: AWS_CONFIG_FILE
      * can name a plugin folder. */
-    if (script_run || !strcmp(b, "aws") || !strcmp(b, "aws_completer")) return KAI_TOOL_SESSION;
+    if (category != KAI_SW_WALLET && (script_run || !strcmp(b, "aws") || !strcmp(b, "aws_completer"))) return KAI_TOOL_DAILY;
     if (apple_signed(sid, tm, cs_valid, platform)) return KAI_TOOL_SIGNED;
     if (cs_valid && tm[0]) {
         for (size_t i = 0; i < sizeof TOOL_TEAMS / sizeof TOOL_TEAMS[0]; i++)
@@ -1688,7 +1783,8 @@ int kai_sw_tool_claim(int category, const char *home, const char *path, const ch
             for (size_t i = 0; i < sizeof WALLET_APPS / sizeof WALLET_APPS[0]; i++)
                 if (signed_app_match(&WALLET_APPS[i].app, 1, home, exe, sid, tm, cs_valid)) return KAI_TOOL_SIGNED;
     }
-    return KAI_TOOL_COPY;
+    /* A wallet tool can move money: never remembered past one agent session. */
+    return category == KAI_SW_WALLET ? KAI_TOOL_SESSION : KAI_TOOL_COPY;
 }
 
 int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
@@ -1865,6 +1961,17 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     int g = kai_sw_group_of(c.category);
     if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
 
+    /* 2.0.1: a key anyone can download, a test key the owner opened, or one the
+     * agent's own work made: also in a .p12 or a .jks. */
+    if (s->key_open && c.category == KAI_SW_KEYSTORE) return owner_allow(d, "open key");
+
+    /* 2.0.1: a settings file with no login in it (an .npmrc that only names a
+     * registry): nothing to protect, nothing to ask. */
+    if (s->no_login && op == KAI_SW_OP_READ && c.category != KAI_SW_AI_LOGIN) {
+        d->category = 0;
+        return owner_allow(d, "no login in it");
+    }
+
     /* Claude Code's session keys: the signed program only. */
     if (c.signed_only) {
         if (kai_ai_agent_by_signature(s->signing_id, s->team, s->cs_valid) == c.ai_agent) return owner_allow(d, "owner");
@@ -1942,9 +2049,9 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         char who[96];
         if (by_agent) kai_agent_display_name(s->agent, who, sizeof who);
         else kai_strlcpy(who, "A program Kai couldn't identify", sizeof who);
-        snprintf(d->text, sizeof d->text, "%s ran %s, which uses your %s. Kai can't confirm it's the real %s, so it stopped it. "
-                 "%s", who, d->tool, c.label, d->tool,
-                 claim == KAI_TOOL_COPY || by_agent ? "You can allow it in Kai." : "Run it from your terminal instead.");
+        snprintf(d->text, sizeof d->text, "%s wants to use %s with your %s. Kai can't verify this copy, so it stopped it. %s",
+                 who, kai_tool_title(d->tool), c.label,
+                 claim == KAI_TOOL_COPY || by_agent ? "Approve it in the Kai app, then try again." : "Run it from your terminal instead.");
         kai_strlcpy(d->reason, "tool not confirmed", sizeof d->reason);
         return d->verdict;
     }

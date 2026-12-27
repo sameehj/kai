@@ -987,6 +987,95 @@ int kai_public_keys_load(const char *dir, const unsigned char *key, size_t keyle
     return out->n;
 }
 
+/* "project-keys1 <hmac>", the project folder, then one Git blob id per line. */
+#define PROJECT_KEYS_HEAD "project-keys1 "
+
+static void project_keys_mac(const char *body, size_t n, const unsigned char *key, size_t keylen, char hex[65]) {
+    sb_t b;
+    uint8_t mac[32];
+    sb_init(&b);
+    sb_adds(&b, PROJECT_KEYS_HEAD "\n");
+    sb_add(&b, body, n);
+    hmac_sha256(key, keylen, b.p ? b.p : "", b.len, mac);
+    sb_free(&b);
+    hex32(mac, hex);
+}
+
+char *kai_project_keys_build(const char *root, const char *ids, const unsigned char *key, size_t keylen) {
+    if (!root || root[0] != '/' || strlen(root) < 2 || strlen(root) >= 1024 || strchr(root, '\n') || !ids || !key || !keylen) return NULL;
+    size_t n = strlen(ids);
+    if (!n || n % 41) return NULL;
+    for (size_t i = 0; i < n; i += 41) if (!blob_id_ok(ids + i)) return NULL;
+    sb_t body, b;
+    sb_init(&body);
+    sb_addf(&body, "%s\n", root);
+    sb_add(&body, ids, n);
+    if (body.oom) { sb_free(&body); return NULL; }
+    char hex[65];
+    project_keys_mac(body.p, body.len, key, keylen, hex);
+    sb_init(&b);
+    sb_addf(&b, PROJECT_KEYS_HEAD "%s\n", hex);
+    sb_add(&b, body.p, body.len);
+    sb_free(&body);
+    return sb_take(&b);
+}
+
+int kai_project_keys_load(const char *dir, const unsigned char *key, size_t keylen, kai_project_keys **out) {
+    *out = NULL;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    kai_project_keys *a = NULL;
+    int n = 0;
+    struct dirent *e;
+    const size_t hl = sizeof PROJECT_KEYS_HEAD - 1;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || !ends_with(e->d_name, ".keys")) continue;
+        char fp[PATH_MAX], hex[65];
+        if (snprintf(fp, sizeof fp, "%s/%s", dir, e->d_name) >= (int)sizeof fp) continue;
+        size_t l = 0;
+        char *t = kai_read_file(fp, 8u << 20, &l);
+        int ok = t && l > hl + 65 && !memchr(t, '\0', l) && !strncmp(t, PROJECT_KEYS_HEAD, hl) && t[hl + 64] == '\n';
+        const char *body = ok ? t + hl + 65 : NULL, *nl = ok ? strchr(body, '\n') : NULL;
+        size_t bn = ok ? l - hl - 65 : 0, rn = nl ? (size_t)(nl - body) : 0;
+        ok = nl && rn > 1 && rn < sizeof a->root && body[0] == '/' && bn > rn + 1 && (bn - rn - 1) % 41 == 0;
+        if (ok && key) {
+            unsigned diff = 0;
+            project_keys_mac(body, bn, key, keylen, hex);
+            for (int i = 0; i < 64; i++) diff |= (unsigned)(hex[i] ^ t[hl + (size_t)i]);
+            ok = diff == 0;
+        }
+        for (size_t i = rn + 1; ok && i < bn; i += 41) ok = blob_id_ok(body + i);
+        kai_project_keys *na = ok ? realloc(a, (size_t)(n + 1) * sizeof *a) : NULL;
+        if (na) {
+            a = na;
+            kai_project_keys *k = &a[n];
+            memset(k, 0, sizeof *k);
+            memcpy(k->root, body, rn);
+            k->keys.id = calloc((bn - rn - 1) / 41, sizeof *k->keys.id);
+            if (k->keys.id) {
+                for (size_t i = rn + 1; i < bn; i += 41) memcpy(k->keys.id[k->keys.n++], body + i, 40);
+                qsort(k->keys.id, (size_t)k->keys.n, sizeof *k->keys.id, id_cmp);
+                n++;
+            }
+        }
+        free(t);
+    }
+    closedir(d);
+    *out = a;
+    return n;
+}
+
+int kai_project_keys_has(const kai_project_keys *k, int n, const char *path, const char *id) {
+    for (int i = 0; i < n; i++)
+        if (kai_path_in_project(k[i].root, path) && kai_public_keys_has(&k[i].keys, id)) return 1;
+    return 0;
+}
+
+void kai_project_keys_free(kai_project_keys *k, int n) {
+    for (int i = 0; i < n; i++) kai_public_keys_free(&k[i].keys);
+    free(k);
+}
+
 int kai_public_keys_has(const kai_public_keys *k, const char *id) {
     return k && k->n && id && strlen(id) == 40 && bsearch(id, k->id, (size_t)k->n, sizeof *k->id, id_cmp) != NULL;
 }

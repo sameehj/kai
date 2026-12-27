@@ -1090,7 +1090,9 @@ final class StorageClient {
         case ES_EVENT_TYPE_NOTIFY_CLOSE:
             #if KAI_STORAGE_ENFORCE
             if msg.pointee.event.close.modified {
-                noteAgentWrote(msg.pointee.process, path(msg.pointee.event.close.target))
+                let t = path(msg.pointee.event.close.target)
+                noteAgentWrote(msg.pointee.process, t)
+                noteAgentProgram(msg.pointee.process, t, st: msg.pointee.event.close.target.pointee.stat)
             }
             #endif
         case ES_EVENT_TYPE_AUTH_EXEC:
@@ -1238,6 +1240,8 @@ final class StorageClient {
                 if kai_path_protected(cpol, p, nil, &cwhy, cwhy.count) == 1,
                    // 2.0.1: the hook reads a *.pem / *.key to see whether it holds a key
                    kai_key_name_cleared(cpol, p, nil, cwhy) == 0,
+                   // and the app names a project's keys (by fingerprint) in its question
+                   !(isApp && !write && kai_key_names_only(cpol, p, nil) == 1),
                    kai_component_access(kaiComponent(proc), underAgent ? 1 : 0, cwhy, write ? 1 : 0) == 0 {
                     dlog("BLOCK \(op) component \(signer) pid \(pid(proc)) \(p)")
                     auditKaiComponent(signer: signer, exe: exe, pid: pid(proc), op: op, path: p,
@@ -1291,6 +1295,14 @@ final class StorageClient {
             // a tool that writes a temporary file and renames it
             let sid = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7)).sid
             if let id = ToolProof.blobID(paths[0]) { tools.noteAgentKey(session: sid, id: id) }
+        }
+        #endif
+        #if KAI_STORAGE_ENFORCE
+        if ["rename", "clone", "copyfile", "link"].contains(op), paths.count == 2 {
+            var st = stat()   // a program moved or copied to a login tool's name
+            if ToolProof.mayBeTool(paths[1]), lstat(paths[0], &st) == 0 {
+                noteAgentProgram(proc, paths[1], st: st)
+            }
         }
         #endif
         for p in paths where !p.isEmpty && !sliceCleared.contains(p) {
@@ -1651,7 +1663,8 @@ final class StorageClient {
                     text = "Kai stopped \(cbase) using \(owner.isEmpty ? "an AI login" : owner + "'s login") (\(String(cString: kcWhy)))."
                 }
             }
-            if !deny, kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem {
+            if !deny, kai_sw_token_print(exe, cargv, argc, &label, label.count) == 1 && !verified && !toolOwnsItem
+                && !(String(cString: label) == "Git login" && gitAsks(proc)) {
                 deny = true
                 // "Kai stopped gh auth token: it prints your login token." (rule words, never arguments).
                 // macOS kills a denied exec (SIGKILL, "Killed: 9", exit 137); Ask explains that.
@@ -1706,7 +1719,13 @@ final class StorageClient {
             guard let fp = tools.fingerprint(proc, pid: pid(proc), exe: exe) else { return false }
             return kai_approval_store_tool_copy(gs, name, fp) == 1
         }
+        if claim == Int32(KAI_TOOL_DAILY) {
+            guard tools.clean(proc, pid: pid(proc)) else { return false }
+            var id = [CChar](repeating: 0, count: 65)
+            return kai_tool_day_id(name, exe, scriptOf(proc, exe: exe), &id) == 1 && kai_approval_store_tool_day(gs, name, id) == 1
+        }
         if claim == Int32(KAI_TOOL_SESSION) && !agent.isEmpty {
+            guard tools.clean(proc, pid: pid(proc)) else { return false }
             ensureSession(proc, agent: agent)
             let sid = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7)).sid
             return !sid.isEmpty && kai_approval_store_tool_session(gs, name, sid) == 1
@@ -1729,7 +1748,15 @@ final class StorageClient {
             var cmd = [CChar](repeating: 0, count: 1024)
             kai_tool_command_path(exe, &cmd, cmd.count)
             f["kind"] = "tool-copy"; f["fingerprint"] = fp; f["command"] = String(cString: cmd)
+            if tools.madeByAnAgent(exe) { f["agent_made"] = true }
+        } else if claim == Int32(KAI_TOOL_DAILY) {
+            let script = scriptOf(proc, exe: exe)
+            var id = [CChar](repeating: 0, count: 65)
+            guard tools.clean(proc, pid: pid(proc)), kai_tool_day_id(name, exe, script, &id) == 1 else { return }
+            f["kind"] = "tool-day"; f["fingerprint"] = String(cString: id); f["script"] = script
+            if tools.madeByAnAgent(script.contains("/") ? script : exe) { f["agent_made"] = true }
         } else {
+            guard tools.clean(proc, pid: pid(proc)) else { return }
             guard !sess.sid.isEmpty else { return }
             f["kind"] = "tool-session"
             f["script"] = scriptOf(proc, exe: exe)
@@ -1752,6 +1779,50 @@ final class StorageClient {
         let fp = dir + "/" + id + ".json"
         writeFileNoFollow(fp, Array(d), append: false)
         if userUID >= 501 { chown(fp, userUID, userGID); chown(dir, userUID, userGID) }
+    }
+
+    /// An agent's program wrote a file with a login tool's name.
+    private func noteAgentProgram(_ proc: UnsafeMutablePointer<es_process_t>, _ p: String, st: stat) {
+        guard ToolProof.mayBeTool(p), let a = classify(proc), !a.isEmpty else { return }
+        tools.loadMade(homeDir() + "/.kai/agent-programs.json")
+        guard let new = tools.noteMade(p, dev: UInt64(UInt32(bitPattern: st.st_dev)), ino: UInt64(st.st_ino)) else { return }
+        let uid = userUID, gid = userGID
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.writeFileNoFollow(new.file, Array(new.data), append: false)
+            if uid >= 501 { chown(new.file, uid, gid) }
+        }
+    }
+
+    /// Git runs its login helper itself (gh auth git-credential, the Keychain
+    /// helper): the answer goes to Git, not to the AI. Through a shell too
+    /// ("!gh auth git-credential"). It must really be Git: Apple's, or a copy
+    /// the owner approved.
+    private func startedByGit(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+        lock.lock(); let pol = policy; lock.unlock()
+        var nodes = [kai_lineage_node](repeating: kai_lineage_node(), count: 8)
+        var complete: Int32 = 0
+        let n = Int(kai_lineage_collect(pol, pid(proc), &nodes, 8, &complete))
+        for i in 0..<min(n, 3) {
+            let exe = cString(nodes[i].exe), b = (exe as NSString).lastPathComponent
+            if ["sh", "bash", "zsh", "dash"].contains(b) { continue }
+            guard b == "git" || b.hasPrefix("git-remote-") || b.hasPrefix("git-credential") else { return false }
+            var name = [CChar](repeating: 0, count: 64)
+            let home = homeDir()
+            let claim = kai_sw_tool_claim(Int32(KAI_SW_GIT_HOST), home, home + "/.git-credentials", exe, cString(nodes[i].signing_id),
+                                          cString(nodes[i].team), nodes[i].cs_valid, exe.hasPrefix("/usr/") && !exe.hasPrefix("/usr/local/") ? 1 : 0,
+                                          nil, 1, &name, name.count)
+            if claim == Int32(KAI_TOOL_SIGNED) { return true }
+            guard claim == Int32(KAI_TOOL_COPY), let gs = grantStore, let fp = tools.fingerprint(pid: nodes[i].pid, exe: exe) else { return false }
+            if kai_approval_store_tool_copy(gs, String(cString: name), fp) == 1 { return true }
+            var cmd = [CChar](repeating: 0, count: 1024)
+            kai_tool_command_path(exe, &cmd, cmd.count)
+            var f: [String: Any] = ["kind": "tool-copy", "tool": String(cString: name), "exe": exe, "agent": classify(proc) ?? "",
+                                    "fingerprint": fp, "command": String(cString: cmd)]
+            if tools.madeByAnAgent(exe) { f["agent_made"] = true }
+            ask(f, key: "git|" + fp)
+            return false
+        }
+        return false
     }
 
     /// An agent's program finished writing a *.pem / *.key: what is in it now
@@ -1785,6 +1856,31 @@ final class StorageClient {
         }
         #endif
         return false
+    }
+
+    /// Git started this program (enforce builds know which Git).
+    private func gitAsks(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+        #if KAI_STORAGE_ENFORCE
+        return startedByGit(proc)
+        #else
+        return false
+        #endif
+    }
+
+    /// A small settings file Kai read and found no login in (kai_login_in_text).
+    private var loginCache: [String: (mtime: Int64, size: Int64, none: Bool)] = [:]
+    private func hasNoLogin(_ p: String, msg: UnsafePointer<es_message_t>) -> Bool {
+        guard let v = fileVersion(p, msg: msg), v.size <= 1 << 20 else { return false }
+        lock.lock()
+        if let c = loginCache[p], c.mtime == v.mtime, c.size == v.size { lock.unlock(); return c.none }
+        lock.unlock()
+        guard let d = FileManager.default.contents(atPath: p), Int64(d.count) == v.size else { return false }
+        let none = kai_login_in_text(p, String(decoding: d, as: UTF8.self)) == 0
+        lock.lock()
+        if loginCache.count > 512 { loginCache.removeAll() }
+        loginCache[p] = (v.mtime, v.size, none)
+        lock.unlock()
+        return none
     }
 
     /// 2.0.1: an AI app's settings file with a live MCP key in it. The app
@@ -1851,14 +1947,15 @@ final class StorageClient {
     /// 1 when a *.pem / *.key file holds a private key, 0 when it doesn't, -1 when
     /// it can't be read (protected). Reads at most 64 KB; this process is muted,
     /// so its own read raises no event. Cached by path + size + mtime.
-    private var keyCache: [String: (size: off_t, mtime: Int, key: Int32)] = [:]
+    private var keyCache: [String: (size: off_t, mtime: Int64, ctime: Int64, ino: UInt64, key: Int32)] = [:]
     /// 2.0.1: 0 for a write that creates the file: there is no key in it yet.
     private func keyMaterialOf(_ path: String, write: Bool) -> Int32 {
         var st = stat()
         guard lstat(path, &st) == 0 else { return write && errno == ENOENT ? 0 : -1 }
         guard (st.st_mode & S_IFMT) == S_IFREG else { return -1 }
         lock.lock()
-        if let c = keyCache[path], c.size == st.st_size, c.mtime == st.st_mtimespec.tv_sec { lock.unlock(); return c.key }
+        let mt = ToolProof.ns(st.st_mtimespec), ct = ToolProof.ns(st.st_ctimespec)
+        if let c = keyCache[path], c.size == st.st_size, c.mtime == mt, c.ctime == ct, c.ino == UInt64(st.st_ino) { lock.unlock(); return c.key }
         lock.unlock()
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return -1 }
@@ -1869,7 +1966,7 @@ final class StorageClient {
         let k: Int32 = kai_pem_private_key_present(buf, n) != 0 ? 1 : 0
         lock.lock()
         if keyCache.count > 4096 { keyCache.removeAll() }
-        keyCache[path] = (st.st_size, st.st_mtimespec.tv_sec, k)
+        keyCache[path] = (st.st_size, mt, ct, UInt64(st.st_ino), k)
         lock.unlock()
         return k
     }
@@ -2017,7 +2114,8 @@ final class StorageClient {
             var keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p, write: write && !isRename) : -1
             // 2.0.1: a key that is no secret from this process counts as none
             var openKey = false
-            if keyMaterial == 1 && attr != Int32(KAI_ATTR_VERIFIED.rawValue) && keyIsOpen(proc, p, agent: agentLabel) {
+            if keyMaterial == 1 || (cls.category == Int32(KAI_SW_KEYSTORE) && cls.needs_content == 0),
+               attr != Int32(KAI_ATTR_VERIFIED.rawValue), keyIsOpen(proc, p, agent: agentLabel) {
                 keyMaterial = 0; openKey = true
             }
             // 2.0.1: a login tool is itself by proof, not by its name
@@ -2027,9 +2125,15 @@ final class StorageClient {
                 claim = kai_sw_tool_claim(cls.category, home, p, exe, sid, team, csValid, platform, script,
                                           agentLabel.isEmpty ? 0 : 1, &tn, tn.count)
                 toolName = String(cString: tn)
-                if claim == Int32(KAI_TOOL_COPY) || claim == Int32(KAI_TOOL_SESSION) {
+                if claim == Int32(KAI_TOOL_COPY) || claim == Int32(KAI_TOOL_DAILY) || claim == Int32(KAI_TOOL_SESSION) {
                     approved = toolApproved(proc, exe: exe, claim: claim, name: toolName, agent: agentLabel)
                 }
+            }
+            // 2.0.1: a settings file with no login in it needs no question
+            var noLogin: Int32 = 0
+            if swOp == Int32(KAI_SW_OP_READ), attr != Int32(KAI_ATTR_VERIFIED.rawValue), !approved,
+               claim != Int32(KAI_TOOL_SIGNED), [Int32(KAI_SW_PKG_REGISTRY), Int32(KAI_SW_GIT_HOST)].contains(cls.category) {
+                noLogin = hasNoLogin(p, msg: msg) ? 1 : 0
             }
             let scr = script ?? ""
             let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
@@ -2043,6 +2147,8 @@ final class StorageClient {
                 subj.chain_agent = chain
                 subj.chain_direct = direct
                 subj.tool_approved = approved ? 1 : 0
+                subj.no_login = noLogin
+                subj.key_open = openKey ? 1 : 0
                 subj.via_mask = viaMask
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
@@ -2062,7 +2168,7 @@ final class StorageClient {
             }
             if decision.verdict == Int32(KAI_SW_ALLOW) {
                 if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
-                if openKey || reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" ||
+                if openKey || reason == "owner" || reason == "no login in it" || reason == "platform ssh" || reason == "read through kai-mask" ||
                    reason == "kai-mask reads it" || reason == "kai-mask adds a setting" { cleared.insert(p) }
                 continue
             }

@@ -1149,6 +1149,13 @@ int kai_new_key_file(const kai_policy *p, const char *path, const char *cwd) {
     return ok;
 }
 
+/* .p12, .pfx, .jks, .keystore: key files by the Files check's own list; the
+ * policy has no rule for them. */
+int kai_is_keystore_name(const char *path) {
+    const char *d = path ? strrchr(path, '.') : NULL;
+    return d && (!strcasecmp(d, ".p12") || !strcasecmp(d, ".pfx") || !strcasecmp(d, ".jks") || !strcasecmp(d, ".keystore"));
+}
+
 int kai_key_names_only(const kai_policy *p, const char *path, const char *cwd) {
     char why[256];
     if (!p || !path || !kai_path_protected(p, path, cwd, why, sizeof why) || !key_name_rule(why)) return 0;
@@ -1182,12 +1189,14 @@ int kai_key_left_open(const kai_policy *p, const char *path, const char *cwd) {
                       ? kai_read_file(real, KEY_FILE_MAX, &n) : NULL;
         if (b && n == (size_t)st.st_size) kai_git_blob_id(b, n, id);
         free(b);
-        kai_decision_rule *r = NULL;
-        int nr = kai_rules_load(NULL, NULL, 0, &r);
-        for (int i = 0; i < nr && !ok; i++)
-            ok = r[i].op == KAI_OP_KEYS && r[i].kind == KAI_RULE_ALLOW && r[i].authenticated &&
-                 !strcmp(r[i].identity, KAI_KEYS_IDENTITY) && kai_path_in_project(r[i].dest, real);
-        free(r);
+        if (id[0]) {
+            char dir[PATH_MAX];
+            kai_project_keys *pk = NULL;
+            snprintf(dir, sizeof dir, "%s/project-keys", kai_home());
+            int np2 = kai_project_keys_load(dir, NULL, 0, &pk);
+            ok = kai_project_keys_has(pk, np2, real, id);
+            kai_project_keys_free(pk, np2);
+        }
         if (!ok && id[0]) {
             char dir[PATH_MAX];
             kai_public_keys k;

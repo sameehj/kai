@@ -252,6 +252,45 @@ int kai_env_injects(const char *name) {
     return !strncmp(name, "DYLD_", 5) || !strcmp(name, "LD_PRELOAD");
 }
 
+int kai_env_injects_value(const char *name, const char *value) {
+    if (!name || !value || !*value) return kai_env_injects(name) && value && *value;
+    if (kai_env_injects(name)) return 1;
+    static const char *const ANY[] = {"PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "NODE_PATH", "RUBYLIB", "PERL5LIB",
+                                      "PERL5OPT", "CLASSPATH"};
+    for (size_t i = 0; i < sizeof ANY / sizeof ANY[0]; i++) if (!strcmp(name, ANY[i])) return 1;
+    /* settings people do use: only the ones that name code to load */
+    if (!strcmp(name, "NODE_OPTIONS"))
+        return strstr(value, "-r") || strstr(value, "--import") || strstr(value, "loader") || strstr(value, "--inspect") ||
+               strstr(value, "--env-file");
+    if (!strcmp(name, "RUBYOPT")) return strstr(value, "-r") || strstr(value, "-I");
+    if (!strcmp(name, "JAVA_TOOL_OPTIONS") || !strcmp(name, "_JAVA_OPTIONS") || !strcmp(name, "JDK_JAVA_OPTIONS"))
+        return strstr(value, "agent") || strstr(value, "-cp") || strstr(value, "classpath") || strstr(value, "module-path");
+    return 0;
+}
+
+int kai_tool_day_id(const char *name, const char *exe, const char *script, char out[65]) {
+    out[0] = '\0';
+    if (!name || !*name || !exe || exe[0] != '/') return 0;
+    const char *f = script && strchr(script, '/') ? script : exe;   /* python -m azure.cli: its own python */
+    char real[PATH_MAX], hex[65] = "";
+    if (f[0] != '/' || !realpath(f, real)) return 0;
+    int fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat st;
+    int ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= TOOL_FILE_MAX && kai_sha256_fd_hex(fd, hex);
+    close(fd);
+    if (!ok) return 0;
+    const char *b = strrchr(real, '/');
+    int wrapper = b && !strcmp(b + 1, "gradle-wrapper.jar");        /* the same file in every project */
+    sb_t s;
+    sb_init(&s);
+    sb_addf(&s, "day1\n%s\n%s\n%s\n%s\n", name, wrapper ? "" : real, script && f == exe ? script : "", hex);
+    ok = !s.oom;
+    if (ok) kai_sha256_hex(s.p, s.len, out);
+    sb_free(&s);
+    return ok;
+}
+
 /* ------------------------------------------------------------- Git blobs */
 
 typedef struct { uint32_t h[5]; uint64_t len; unsigned char b[64]; size_t n; } sha1_ctx;
@@ -299,12 +338,34 @@ void kai_git_blob_id(const void *data, size_t n, char out[41]) {
 
 /* ------------------------------------------------------------- projects */
 
+/* A folder that may be one project without a .git: not a folder that holds
+ * many things, nor a hidden one in the home folder. */
+static int may_be_project(const char *b, const char *home, size_t hl) {
+    static const char *const MANY[] = {"Downloads", "Documents", "Desktop", "Library", "Projects", "projects", "src", "code", "Developer"};
+    if (hl && !strncasecmp(b, home, hl) && b[hl] == '/') {
+        const char *r = b + hl + 1;
+        if (*r == '.') return 0;
+        for (size_t i = 0; i < sizeof MANY / sizeof MANY[0]; i++) if (!strcmp(r, MANY[i])) return 0;
+        return 1;
+    }
+    int parts = 0;
+    for (const char *c = b; *c; c++) parts += *c == '/';
+    if (!strncmp(b, "/private/var/folders/", 21)) return parts >= 7;    /* below a temporary folder */
+    if (!strncmp(b, "/private/tmp/", 13)) return parts >= 3;
+    if (!strncmp(b, "/usr/", 5) || !strncmp(b, "/etc", 4) || !strncmp(b, "/private/etc", 12) || !strncmp(b, "/Library", 8) ||
+        !strncmp(b, "/System", 7) || !strncmp(b, "/opt/homebrew", 13) || !strncmp(b, "/Applications", 13)) return 0;
+    return parts >= 2;
+}
+
 /* The nearest folder at or above path with a .git in it. Never the home
  * folder or anything above it: "this project" must not mean everything. */
 int kai_project_root(const char *home, const char *path, char *out, size_t n) {
     if (n) out[0] = '\0';
     if (!path || path[0] != '/') return 0;
-    char b[2048], g[2100];
+    char b[2048], g[2100], archive[2048] = "";
+    static const char *const BUILD[] = {"configure", "configure.ac", "CMakeLists.txt", "Makefile", "Makefile.am", "meson.build",
+                                        "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "setup.py", "pom.xml",
+                                        "build.gradle", "Gemfile", "Configure"};
     if (strlen(path) >= sizeof b) return 0;
     kai_strlcpy(b, path, sizeof b);
     size_t hl = home ? strlen(home) : 0;
@@ -312,15 +373,22 @@ int kai_project_root(const char *home, const char *path, char *out, size_t n) {
     for (char *s; (s = strrchr(b, '/')) && s != b; ) {
         *s = '\0';
         size_t l = strlen(b);
-        if (hl && l <= hl && !strncasecmp(b, home, l) && (l == hl || home[l] == '/')) return 0;
+        if (hl && l <= hl && !strncasecmp(b, home, l) && (l == hl || home[l] == '/')) break;
         struct stat st;
         snprintf(g, sizeof g, "%s/.git", b);
         if (lstat(g, &st) == 0 && (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
             kai_strlcpy(out, b, n);
             return l < n;
         }
+        if (may_be_project(b, home, hl))
+            for (size_t i = 0; i < sizeof BUILD / sizeof BUILD[0]; i++) {
+                snprintf(g, sizeof g, "%s/%s", b, BUILD[i]);
+                if (lstat(g, &st) == 0 && S_ISREG(st.st_mode)) { kai_strlcpy(archive, b, sizeof archive); break; }
+            }
     }
-    return 0;
+    if (!archive[0] || strlen(archive) >= n) return 0;
+    kai_strlcpy(out, archive, n);
+    return 1;
 }
 
 int kai_path_in_project(const char *root, const char *path) {

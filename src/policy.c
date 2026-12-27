@@ -946,8 +946,13 @@ int kai_path_is_policy_store(const char *path) {
     if (under_dir(path, dir)) return 1;
     snprintf(dir, sizeof dir, "%s/pending-policy", kai_home());
     if (under_dir(path, dir)) return 1;
-    snprintf(dir, sizeof dir, "%s/public-keys", kai_home());   /* 2.0.1: signed by the app */
-    if (under_dir(path, dir)) return 1;
+    static const char *const app_only[] = {   /* 2.0.1: written by the app alone */
+        "public-keys", "project-keys", "agent-programs.json", "day-tools.json", "tools-listed.json",
+    };
+    for (size_t i = 0; i < sizeof app_only / sizeof app_only[0]; i++) {
+        snprintf(dir, sizeof dir, "%s/%s", kai_home(), app_only[i]);
+        if (under_dir(path, dir)) return 1;
+    }
     return 0;
 }
 

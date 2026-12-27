@@ -860,14 +860,14 @@ static void test_sw_groups_3a(void) {
           "cloud: raw reader denied, text");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0,
              "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: Homebrew aws (python + its script) owns it: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: Homebrew aws (python + its script) owns it: not by name or folder");
     d = approved_tool(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: Homebrew aws (python + its script) owns it, once you approved it");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0, NULL,
              SWHOME "/.aws/credentials", RD, 0, -1);
     CHECK(DENIED(d), "cloud: aws's own python with -c (no script) is a raw reader");
     d = BREW(AG, "/usr/local/aws-cli/aws", SWHOME "/.aws/sso/cache/abc.json", RD);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: pkg-installed aws owns the sso cache: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: pkg-installed aws owns the sso cache: not by name or folder");
     d = approved_tool(AG, "/usr/local/aws-cli/aws", NULL, SWHOME "/.aws/sso/cache/abc.json", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: pkg-installed aws owns the sso cache, once you approved it");
     d = BREW(AG, "/opt/homebrew/bin/terraform", SWHOME "/.aws/credentials", RD);
@@ -876,12 +876,12 @@ static void test_sw_groups_3a(void) {
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: terraform reads AWS credentials, once you approved it");
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, SWHOME "/google-cloud-sdk/lib/gcloud.py",
              SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: gcloud (python + google-cloud-sdk) owns its credentials: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: gcloud (python + google-cloud-sdk) owns its credentials: not by name or folder");
     d = approved_tool(AG, "/usr/local/bin/python3", SWHOME "/google-cloud-sdk/lib/gcloud.py", SWHOME "/.config/gcloud/credentials.db", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: gcloud (python + google-cloud-sdk) owns its credentials, once you approved it");
     d = SUBJ(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "", "", 0, 0, "azure.cli",
              SWHOME "/.azure/msal_token_cache.json", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: python -m azure.cli owns ~/.azure: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: python -m azure.cli owns ~/.azure: not by name or folder");
     d = approved_tool(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "azure.cli", SWHOME "/.azure/msal_token_cache.json", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: python -m azure.cli owns ~/.azure, once you approved it");
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, "/work/evil/gcloud.py",
@@ -940,7 +940,7 @@ static void test_sw_groups_3a(void) {
     CHECK(DENIED(d) && d.category == KAI_SW_PKG_REGISTRY, "pkg: node -e reading .npmrc denied");
     d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
              SWHOME "/.npmrc", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "pkg: npm owns .npmrc: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "pkg: npm owns .npmrc: not by name or folder");
     d = approved_tool(AG, "/usr/local/bin/node", "/usr/local/lib/node_modules/npm/bin/npm-cli.js", SWHOME "/.npmrc", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: npm owns .npmrc, once you approved it");
     d = BREW(AG, SWHOME "/.cargo/bin/cargo", SWHOME "/.cargo/credentials.toml", RD);
@@ -948,12 +948,12 @@ static void test_sw_groups_3a(void) {
     d = approved_tool(AG, SWHOME "/.cargo/bin/cargo", NULL, SWHOME "/.cargo/credentials.toml", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: cargo owns its credentials, once you approved it");
     d = SUBJ(AG, "/opt/anaconda3/bin/python", "", "", 0, 0, "pip", SWHOME "/.pypirc", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "pkg: python -m pip owns .pypirc: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "pkg: python -m pip owns .pypirc: not by name or folder");
     d = approved_tool(AG, "/opt/anaconda3/bin/python", "pip", SWHOME "/.pypirc", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: python -m pip owns .pypirc, once you approved it");
     d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
              "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "pkg: the gradle wrapper reads gradle.properties: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "pkg: the gradle wrapper reads gradle.properties: not by name or folder");
     d = approved_tool(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: the gradle wrapper reads gradle.properties, once you approved it");
     d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
@@ -973,7 +973,7 @@ static void test_sw_groups_3a(void) {
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "deploy: vault owns its token, once you approved it");
     d = SUBJ(AG, "/opt/homebrew/bin/node", "", "", 0, 0, "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js",
              SWHOME "/.config/configstore/firebase-tools.json", RD, 0, -1);
-    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "deploy: firebase-tools owns its login: not by name or folder");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "deploy: firebase-tools owns its login: not by name or folder");
     d = approved_tool(AG, "/opt/homebrew/bin/node", "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js", SWHOME "/.config/configstore/firebase-tools.json", RD);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "deploy: firebase-tools owns its login, once you approved it");
     CHECK(CAT(SWHOME "/Library/Application Support/com.vercel.cli/auth.json", 0) == KAI_SW_DEPLOY &&
@@ -1237,7 +1237,9 @@ static void test_sw_groups_3b(void) {
           CAT(SWHOME "/.Config/GH/Hosts.YML", 0) == KAI_SW_GIT_HOST && CAT("/w/Release.P12", 0) == KAI_SW_KEYSTORE &&
           CAT("/w/.MCP.json", 1) == KAI_SW_MCP, "G4: letter case variants");
     d = BREW(AG, "/opt/homebrew/bin/KUBECTL", SWHOME "/.kube/config", RD);
-    CHECK(ALLOWED(d), "G4: tool names without case");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "G4: tool names without case: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/KUBECTL", NULL, SWHOME "/.kube/config", RD);
+    CHECK(ALLOWED(d), "G4: tool names without case, once you approved it");
     /* ancestor renames (G14) */
     kai_sw_class c;
     CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.gnupg", 0, &c) && c.category == KAI_SW_ANCESTOR, "rename ~/.gnupg");
@@ -1306,8 +1308,8 @@ static void test_sw_wallets(void) {
     CHECK(DENIED(APP(IND, "/tmp/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: a copy elsewhere is not it");
     CHECK(DENIED(APP(IND, "/Applications/Electrum.app/Contents/MacOS/x", "e", "TEAMID1234", W[0])), "wallet: another wallet's app is not it");
     CHECK(DENIED(APP(AG, "/Applications/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: its app, run by an agent");
-    CHECK(ALLOWED(BREW(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", W[11], RD)) &&
-          ALLOWED(BREW(AG, SWHOME "/.foundry/bin/cast", W[10], RD)), "wallet: solana and cast use their own keys");
+    CHECK(UNPROVEN(BREW(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", W[11], RD), KAI_TOOL_SESSION) && UNPROVEN(BREW(AG, SWHOME "/.foundry/bin/cast", W[10], RD), KAI_TOOL_SESSION), "wallet: solana and cast: not by name or folder");
+    CHECK(ALLOWED(approved_tool(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", NULL, W[11], RD)) && ALLOWED(approved_tool(AG, SWHOME "/.foundry/bin/cast", NULL, W[10], RD)), "wallet: solana and cast use their own keys, once you approved them for this session");
     CHECK(DENIED(BREW(AG, "/work/app/solana", W[11], RD)), "wallet: a program named solana in a project is not it");
     CHECK(kai_sw_group_from_key("wallet") == KAI_SWG_WALLET && kai_sw_group_of(KAI_SW_WALLET) == KAI_SWG_WALLET &&
           kai_valve_critical(KAI_SW_WALLET), "wallet: its own group, blocked on a busy Mac too");
