@@ -453,9 +453,11 @@ struct MenuView: View {
                 }
                 .popover(isPresented: Binding(get: { openDecision == g.event.id },
                                               set: { if !$0 { openDecision = nil } }), arrowEdge: .leading) {
-                    DecisionSheet(event: g.event, count: g.count, grants: grantManager)
-                        .environmentObject(model)
-                        .padding(14).frame(width: 340)
+                    DetailsSheet(title: g.event.plainSentence, width: 360,
+                                 copy: CardText.brief(g.event, sessionName: AgentsModel.shared.sessions.first { $0.id == g.event.session }?.name),
+                                 close: { openDecision = nil }) {
+                        DecisionSheet(event: g.event, count: g.count, showHeader: false, grants: grantManager).environmentObject(model)
+                    } buttons: { EmptyView() }
                 }
             }
         }

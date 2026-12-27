@@ -20,7 +20,7 @@ build() {
 }
 build reach    reach_main.swift    "$S/AuditLog.swift" "$S/Reach.swift"
 # Decision-card buttons at the popover's width (SwiftUI, offscreen).
-build cards    cards_main.swift    "$S/Theme.swift" "$S/Info.swift" "$S/CardActions.swift"
+build cards    cards_main.swift    "$S/Theme.swift" "$S/Info.swift" "$S/CardActions.swift" "$S/DetailsSheet.swift"
 # Notifications: one per waiting card per agent and host (NotifyPlan.swift).
 build notify   notify_main.swift   "$S/NotifyPlan.swift"
 # Activity: icons, words, merges, scope and duration (ActivityRules.swift).

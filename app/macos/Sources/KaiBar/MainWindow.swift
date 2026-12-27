@@ -552,17 +552,10 @@ struct EvidenceSheet: View {
     let item: ActivityItem
 
     var body: some View {
-        DetailsSheet(width: 540, close: { dismiss() }) {
+        DetailsSheet(title: item.title, width: 540, copy: CardText.brief(item), close: { dismiss() }) {
           VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.title).font(.system(size: 20, weight: .semibold))
-                    Text(item.explanation).font(.system(size: 13)).foregroundStyle(Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                CopyButton(text: CardText.brief(item))
-            }
+            Text(item.explanation).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 15)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
                 row("Outcome", item.outcome)
@@ -576,7 +569,6 @@ struct EvidenceSheet: View {
             }
           }
         } buttons: {
-                Spacer()
                 if item.kind == .stop, let e = model.events.first(where: { $0.id == item.eventID }) {
                     Button("Open decision") { nav.openItem = nil; DispatchQueue.main.async { nav.openDecision = e } }
                 }
@@ -618,16 +610,9 @@ struct DecisionDetailSheet: View {
     @State private var notRight: String?
 
     var body: some View {
-        DetailsSheet(width: 560, close: { dismiss() }) {
+        // 0.5.1: what was stopped, with Kai as the subject.
+        DetailsSheet(title: StopWords.line(event), width: 560, copy: copyText, close: { dismiss() }) {
           VStack(alignment: .leading, spacing: 12) {
-            // 0.5.1: what was stopped, with Kai as the subject.
-            HStack(alignment: .firstTextBaseline) {
-                Text(StopWords.line(event)).font(.system(size: 20, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                CopyButton(text: CardText.brief(event, sessionName: AgentsModel.shared.sessions
-                    .first { $0.id == event.session }?.name))
-            }
             // Why.
             Text(event.detail.sentenceEnded).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             if let r = whyRec?.retryLine {
@@ -681,7 +666,6 @@ struct DecisionDetailSheet: View {
                         .help("Tell Kai this stop was wrong. It's recorded on this Mac as a false positive.")
                     }
                 }
-                Spacer()
         }
         .task { if let id = event.decision_id { why = await records.why(id) } }
         .sheet(isPresented: $confirming) {
@@ -692,11 +676,19 @@ struct DecisionDetailSheet: View {
         }
     }
 
+    /// The technical details too, whether or not they're unfolded.
+    private var copyText: String {
+        CardText.brief(event, sessionName: AgentsModel.shared.sessions.first { $0.id == event.session }?.name)
+            + "\nChecked by: \(whyRec?.component ?? (event.isNetwork ? "network wall" : "agent hook"))"
+            + (whyRec?.recovery.map { $0.isEmpty ? "" : "\nWhat you can do: \($0)" } ?? "")
+    }
+
     @ViewBuilder private func detail(_ k: String, _ v: String, copy: String? = nil) -> some View {
         GridRow {
             Text(k).foregroundStyle(Theme.muted)
             HStack(spacing: 6) {
                 Text(v).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let copy, v != "—", !v.contains("REDACTED") { CopyButton(text: v, label: copy) }
             }
         }

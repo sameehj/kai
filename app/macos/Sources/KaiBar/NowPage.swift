@@ -567,16 +567,13 @@ struct TimelineEventSheet: View {
     let event: TimelineEvent
 
     var body: some View {
-        DetailsSheet(width: 540, close: { dismiss() }) {
+        DetailsSheet(title: event.title, width: 540, copy: CardText.brief(event, session: session), close: { dismiss() }) {
           VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 if !event.agent.isEmpty { AgentLogo(agent: event.agent, size: 28) }
-                Text(event.title).font(.system(size: 19, weight: .semibold))
-                Spacer()
-                CopyButton(text: CardText.brief(event, session: session))
+                Text(event.what).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(event.what).font(.system(size: 13)).foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             Divider().padding(.vertical, 14)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
                 row("Evidence", event.evidence)
@@ -600,7 +597,6 @@ struct TimelineEventSheet: View {
                             .buttonStyle(GhostButtonStyle())
                     }
                 }
-                Spacer()
         }
     }
 
