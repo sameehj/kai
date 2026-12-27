@@ -1216,6 +1216,8 @@ final class StorageClient {
             for p in paths where !p.isEmpty {
                 var cwhy = [CChar](repeating: 0, count: 256)
                 if kai_path_protected(cpol, p, nil, &cwhy, cwhy.count) == 1,
+                   // 2.0.1: the hook reads a *.pem / *.key to see whether it holds a key
+                   kai_key_name_cleared(cpol, p, nil, cwhy) == 0,
                    kai_component_access(kaiComponent(proc), underAgent ? 1 : 0, cwhy, write ? 1 : 0) == 0 {
                     dlog("BLOCK \(op) component \(signer) pid \(pid(proc)) \(p)")
                     auditKaiComponent(signer: signer, exe: exe, pid: pid(proc), op: op, path: p,
@@ -1295,6 +1297,15 @@ final class StorageClient {
                 ownState = kai_own_state_exempt(pol, agent, p, nil, why) == 1
                 #endif
                 if ownState { return true }
+                // 2.0.1: *.pem / *.key are judged by what the file holds: a
+                // certificate, or a file this write creates, is not a secret.
+                #if KAI_STORAGE_ENFORCE
+                let cleared = grantStore.map { kai_approval_store_key_cleared($0, p, why, write ? 1 : 0) == 1 }
+                    ?? (kai_key_name_cleared(pol, p, nil, why) == 1 || (write && kai_new_key_file(pol, p, nil) == 1))
+                #else
+                let cleared = kai_key_name_cleared(pol, p, nil, why) == 1 || (write && kai_new_key_file(pol, p, nil) == 1)
+                #endif
+                if cleared { continue }
                 // An agent READING its own hook config (not Kai's home, not a
                 // secret) is allowed: it must to start, and Kai's hooks live
                 // there, so blocking the read is self-defeating. WRITES to it are
@@ -1676,9 +1687,11 @@ final class StorageClient {
     /// it can't be read (protected). Reads at most 64 KB; this process is muted,
     /// so its own read raises no event. Cached by path + size + mtime.
     private var keyCache: [String: (size: off_t, mtime: Int, key: Int32)] = [:]
-    private func keyMaterialOf(_ path: String) -> Int32 {
+    /// 2.0.1: 0 for a write that creates the file: there is no key in it yet.
+    private func keyMaterialOf(_ path: String, write: Bool) -> Int32 {
         var st = stat()
-        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return -1 }
+        guard lstat(path, &st) == 0 else { return write && errno == ENOENT ? 0 : -1 }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { return -1 }
         lock.lock()
         if let c = keyCache[path], c.size == st.st_size, c.mtime == st.st_mtimespec.tv_sec { lock.unlock(); return c.key }
         lock.unlock()
@@ -1763,6 +1776,8 @@ final class StorageClient {
         var agentLabel = agentName ?? ""
         if agentLabel.utf8.last == UInt8(ascii: ")") { agentLabel = agentLabel.replacingOccurrences(of: " (delegated)", with: "") }
         var attr: Int32 = -1, system = false          // lineage only when a path is protected
+        // 2.0.1: what the record says was tried ("open" alone reads as a read)
+        let recOp = op == "open" && write ? "write-open" : op
         var identity = ""
         var owner: Int32 = -1                         // only a login or ~/.codex path needs it
         var script: String? = nil                     // node/python/java script (tool owners), read once
@@ -1818,7 +1833,7 @@ final class StorageClient {
             let pssh = kai_sw_platform_ssh(sid, platform, exe)
             if script == nil { script = scriptOf(proc, exe: exe) }
             // *.pem / *.key: protected only if the file holds a private key (-1 unknown = protected)
-            let keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p) : -1
+            let keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p, write: write && !isRename) : -1
             let scr = script ?? ""
             let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
               exe.withCString { ex in sid.withCString { sg in team.withCString { tm in scr.withCString { sc in
@@ -1853,7 +1868,7 @@ final class StorageClient {
                 continue
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {
-                sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp, text: text,
+                sliceRecord(proc, who: who, identity: identity, op: recOp, fingerprint: fp, text: text,
                             notify: decision.notify != 0, decision: "log")
                 continue
             }
@@ -1863,12 +1878,12 @@ final class StorageClient {
             // out here, so letting it through would save nothing.
             if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) {
                 let why = pausedStorage ? " (Kai paused)" : ""
-                sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp,
+                sliceRecord(proc, who: who, identity: identity, op: recOp, fingerprint: fp,
                             text: text + why, notify: false, decision: "would-block")
                 continue
             }
             dlog("SLICE-BLOCK \(op) \(who) pid \(pid(proc)) \(fp)")
-            sliceRecord(proc, who: who, identity: identity, op: op, fingerprint: fp, text: text,
+            sliceRecord(proc, who: who, identity: identity, op: recOp, fingerprint: fp, text: text,
                         notify: decision.notify != 0, decision: "block")
             return false
         }

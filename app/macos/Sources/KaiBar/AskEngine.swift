@@ -432,7 +432,7 @@ enum AskEngine {
             lines.append("Kai is on: it checks " + AutoConnectWords.joined(checked.map { ActivityFeed.agentTitle($0.key) }) + ".")
         }
         if let u = c.agents.first(where: { $0.untrusted }) {
-            lines.append("\(ActivityFeed.agentTitle(u.key)) is connected but not checked until you run /hooks in Codex once.")
+            lines.append("\(ActivityFeed.agentTitle(u.key)) is connected but not checked until you run /hooks in Codex and then any command.")
         }
         let off = c.agents.filter { !$0.connected }.map { ActivityFeed.agentTitle($0.key) }
         if !off.isEmpty { lines.append("Not connected: " + AutoConnectWords.joined(off) + ".") }
@@ -596,7 +596,7 @@ enum AskEngine {
     static func agentWords(_ a: AskAgent) -> String {
         let name = ActivityFeed.agentTitle(a.key)
         if a.connected && a.untrusted {
-            return "\(name) is connected, but Kai hasn't seen it use Kai's hook: not checked until you run /hooks in Codex once."
+            return "\(name) is connected, but Kai hasn't seen it use Kai's hook: not checked until you run /hooks in Codex and then any command."
         }
         if a.connected {
             return "\(name) is connected" + (a.working > 0 ? " · \(a.working) working" : "") + "."

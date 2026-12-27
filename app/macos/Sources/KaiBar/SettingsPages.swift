@@ -83,7 +83,7 @@ struct AgentSettingsRow: View {
         let working = agents.workingNow.filter { $0.displayAgent == title }.count
         let running = agents.interactiveSessions.contains { $0.isActive && $0.displayAgent == title }
         if a.hooks == "untrusted" || (a.name == "codex" && a.hooks == "installed" && codexNeedsTrust) {
-            return ("Connected · not checked until you run /hooks in Codex once", Theme.amber)
+            return ("Connected · not checked yet: run /hooks in Codex, then any command", Theme.amber)
         }
         if a.hooks == "installed" {
             return (working > 0 ? "Connected · \(working) working" : running ? "Connected · idle" : "Connected · not running today",

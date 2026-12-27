@@ -428,6 +428,15 @@ int kai_approval_store_own_state_exempt(kai_approval_store *s, const char *agent
     return r;
 }
 
+/* 2.0.1: kai_key_name_cleared / kai_new_key_file over the same snapshot. */
+int kai_approval_store_key_cleared(kai_approval_store *s, const char *path, const char *rule, int write) {
+    if (!s) return 0;
+    pthread_rwlock_rdlock(&s->lock);
+    int r = kai_key_name_cleared(s->policy, path, NULL, rule) || (write && kai_new_key_file(s->policy, path, NULL));
+    pthread_rwlock_unlock(&s->lock);
+    return r;
+}
+
 int kai_approval_store_revoke(kai_approval_store *s, const char *id_prefix) {
     if (!s || !id_prefix || !*id_prefix) return 0;
     pthread_rwlock_wrlock(&s->lock);

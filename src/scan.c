@@ -2,11 +2,15 @@
 #include "internal.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 const char *kai_action_name(kai_action a) {
     switch (a) {
@@ -222,19 +226,39 @@ int kai_plausible_secret_value(const char *match, size_t len) {
  *
  * A block is a key when: a BEGIN line with a private-key label, a matching END
  * line, and between them (after optional RFC 1421 / armor headers and a blank
- * line) a body of only base64, at least 120 base64 characters, that decodes:
- * DER labels start with 0x30 (an ASN.1 SEQUENCE; legacy encrypted PEM, which
- * has Proc-Type/DEK-Info headers, is ciphertext and is exempt from that
- * check), OPENSSH with "openssh-key-v1\0", PGP is at least 120 bytes. One
+ * line) a body of only base64 that decodes: DER labels start with 0x30 (an
+ * ASN.1 SEQUENCE; legacy encrypted PEM, which has Proc-Type/DEK-Info headers,
+ * is ciphertext and is exempt from that check), OPENSSH with
+ * "openssh-key-v1\0", PGP is at least 120 bytes. 2.0.1: a body under 120
+ * base64 characters (every Ed25519 and X25519 key, small EC keys) counts when
+ * its structure is exactly a key's: see pem_short_key. One
  * level of escaping is undone first, so a key inside a JSON or code string
  * ("\n" sequences), with CRLF endings or indented in a YAML block still counts.
  * Never commit key material to tests: they generate keys at run time. */
 static const char *ci_strstr(const char *h, const char *n);
-static const char *const PEM_LABELS[] = {
-    "PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY",
-    "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK",
-};
 #define PEM_MIN_B64 120
+#define PEM_SHORT_ENC_B64 40 /* legacy encrypted: at least two AES blocks (43 characters unpadded) */
+
+/* "PRIVATE KEY", "<words> PRIVATE KEY" (RSA, EC, DSA, ED25519, SM2, OPENSSH,
+ * ENCRYPTED, ...) or the PGP block. The body still has to be key material. */
+static int pem_private_label(const char *lab, size_t L) {
+    static const char PK[] = "PRIVATE KEY", PGP[] = "PGP PRIVATE KEY BLOCK";
+    if (L == sizeof PGP - 1 && !strncasecmp(lab, PGP, L)) return 1;
+    size_t k = sizeof PK - 1;
+    if (L < k || L > 64 || strncasecmp(lab + L - k, PK, k)) return 0;
+    if (L > k && lab[L - k - 1] != ' ') return 0;
+    for (size_t i = 0; i < L - k; i++)
+        if (!isalnum((unsigned char)lab[i]) && lab[i] != ' ' && lab[i] != '.' && lab[i] != '-') return 0;
+    return 1;
+}
+
+/* A short DER private key: one SEQUENCE whose length is exactly the rest of the
+ * body, starting with the version INTEGER 0 or 1 (PKCS#8, SEC1) and at least
+ * 16 bytes long. A cut-off or made-up body doesn't add up. */
+static int pem_short_key(const unsigned char *h, size_t nh, size_t nbytes) {
+    return nh >= 5 && nbytes >= 16 && h[0] == 0x30 && h[1] < 0x80 && (size_t)h[1] + 2 == nbytes &&
+           h[2] == 0x02 && h[3] == 0x01 && h[4] <= 1;
+}
 #define PEM_WINDOW (512 * 1024) /* the largest block looked at (a PGP block can be big) */
 
 static int b64_value(unsigned char c) {
@@ -297,10 +321,7 @@ static int pem_block_valid(const char *t, size_t n) {
         if (!strncmp(q, "-----", 5)) { lend = q; break; }
     if (!lend) return 0;
     size_t L = (size_t)(lend - lab);
-    int known = 0;
-    for (size_t k = 0; k < sizeof PEM_LABELS / sizeof PEM_LABELS[0]; k++)
-        if (strlen(PEM_LABELS[k]) == L && !strncasecmp(lab, PEM_LABELS[k], L)) known = 1;
-    if (!known) return 0;
+    if (!pem_private_label(lab, L)) return 0;
     int openssh = L == 19 && !strncasecmp(lab, "OPENSSH PRIVATE KEY", L);
     int pgp = L == 21 && !strncasecmp(lab, "PGP PRIVATE KEY BLOCK", L);
 
@@ -354,8 +375,13 @@ static int pem_block_valid(const char *t, size_t n) {
             }
         }
     }
-    if (!ended || nb64 < PEM_MIN_B64 || npad > 2 || nb64 % 4 == 1) return 0;
+    if (!ended || npad > 2 || nb64 % 4 == 1) return 0;
     size_t nbytes = nb64 * 3 / 4;
+    if (nb64 < PEM_MIN_B64) {
+        if (openssh || pgp) return 0;
+        if (encrypted) return nb64 >= PEM_SHORT_ENC_B64 && nbytes % 8 == 0;   /* whole cipher blocks */
+        return pem_short_key(head, nhead, nbytes);
+    }
     if (openssh) return nhead >= 15 && !memcmp(head, "openssh-key-v1", 15); /* includes the NUL */
     if (pgp) return nbytes >= PEM_MIN_B64;
     return encrypted || (nhead && head[0] == 0x30);
@@ -373,6 +399,35 @@ int kai_pem_private_key_present(const char *text, size_t len) {
     }
     free(t);
     return found;
+}
+
+/* 2.0.1: what a *.pem / *.key file holds. 1 = a private key. 0 = certainly not
+ * one: empty, or text with a public PEM block (a certificate, a public key, a
+ * request, parameters) and no private-key header at all. -1 = can't tell
+ * (binary DER, a bare token as in Rails' master.key or a WireGuard key, a
+ * private-key header Kai can't read): treated like a key. */
+int kai_key_file_verdict(const char *text, size_t len) {
+    static const char *const PUBLIC[] = {
+        "CERTIFICATE", "TRUSTED CERTIFICATE", "X509 CERTIFICATE", "ATTRIBUTE CERTIFICATE", "CERTIFICATE REQUEST",
+        "NEW CERTIFICATE REQUEST", "X509 CRL", "PUBLIC KEY", "RSA PUBLIC KEY", "EC PUBLIC KEY", "DSA PUBLIC KEY",
+        "DH PARAMETERS", "X9.42 DH PARAMETERS", "EC PARAMETERS", "DSA PARAMETERS", "PKCS7", "CMS",
+    };
+    if (!len) return 0;
+    if (!text || memchr(text, '\0', len)) return -1;
+    if (kai_pem_private_key_present(text, len)) return 1;
+    char *t = malloc(len + 1);
+    if (!t) return -1;
+    memcpy(t, text, len);
+    t[len] = '\0';
+    int v = -1;
+    if (!ci_strstr(t, "PRIVATE KEY"))
+        for (const char *b = t; v && (b = strstr(b, "-----BEGIN ")) != NULL; b++)
+            for (size_t i = 0; i < sizeof PUBLIC / sizeof PUBLIC[0]; i++) {
+                size_t l = strlen(PUBLIC[i]);
+                if (!strncmp(b + 11, PUBLIC[i], l) && !strncmp(b + 11 + l, "-----", 5)) v = 0;
+            }
+    free(t);
+    return v;
 }
 
 /* The private_key_block rule's validator: the regex matched a BEGIN line at
@@ -837,6 +892,13 @@ static int trust_store_path(const char *np, char *why, size_t whylen) {
     return hit;
 }
 
+/* cacert.pem outside every folder this Mac itself trusts. */
+static int trust_store_by_name_only(const char *np) {
+    const char *base = strrchr(np, '/');
+    return base && !strcasecmp(base + 1, "cacert.pem") && !ci_strstr(np, "/ca-certificates/") &&
+           !ci_strstr(np, "/etc/ssl/") && !ci_strstr(np, "/etc/openssl") && !ci_strstr(np, "/Keychains/");
+}
+
 int kai_rule_is_trust_store(const char *rule) {
     return rule && !strcmp(rule, "trust-store");
 }
@@ -1001,12 +1063,93 @@ int kai_own_state_exempt(const kai_policy *p, const char *agent, const char *pat
     return ok;
 }
 
+/* ---- 2.0.1: judge a *.pem / *.key file by what it holds ----
+ * The name rules exist for private keys, but most files with these names are
+ * certificates. */
+static int key_name_rule(const char *rule) {
+    return rule && (!strcasecmp(rule, "*.pem") || !strcasecmp(rule, "*.key"));
+}
+
+static int path_protected_norm(const kai_policy *p, char *np, char *why, size_t whylen);
+static char *resolved_variant(const char *np);
+
+/* Is np protected by nothing but those two name rules? A folder rule, a rule
+ * naming this file and Kai's built-in paths keep protecting it. */
+static int only_key_name_rules(const kai_policy *p, const char *np) {
+    char why[256] = "";
+    char *dup = strdup(np);
+    if (!dup) return 0;
+    if (path_protected_norm(p, dup, why, sizeof why) && !key_name_rule(why)) return 0;
+    for (int i = 0; i < p->nprotect; i++)
+        if (path_matches(p->protect[i], np) && !key_name_rule(p->protect[i])) return 0;
+    return 1;
+}
+
+/* The same for the path as written and as it resolves (symlinks). */
+static int only_key_name_rules_resolved(const kai_policy *p, const char *np) {
+    char *rv = resolved_variant(np);
+    int ok = only_key_name_rules(p, np) && (!rv || only_key_name_rules(p, rv));
+    if (ok && rv && !strncmp(rv, "/private/", 9)) ok = only_key_name_rules(p, rv + 8);
+    free(rv);
+    return ok;
+}
+
+#define KEY_FILE_MAX (1024 * 1024) /* a bigger file isn't read: it stays protected */
+
+int kai_key_name_cleared(const kai_policy *p, const char *path, const char *cwd, const char *rule) {
+    if (!p || !path || !key_name_rule(rule)) return 0;
+    char *np = kai_normalize_path(path, cwd);
+    if (!np) return 0;
+    int ok = 0;
+    int fd = only_key_name_rules_resolved(p, np) ? open(np, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+    free(np);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= KEY_FILE_MAX) {
+        size_t cap = (size_t)st.st_size + 1, n = 0;   /* one more: a file that grows isn't fully read */
+        char *b = malloc(cap);
+        ssize_t r = b ? 1 : -1;
+        while (b && n < cap && (r = read(fd, b + n, cap - n)) > 0) n += (size_t)r;
+        ok = b && r == 0 && n < cap && kai_key_file_verdict(b, n) == 0;
+        free(b);
+    }
+    close(fd);
+    return ok;
+}
+
+int kai_new_key_file(const kai_policy *p, const char *path, const char *cwd) {
+    if (!p || !path) return 0;
+    char why[256];
+    if (!kai_path_protected(p, path, cwd, why, sizeof why)) return 0;
+    char *np = kai_normalize_path(path, cwd);
+    if (!np) return 0;
+    struct stat st;
+    int fresh = lstat(np, &st) != 0 && errno == ENOENT;
+    int ok = 0;
+    if (fresh && key_name_rule(why)) ok = only_key_name_rules_resolved(p, np);
+    else if (fresh && kai_rule_is_trust_store(why)) {
+        /* certifi's cacert.pem in a new venv: no program trusts it yet. The
+         * Mac's own trust folders stay protected, new files included. */
+        char *rv = resolved_variant(np);
+        ok = trust_store_by_name_only(np) && (!rv || trust_store_by_name_only(rv));
+        for (int i = 0; ok && i < p->nprotect; i++)
+            if (!key_name_rule(p->protect[i]) &&
+                (path_matches(p->protect[i], np) || (rv && path_matches(p->protect[i], rv)))) ok = 0;
+        free(rv);
+    }
+    free(np);
+    return ok;
+}
+
 int kai_path_protected_as(const kai_policy *p, const char *agent, const char *path,
                           const char *cwd, char *why, size_t whylen) {
     char scratch[256];
     if (!why || !whylen) { why = scratch; whylen = sizeof scratch; }
     if (!kai_path_protected(p, path, cwd, why, whylen)) return 0;
-    if (kai_own_state_exempt(p, agent, path, cwd, why)) { why[0] = '\0'; return 0; }
+    if (kai_own_state_exempt(p, agent, path, cwd, why) || kai_key_name_cleared(p, path, cwd, why)) {
+        why[0] = '\0';
+        return 0;
+    }
     return 1;
 }
 
@@ -1353,6 +1496,11 @@ static void scan_cmd_words(char **argv, int argc, void *ud) {
     char *skip = calloc((size_t)argc + 1, 1);
     if (!skip) return;
     text_words(argv, argc, start, skip);
+    /* 2.0.1: openssl writing a key or certificate that doesn't exist yet */
+    if (start < argc && !strcmp(strrchr(argv[start], '/') ? strrchr(argv[start], '/') + 1 : argv[start], "openssl"))
+        for (int k = start + 1; k + 1 < argc; k++)
+            if ((!strcmp(argv[k], "-out") || !strcmp(argv[k], "-keyout")) && kai_new_key_file(ps->p, argv[k + 1], ps->cwd))
+                skip[++k] = 1;
     for (int i = 0; i < argc; i++) if (!skip[i]) scan_string(ud, argv[i]);
     if (ps->hit || start >= argc || !tree_command(argv, argc, start)) { free(skip); return; }
     for (int k = start + 1; k < argc && !ps->hit; k++) {

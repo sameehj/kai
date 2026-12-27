@@ -567,7 +567,8 @@ struct TimelineEventSheet: View {
     let event: TimelineEvent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        DetailsSheet(width: 540, close: { dismiss() }) {
+          VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 if !event.agent.isEmpty { AgentLogo(agent: event.agent, size: 28) }
                 Text(event.title).font(.system(size: 19, weight: .semibold))
@@ -588,7 +589,8 @@ struct TimelineEventSheet: View {
                 }
                 row("Time", Date(timeIntervalSince1970: event.ts).formatted(date: .abbreviated, time: .standard))
             }
-            HStack {
+          }
+        } buttons: {
                 if let site = event.site, InternetMode.blocklistOffered {
                     if event.kind == .stop {
                         Button("Unblock \(site)") { BlockList.shared.unblock(site, model: model); dismiss() }
@@ -599,12 +601,7 @@ struct TimelineEventSheet: View {
                     }
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(.top, 22)
         }
-        .padding(26)
-        .frame(width: 540)
     }
 
     private var session: String {

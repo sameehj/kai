@@ -72,6 +72,14 @@ enum StopWords {
         return StopReason.of(e).map { base + " · " + $0.phrase(content: StopReason.isContent(e)) } ?? base
     }
 
+    /// Did a storage record stop a change? By its operation; records from before
+    /// 2.0.1 say "open" for a write too, so those go by their sentence.
+    static func isStorageChange(op: String, detail: String) -> Bool {
+        if op == "open" { return detail.contains(" tried to change ") || detail.contains(" changing ") }
+        return ["write", "write-open", "rename", "unlink", "create", "truncate", "link", "edit", "clone", "copyfile",
+                "exchangedata"].contains(op)
+    }
+
     /// A storage stop: the file is named by its group ("a Git host login"),
     /// never by its path or fingerprint; a process Kai couldn't attribute is
     /// "an unattributed process", never an agent.
@@ -82,7 +90,7 @@ enum StopWords {
         if reason == .tokenPrint, let t = tokenPrintSentence(e.detail) { return t }
         let op = (e.tool ?? "").lowercased()
         let k: Kind = reason == .tokenPrint || op == "exec" ? .command
-            : ["write", "rename", "unlink", "create", "truncate", "link", "edit"].contains(op) ? .change : .read
+            : isStorageChange(op: op, detail: e.detail) ? .change : .read
         let obj = reason.flatMap { $0 == .tokenPrint ? nil : article($0.rawValue) }
         let base = line(agent: who, kind: k, object: obj ?? (k == .command ? nil : "a protected file"))
         return reason == .tokenPrint ? base + " · printing a login token" : base

@@ -64,6 +64,11 @@ func reasonFor(_ rule: String, tool: String = "Read", target: String = "", detai
      "tool":"\(tool)","target":"\(target)"}
     """))
 }
+// 2.0.1: a stopped write is a change, whatever the extension called it.
+let mcpWrite = "Codex tried to change your MCP settings. Kai stopped it."
+check(StopWords.isStorageChange(op: "write-open", detail: mcpWrite), "storage: write-open is a change")
+check(StopWords.isStorageChange(op: "open", detail: mcpWrite), "storage: an older record's open, by its sentence")
+check(!StopWords.isStorageChange(op: "open", detail: "Codex tried to read your AWS credentials. Kai stopped it."), "storage: a read stays a read")
 check(reasonFor("*.pem", target: "/w/a/server.pem") == .privateKey, "reason: private key file")
 check(reasonFor(".env", target: "/w/a/.env") == .envFile, "reason: .env file")
 check(reasonFor("~/.aws", target: "/Users/u/.aws/credentials") == .cloudCredential, "reason: cloud credential")

@@ -561,6 +561,9 @@ static void check_terminal_control(char **argv, int argc, void *ud) {
  * (ticket links, ...). Text files up to max_scan_bytes; binaries skipped.
  * Returns 0 (nothing), 1 (sensitive: on_file_secret decides) or 2 (one of
  * your own terms or rules says block: always blocked, never just asked). */
+
+#define MCP_SETTINGS_MAX (32u * 1024 * 1024) /* ~/.claude.json can outgrow max_scan_bytes */
+
 static int file_holds_sensitive(const kai_policy *p, const char *file, const char *cwd,
                                 char *why, size_t whylen) {
     char *exp = kai_expand_home(file);
@@ -579,6 +582,17 @@ static int file_holds_sensitive(const kai_policy *p, const char *file, const cha
         }
         free(abs);
         return hit;
+    }
+    if (stat(abs, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size <= MCP_SETTINGS_MAX &&
+        (kai_mcp_settings_file(abs) || (realpath(abs, real) && kai_mcp_settings_file(real)))) {
+        size_t n = 0;
+        char *txt = kai_read_file(abs, MCP_SETTINGS_MAX, &n);
+        if (txt && n && kai_mcp_settings_hold_key(kai_mcp_settings_file(abs) ? abs : real, txt)) {
+            hit = 1;
+            kai_strlcpy(why, "an API key or token for an MCP server", whylen);
+        }
+        free(txt);
+        if (hit) { free(abs); return hit; }
     }
     if (stat(abs, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size <= p->max_scan) {
         size_t n = 0;
@@ -725,7 +739,8 @@ static int patch_touches_protected(const kai_policy *p, const char *agent, const
                 memcpy(path, line + ml, pl);
                 while (pl && (path[pl - 1] == '\r' || path[pl - 1] == ' ')) pl--;
                 path[pl] = '\0';
-                if (pl && kai_path_protected_as(p, agent, path, cwd, why, whylen)) return 1;
+                if (pl && kai_path_protected_as(p, agent, path, cwd, why, whylen) &&
+                    !(i == 0 && kai_new_key_file(p, path, cwd))) return 1;   /* 2.0.1: a new key file is empty */
             }
         }
         line = end ? end + 1 : NULL;
@@ -1651,6 +1666,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             if (fp && !first_path) first_path = fp;
             if (fp && kai_path_protected_as(p, source, fp, cwd, why, sizeof why)) {
                 if (is_read_tool && kai_control_read_allowed(why)) continue; /* own config read: allow */
+                if (file_op && !strcmp(file_op, "write") && kai_new_key_file(p, fp, cwd)) continue; /* 2.0.1: nothing in it yet */
                 hit_path = fp;
             }
         }

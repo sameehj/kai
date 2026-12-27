@@ -248,6 +248,14 @@ int kai_path_protected_as(const kai_policy *p, const char *agent, const char *pa
  * protected folder, is not a secret access: 1 = allow (and log) this open. Only
  * when o_creat is set and the file does not already exist. */
 int kai_new_secret_file(const kai_policy *p, const char *path, int o_creat);
+/* 2.0.1: 1 when only the *.pem / *.key name rules (`rule`) protect this file and
+ * it was read and holds no private key (kai_key_file_verdict 0). A file that
+ * can't be read, or that any other rule protects: 0. */
+int kai_key_name_cleared(const kai_policy *p, const char *path, const char *cwd, const char *rule);
+/* 2.0.1: 1 when writing `path` would create a new *.pem / *.key file, or a new
+ * cacert.pem outside the Mac's own trust folders, that no other rule protects:
+ * there is no secret in it yet. Ask only for a write. */
+int kai_new_key_file(const kai_policy *p, const char *path, const char *cwd);
 /* Is `name` an agent product the storage and network walls recognize? (The
  * policy carries the built-in agent rules both walls classify by.) */
 int kai_agent_wall_recognized(const kai_policy *p, const char *name);
@@ -1031,6 +1039,9 @@ int kai_approval_store_decide_endpoint(kai_approval_store *s, const char *dest,
                                        char *why, size_t whylen);
 int kai_approval_store_own_state_exempt(kai_approval_store *s, const char *agent,
                                         const char *path, const char *cwd, const char *rule);
+/* 2.0.1: the *.pem / *.key name rule doesn't apply: the file holds no private
+ * key, or this write creates it. */
+int kai_approval_store_key_cleared(kai_approval_store *s, const char *path, const char *rule, int write);
 /* The same for an open() of an existing file or folder (never a symlink), by
  * the path Endpoint Security gives: already resolved, so no realpath, and a
  * path this policy doesn't protect is remembered until the policy reloads. */
@@ -1108,6 +1119,14 @@ int kai_report_high_confidence(const kai_report *rep);
  * placeholder is not a key. One level of escaping (\\n, CRLF, JSON, YAML
  * indentation) is undone first. Every private-key check goes through this. */
 int kai_pem_private_key_present(const char *text, size_t len);
+/* 2.0.1: is this an agent's MCP settings file (by name), and does its text hold
+ * a literal API key or token for a server? References (${VAR}, op://...) and
+ * placeholders don't count. */
+int kai_mcp_settings_file(const char *path);
+int kai_mcp_settings_hold_key(const char *path, const char *text);
+/* 2.0.1: what a *.pem / *.key file holds: 1 a private key, 0 certainly not one
+ * (empty, or only public PEM blocks), -1 can't tell (treat as a key). */
+int kai_key_file_verdict(const char *text, size_t len);
 /* One rule id in plain words, or NULL for a rule the user defined. */
 const char *kai_rule_plain(const char *rule);
 

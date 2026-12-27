@@ -67,7 +67,8 @@ enum AutoConnect {
         guard let c = codex, c.detected, c.installed else { return false }
         return (c.lastHook ?? 0) <= 0
     }
-    static let codexTrustLine = "Codex: open Codex and run /hooks once to trust Kai."
+    static let codexTrustLine = "Codex: run /hooks in Codex and trust Kai's hooks. Then ask Codex to run any command: "
+        + "that's how Kai sees that it works, and this message goes away."
 
     /// The popover's agent list: "Looking for agents…" for at most `grace`
     /// seconds after launch, then the real state.

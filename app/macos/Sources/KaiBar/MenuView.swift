@@ -181,7 +181,7 @@ struct MenuView: View {
     static func agentState(_ a: AgentRow) -> (String, LiveCoverage.Tone) {
         switch a.hooks {
         case "installed": return ("Checking", .checking)
-        case "untrusted": return ("Not checked yet: run /hooks in Codex", .off)
+        case "untrusted": return ("Not checked yet: run /hooks in Codex, then any command", .off)
         case "failing": return ("Checks off: broken", .problem)
         default: return ("Not checking", .off)
         }
@@ -602,7 +602,7 @@ struct AgentCard: View {
     private func subtitle(_ info: KaiStatus.Agent) -> String {
         if info.broken { return "Not working: " + (info.problem ?? "check failed") }
         if info.installed && agent == .codex && model.codexNeedsTrust {
-            return "On · not checked until you run /hooks in Codex once"
+            return "On · not checked yet: run /hooks in Codex, then any command"
         }
         if info.installed { return "On" }
         if !info.detected { return "Not found on this Mac" }

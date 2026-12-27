@@ -271,8 +271,9 @@ struct AddAgentCard: View {
                     Button(open ? "Hide" : "Add agent…") { withAnimation { open.toggle() } }.buttonStyle(GhostButtonStyle())
                 }
                 if open {
-                    Text("Kai connects Claude Code, Cursor and Codex by itself when it finds them. For another agent that "
-                         + "runs in a terminal, start it through Kai so its commands get placeholders instead of your values:")
+                    Text("Kai connects Claude Code, Cursor and Codex by itself when it finds them. Other agents "
+                         + "need no setup: Kai protects your files from the ones it recognizes. To also hide .env values "
+                         + "from one that runs in a terminal, run it with:")
                         .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text("kai run -- <your agent>").font(Theme.mono).textSelection(.enabled)

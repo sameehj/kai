@@ -4,6 +4,13 @@
 
 - **The free check runs on Windows 10 and 11.** One command in PowerShell, nothing to install: https://sameehj.github.io/kai/check.ps1. The same rules as `check.sh` on macOS and Linux, and a test that both give the same answers. It doesn't read llama.cpp's web page in your browsers or look at installed skills, and doesn't have `--env`, `--path` or `--audit`. Kai itself still runs on macOS only.
 
+- **Certificates are open to agents.** Kai judges a `.pem` or `.key` file by what it holds, not by its name. Private keys, and files Kai can't read or recognize, stay protected. Creating a new one isn't stopped.
+- **Short private keys are recognized:** every Ed25519 and X25519 key, and small EC keys.
+- **API keys in MCP settings files** are kept from the model when an agent opens one with its file tool or a command such as `cat`. References such as `${API_KEY}` don't count.
+- **A stopped change says "changing",** not "reading".
+- **Done stays visible** in the details windows, which now scroll, and Esc closes them.
+- **Clearer setup:** the Codex message names every step, and Add agent says which agents need no setup.
+
 ## 2.0.0
 
 Notes: [docs/release/2.0.0.md](docs/release/2.0.0.md). Everything in 2.0.0-preview.5 (not published), and:

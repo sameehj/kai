@@ -552,7 +552,8 @@ struct EvidenceSheet: View {
     let item: ActivityItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        DetailsSheet(width: 540, close: { dismiss() }) {
+          VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.title).font(.system(size: 20, weight: .semibold))
@@ -573,17 +574,13 @@ struct EvidenceSheet: View {
                     row(i == 0 ? "Examples" : "", ex, mono: true, copy: true)
                 }
             }
-            HStack {
+          }
+        } buttons: {
                 Spacer()
                 if item.kind == .stop, let e = model.events.first(where: { $0.id == item.eventID }) {
                     Button("Open decision") { nav.openItem = nil; DispatchQueue.main.async { nav.openDecision = e } }
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(.top, 24)
         }
-        .padding(26)
-        .frame(width: 540)
     }
 
     @ViewBuilder private func row(_ k: String, _ v: String, mono: Bool = false, copy: Bool = false) -> some View {
@@ -621,7 +618,8 @@ struct DecisionDetailSheet: View {
     @State private var notRight: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        DetailsSheet(width: 560, close: { dismiss() }) {
+          VStack(alignment: .leading, spacing: 12) {
             // 0.5.1: what was stopped, with Kai as the subject.
             HStack(alignment: .firstTextBaseline) {
                 Text(StopWords.line(event)).font(.system(size: 20, weight: .semibold))
@@ -658,7 +656,8 @@ struct DecisionDetailSheet: View {
                 .font(.system(size: 12)).padding(.top, 6)
             }
             if let result { Text(result).font(.system(size: 12)).foregroundStyle(Theme.muted) }
-            HStack {
+          }
+        } buttons: {
                 switch allow {
                 case .eligible:
                     Button("Allow for this session…") { confirming = true }
@@ -683,12 +682,7 @@ struct DecisionDetailSheet: View {
                     }
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(.top, 8)
         }
-        .padding(26)
-        .frame(width: 560)
         .task { if let id = event.decision_id { why = await records.why(id) } }
         .sheet(isPresented: $confirming) {
             AllowConfirmSheet(event: event) { ok in

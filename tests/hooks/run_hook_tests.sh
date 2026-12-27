@@ -479,6 +479,53 @@ else
   fail "S7 key tests need openssl and ssh-keygen"
 fi
 
+echo "== MCP settings (2.0.1) =="
+M="$TMP/mcp"; mkdir -p "$M/.codex" "$M/.gemini"
+python3 -I - "$M" 2>/dev/null <<'PY'
+import json, secrets, sys
+d = sys.argv[1]
+k = lambda: secrets.token_hex(16)
+def srv(**x): return {"mcpServers": {"x": {"command": "npx", "args": ["-y", "srv"], **x}}}
+def w(name, o): open(d + "/" + name, "w").write(o if isinstance(o, str) else json.dumps(o, indent=1))
+import os
+for name, o in {
+    "env": srv(env={"FOO_API_KEY": k()}), "header": srv(url="https://m.example.org", headers={"Authorization": "Bearer " + k()}),
+    "arg": srv(args=["srv", "--api-key", k()]), "argeq": srv(args=["srv", "--token=" + k()]),
+    "docker": srv(args=["run", "-e", "GITHUB_TOKEN=" + k()]), "url": srv(url="https://m.example.org/mcp?api_key=" + k()),
+    "comments": "{\n // mine\n \"servers\": {\"x\": {\"env\": {\"A_TOKEN\": \"" + k() + "\"}}}\n}\n",
+    "ref": srv(env={"FOO_API_KEY": "${FOO_API_KEY}", "B_TOKEN": "op://vault/item/token"}, headers={"Authorization": "Bearer ${T}"}),
+    "fake": srv(env={"FOO_API_KEY": "your-api-key-here", "KEY_FILE": "/Users/u/key.json"}),
+    "plain": srv(env={"LOG_LEVEL": "debug-everything", "BASE_URL": "https://m.example.org/v1"}),
+}.items():
+    os.mkdir(d + "/" + name); w(name + "/.mcp.json", o)
+os.mkdir(d + "/home2"); w("home2/.claude.json", {"projects": {"/p": srv(env={"FOO_API_KEY": k()})}})
+# last: an installed Kai may stop an agent's run of these tests from writing them
+w(".codex/config.toml", 'model = "gpt"\n[mcp_servers.x]\nargs = ["-y", "srv"]\nenv = { FOO_API_KEY = "' + k() + '" }\n')
+w(".gemini/settings.json", srv(env={"FOO_API_KEY": k()}))
+os.mkdir(d + "/toml2"); os.mkdir(d + "/toml2/.codex")
+w("toml2/.codex/config.toml", 'api_token = "not-in-a-server-table-1"\n[mcp_servers.x]\nbearer_token_env_var = "FOO_TOKEN"\nargs = [\n "a",\n]\n')
+PY
+mread() { printf '{"hook_event_name":"PreToolUse","cwd":"%s","tool_name":"%s","tool_input":{"file_path":"%s","path":"%s","pattern":"x"}}' "$M" "$1" "$2" "$2"; }
+for c in env header arg argeq docker url comments; do
+  expect "MCP settings with a key ($c): Read asks" claude "$(mread Read "$M/$c/.mcp.json")" 'an API key or token for an MCP server'
+done
+expect "...Grep too" claude "$(mread Grep "$M/env/.mcp.json")" 'an API key or token for an MCP server'
+expect "...cat too" claude "$(ccmd2() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[2],"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" "$2"; }; ccmd2 'cat .mcp.json' "$M/env")" 'an API key or token for an MCP server'
+if [ -s "$M/.codex/config.toml" ]; then expect "...Codex's config.toml" claude "$(mread Read "$M/.codex/config.toml")" 'an API key or token for an MCP server'; else echo "  skip .codex/config.toml (the installed Kai stops writing it)"; fi
+if [ -s "$M/.gemini/settings.json" ]; then expect "...Gemini's settings.json" claude "$(mread Read "$M/.gemini/settings.json")" 'an API key or token for an MCP server'; else echo "  skip .gemini/settings.json (the installed Kai stops writing it)"; fi
+expect "...a project's servers in .claude.json" claude "$(mread Read "$M/home2/.claude.json")" 'an API key or token for an MCP server'
+expect "...Cursor: denied" cursor "$(printf '{"hook_event_name":"beforeReadFile","workspace_roots":["%s"],"file_path":"%s/env/.mcp.json"}' "$M" "$M")" '"deny"'
+for c in ref fake plain; do
+  refute "MCP settings without a key ($c): open" claude "$(mread Read "$M/$c/.mcp.json")" 'permissionDecision'
+done
+if [ -s "$M/toml2/.codex/config.toml" ]; then refute "Codex config.toml without a key: open" claude "$(mread Read "$M/toml2/.codex/config.toml")" 'permissionDecision'; else echo "  skip toml2/.codex/config.toml (the installed Kai stops writing it)"; fi
+
+echo "== new key files (2.0.1) =="
+expect "Read of a .pem that can't be opened: stopped" claude "$(mread Read "$M/none.pem")" '"deny"'
+refute "Write of a new certificate: open" claude "$(mread Write "$M/new.pem")" '"deny"'
+expect "Write of a new .env: still stopped" claude "$(mread Write "$M/.env")" '"deny"'
+expect "Write into ~/.ssh: still stopped" claude "$(mread Write "~/.ssh/new.pem")" '"deny"'
+
 echo "== audit log =="
 if [ -f "$KAI_HOME/audit.log" ]; then
   if "$KAI" log verify >/dev/null 2>&1; then pass "audit chain verifies"; else fail "audit chain broken"; fi
