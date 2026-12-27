@@ -245,7 +245,7 @@ int main(void) {
     setenv("HOME", base, 1);
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
-    tools(); upkeep(); copies(); approvals(); projects(); text_or_open();
+    tools(); upkeep(); copies(); approvals(); projects(); text_or_open(); temp_keys();
     char rm[700];
     snprintf(rm, sizeof rm, "rm -rf '%s'", base);
     if (system(rm) != 0) printf("  note: couldn't remove %s\n", base);

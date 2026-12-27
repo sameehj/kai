@@ -46,3 +46,22 @@ static void text_or_open(void) {
     for (size_t i = 0; i < sizeof OPENED / sizeof OPENED[0]; i++) CHECK(stops(p, OPENED[i]), OPENED[i]);
     kai_policy_free(p);
 }
+
+static void temp_keys(void) {
+    char err[256] = "";
+    kai_policy *p = kai_policy_load(NULL, err, sizeof err);
+    if (!p) return;
+    /* base is in /tmp: a made-up key, protected by its name */
+    put(at("t.pem"), "-----BEGIN PRIVATE KEY-----\nnot read here\n-----END PRIVATE KEY-----\n");
+    mkdir(at("out"), 0755);
+    CHECK(kai_temp_key_file(p, at("t.pem"), NULL), "a key file in a temp folder may be deleted");
+    CHECK(!kai_temp_key_file(p, "/Users/u/p/t.pem", NULL), "...one in a project not");
+    char cmd[900];
+    snprintf(cmd, sizeof cmd, "rm -f '%s'", at("t.pem"));
+    CHECK(!stops(p, cmd), "rm of it: not stopped");
+    snprintf(cmd, sizeof cmd, "cat '%s'", at("t.pem"));
+    CHECK(stops(p, cmd), "reading it: stopped as before");
+    CHECK(stops(p, "rm -f ~/.ssh/id_rsa"), "rm of a real SSH key: stopped");
+    CHECK(symlink("/Library/Keychains", at("dir")) == 0 && !kai_temp_key_file(p, at("dir/x.pem"), NULL), "a folder link out of it doesn't count");
+    kai_policy_free(p);
+}

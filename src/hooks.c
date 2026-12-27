@@ -2025,11 +2025,12 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
     if (!(ev && strcmp(ev, "PreToolUse") == 0)) ask = 0;
     /* Item 4: hooks honour pause. A paused session (or a paused storage wall)
      * skips SOFT blocks - the action proceeds and is logged as would-block.
-     * Never-tier (Kai's own control store) and asks are unaffected. */
+     * Never-tier (Kai's own control store) is unaffected. */
     int would_block = 0;
-    if (decision >= KAI_ACT_BLOCK && !ask && kai_rule_is_builtin(rule) == 0) {
+    if ((decision >= KAI_ACT_BLOCK || ask) && kai_rule_is_builtin(rule) == 0) {
         if (kai_session_paused_here((long long)time(NULL))) {
             would_block = 1;
+            ask = 0;                   /* 2.0.1: paused means no questions either */
             decision = KAI_ACT_WARN;   /* not a block: let the action proceed */
         }
     }
@@ -2354,7 +2355,8 @@ static int hook_cursor(const char *json) {
     }
     char ctx[KAI_AUDIT_TARGET_MAX] = "", mctx[160] = "";
     if (deny || ex.exempted[0]) log_context(p, subject, match, ctx, sizeof ctx, mctx, sizeof mctx);
-    if (deny && cursor_ask) {
+    int paused = deny && kai_rule_is_builtin(why) == 0 && kai_session_paused_here((long long)time(NULL));
+    if (deny && cursor_ask && !paused) {
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "permission", "ask");
         char msg[600];
@@ -2370,7 +2372,7 @@ static int hook_cursor(const char *json) {
         kai_audit_entry e = {"cursor", ev ? ev : "unknown", "ask", why, reason,
                              tool, ctx, mctx, session, cwd, NULL, adid};
         kai_audit_write(&e);
-    } else if (deny && kai_rule_is_builtin(why) == 0 && kai_session_paused_here((long long)time(NULL))) {
+    } else if (paused) {
         /* paused: soft blocks go through, logged; Kai's own files still hold */
         kai_audit_entry e = {"cursor", ev ? ev : "unknown", "would-block", why, reason,
                              tool, ctx, mctx, session, cwd, NULL};

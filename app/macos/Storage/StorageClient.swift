@@ -207,6 +207,7 @@ final class StorageClient {
         giveRegistryToUser()   // records an older build left root-owned
         #endif
         scheduleHealth()
+        schedulePause()
     }
 
     /// Write a measured-health snapshot every 5s, OFF the hot path, so `kai
@@ -218,6 +219,14 @@ final class StorageClient {
             guard let self else { return }
             self.writeHealth()
             self.scheduleHealth()
+        }
+    }
+    /// 2.0.1: a pause starts, and ends, within a second (one small file read).
+    private func schedulePause() {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.pausedStorage = kai_wall_paused("storage", Int64(Date().timeIntervalSince1970)) != 0
+            self.schedulePause()
         }
     }
 
@@ -1346,6 +1355,8 @@ final class StorageClient {
                 let cleared = kai_key_name_cleared(pol, p, nil, why) == 1 || (write && kai_new_key_file(pol, p, nil) == 1)
                 #endif
                 if cleared || keyIsOpen(proc, p, agent: agent) { continue }
+                // 2.0.1: deleting a key in a temp folder harms nobody
+                if op == "unlink" && kai_temp_key_file(pol, p, nil) == 1 { continue }
                 // An agent READING its own hook config (not Kai's home, not a
                 // secret) is allowed: it must to start, and Kai's hooks live
                 // there, so blocking the read is self-defeating. WRITES to it are

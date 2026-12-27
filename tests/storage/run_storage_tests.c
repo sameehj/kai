@@ -1851,6 +1851,17 @@ static void test_pause_state(void) {
     f = fopen(hb, "w");
     if (f) { fputs("{\"wall\":\"storage\",\"mode\":\"block\",\"paused\":true,\"paused_sessions\":[]}", f); fclose(f); }
     CHECK(kai_pause_state_at(hb, me, NULL, now) == KAI_PAUSE_ACTIVE, "global marker + wall paused: paused");
+    /* 2.0.1: "Paused" needs every part that is on */
+    char nb[300]; snprintf(nb, sizeof nb, "%s/network-health.json", dir);
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 0) == 0, "Files confirmed, Internet off: paused");
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 1) == KAI_PAUSE_WAIT_INTERNET, "Internet on and silent: named, not paused");
+    f = fopen(nb, "w");
+    if (f) { fputs("{\"wall\":\"network\",\"mode\":\"log\",\"paused\":true}", f); fclose(f); }
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 1) == 0, "both confirmed: paused");
+    f = fopen(hb, "w");
+    if (f) { fputs("{\"wall\":\"storage\",\"mode\":\"block\",\"paused\":false}", f); fclose(f); }
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 1) == KAI_PAUSE_WAIT_FILES, "Files not paused: named");
+    unlink(nb);
     kai_wall_pause_write("storage", 0);
     unlink(hb); rmdir(dir);
 }

@@ -1165,6 +1165,21 @@ int kai_key_names_only(const kai_policy *p, const char *path, const char *cwd) {
     return ok;
 }
 
+int kai_temp_key_file(const kai_policy *p, const char *path, const char *cwd) {
+    static const char *const TEMP[] = {"/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"};
+    char *np = path ? kai_normalize_path(path, cwd) : NULL;
+    char *rv = np ? resolved_variant(np) : NULL;     /* a link out of the folder doesn't count */
+    int in = 0, rin = !rv;
+    for (size_t i = 0; np && i < sizeof TEMP / sizeof TEMP[0]; i++) {
+        size_t l = strlen(TEMP[i]);
+        in |= !strncmp(np, TEMP[i], l);
+        rin |= rv && !strncmp(rv, TEMP[i], l);
+    }
+    free(np);
+    free(rv);
+    return in && rin && kai_key_names_only(p, path, cwd);
+}
+
 #define FILES_JUDGES_KEYS 56   /* the first Files extension that decides keys by proof */
 
 /* The running Files check guards this person's files (not a test's HOME). */
@@ -1415,7 +1430,7 @@ static int path_char(char c) {
     return isalnum((unsigned char)c) || strchr("._/~+@%-", c);
 }
 
-/* 2.0.1: "certs/*.pem": the word names files, so judge the files. 1 when it
+/* 2.0.1: "certs/" and a pattern: the word names files, so judge the files. 1 when it
  * matches at least one and every one of them may be read; then the word itself
  * isn't a protected path. Only where nothing but *.pem / *.key would stop it. */
 static int glob_all_allowed(path_scan_t *ps, const char *w) {
@@ -1684,6 +1699,11 @@ static void scan_cmd_words(char **argv, int argc, void *ud) {
         for (int k = start + 1; k + 1 < argc; k++)
             if ((!strcmp(argv[k], "-out") || !strcmp(argv[k], "-keyout")) && kai_new_key_file(ps->p, argv[k + 1], ps->cwd))
                 skip[++k] = 1;
+    if (start < argc) {   /* 2.0.1: deleting a key file in a temp folder */
+        const char *b = strrchr(argv[start], '/') ? strrchr(argv[start], '/') + 1 : argv[start];
+        if (!strcmp(b, "rm") || !strcmp(b, "unlink"))
+            for (int k = start + 1; k < argc; k++) if (kai_temp_key_file(ps->p, argv[k], ps->cwd)) skip[k] = 1;
+    }
     int lang = start < argc ? code_language(strrchr(argv[start], '/') ? strrchr(argv[start], '/') + 1 : argv[start]) : 0;
     for (int i = 0; i < argc; i++) {
         if (skip[i]) continue;

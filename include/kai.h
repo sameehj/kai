@@ -531,6 +531,13 @@ int kai_heartbeat_level(const char *path, const char *wall, uid_t owner);
  * lists it). sid NULL = the global pause. */
 enum { KAI_PAUSE_NONE = 0, KAI_PAUSE_PENDING = 1, KAI_PAUSE_ACTIVE = 2 };
 int kai_pause_state(const char *sid, long long now);
+/* 2.0.1: which parts that are on haven't confirmed the pause yet: 0 = all did. */
+enum { KAI_PAUSE_WAIT_FILES = 1, KAI_PAUSE_WAIT_INTERNET = 2 };
+int kai_pause_waiting(int files_on, int internet_on);
+int kai_pause_waiting_at(const char *files_hb, const char *net_hb, uid_t owner, int files_on, int internet_on);
+/* A key file in a temp folder, protected by its name alone: an agent may
+ * delete it. path must be absolute (macOS's own temp folders only). */
+int kai_temp_key_file(const kai_policy *p, const char *path, const char *cwd);
 /* One Kai: the release instance is /Applications/Kai.app signed by this team;
  * only it hosts the control service. */
 #define KAI_RELEASE_TEAM "KD446VDTM2"

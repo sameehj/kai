@@ -285,7 +285,7 @@ struct MenuView: View {
         if st != Int32(KAI_PAUSE_NONE) {
             PauseControl(state: st, until: grantManager.pauseEnds(nil),
                          title: "Kai is paused until \(grantManager.pauseEnds(nil).map { $0.formatted(date: .omitted, time: .shortened) } ?? "soon")",
-                         note: PauseText.global,
+                         note: PauseText.global, problem: grantManager.pauseProblem(),
                          pause: {}, resume: { grantManager.pauseAll(minutes: 0) },
                          extend: { grantManager.extendPause(nil) })
         }
@@ -799,6 +799,7 @@ struct PauseControl: View {
     var pauseLabel = "Pause 15 min"
     var title: String? = nil
     var note = "Kai still stops agents changing its own settings."
+    var problem: String? = nil      // which part hasn't confirmed the pause
     let pause: () -> Void
     let resume: () -> Void
     let extend: () -> Void
@@ -825,7 +826,8 @@ struct PauseControl: View {
         case KAI_PAUSE_PENDING:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("Pausing…").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                Text(problem.map { "Pausing… " + $0 } ?? "Pausing…").font(.system(size: 12))
+                    .foregroundStyle(problem == nil ? Theme.muted : Theme.amber).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Cancel", action: resume)
                     .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -870,8 +872,13 @@ enum PauseText {
     /// What a global pause means, exactly: the hooks and Files let soft blocks
     /// through and log them; the Internet wall lets everything through
     /// unrecorded; Kai's own files stay blocked.
-    static let global = "Agents aren't being checked and nothing is stopped, except agents changing Kai's own "
-        + "settings. Internet activity isn't recorded."
+    static let global = "Agents can read, change and delete protected files, and Internet activity isn't recorded. "
+        + "Still protected: Kai's own files and the agents' settings."
+    static func waiting(files: Bool, internet: Bool) -> String {
+        files && internet ? "Files and Internet protection haven't confirmed it, so they may still stop things."
+            : files ? "Files protection hasn't confirmed it, so it may still stop things."
+            : "Internet protection hasn't confirmed it, so it may still stop things."
+    }
 }
 
 enum ProtectionText {

@@ -291,6 +291,7 @@ final class GrantManager: ObservableObject {
     @Published private(set) var telemetryHints: [String] = []
     /// Phase A item 5: when the global pause ends (nil = not paused).
     @Published private(set) var pausedUntil: Date?
+    private var pauseAsked: Date?
 
     private var home: String { ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory() }
     private var pendingDir: String { home + "/.kai/pending" }
@@ -334,7 +335,7 @@ final class GrantManager: ObservableObject {
         // Item 5: auto-dismiss a request 10 minutes after its last attempt, or
         // once the requesting process has exited (nothing left to approve for).
         let now = Int(Date().timeIntervalSince1970)
-        let live = pending.filter { r in
+        var live = pending.filter { r in
             if now - r.ts > 600 { return false }
             // A request bound to a session stays while that session lives: a
             // short-lived process (curl, git) exits before you can click, and
@@ -355,6 +356,16 @@ final class GrantManager: ObservableObject {
                                 now - r.ts > 600 ? "no answer in 10 minutes; it stays blocked"
                                                  : "the program that asked has ended; it stays blocked")
             }
+        }
+        // 2.0.1: paused means paused: a stop from before the pause doesn't wait
+        // on screen, where it looks like a new one.
+        if pausedUntil != nil {
+            for r in live {
+                if (try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")) != nil {
+                    kai_grant_audit("unanswered", r.id, r.agent, r.resource, opCode(r), "note", "Kai was paused; the stop is from before the pause")
+                }
+            }
+            live = []
         }
         // 0.3: the Internet wall only watches in this release, so per-host
         // connection cards are never shown or notified (a developer build in
@@ -945,7 +956,8 @@ final class GrantManager: ObservableObject {
         for w in ["storage", "network"] { _ = w.withCString { kai_wall_pause_write($0, Int64(minutes)) } }
         kai_audit("pause", "pause", minutes > 0 ? "paused" : "resumed", "",
                   minutes > 0 ? "Kai paused \(minutes)m by user" : "Kai resumed by user")
-        if minutes > 0 { Notifier.say("Kai paused for \(minutes) minutes", PauseText.global) }
+        pauseAsked = minutes > 0 ? Date() : nil
+        if minutes > 0 { Notifier.say("Pausing Kai for \(minutes) minutes", PauseText.global) }
         refresh()
     }
 
@@ -957,7 +969,16 @@ final class GrantManager: ObservableObject {
         #endif
         let now = Int64(Date().timeIntervalSince1970)
         if let sid { return sid.withCString { kai_pause_state($0, now) } }
-        return kai_pause_state(nil, now)
+        // Kai as a whole: every part that is on has to confirm it.
+        guard kai_wall_paused("storage", now) != 0 else { return Int32(KAI_PAUSE_NONE) }
+        return pauseWaiting == 0 ? Int32(KAI_PAUSE_ACTIVE) : Int32(KAI_PAUSE_PENDING)
+    }
+    private var pauseWaiting: Int32 { kai_pause_waiting(StorageWall.shared.isOn ? 1 : 0, NetworkWall.shared.isOn ? 1 : 0) }
+    /// "Files protection hasn't confirmed the pause yet." once 10 s have gone by.
+    func pauseProblem() -> String? {
+        let w = pauseWaiting
+        guard w != 0, Date().timeIntervalSince(pauseAsked ?? .distantPast) > 10 else { return nil }
+        return PauseText.waiting(files: w & Int32(KAI_PAUSE_WAIT_FILES) != 0, internet: w & Int32(KAI_PAUSE_WAIT_INTERNET) != 0)
     }
     func pauseEnds(_ sid: String?) -> Date? {
         guard let sid else { return pausedUntil }
@@ -1046,6 +1067,11 @@ struct ApprovalCard: View {
     @State private var reported = false
 
     private var tier: Int { req.tier ?? 1 }
+    /// When it happened: an old card never looks like a new stop.
+    static func time(_ ts: Int) -> String {
+        let d = Date(timeIntervalSince1970: TimeInterval(ts))
+        return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(date: .abbreviated, time: .shortened)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1053,6 +1079,7 @@ struct ApprovalCard: View {
                 Text(StopGrouping.line(req.sentence, count: count))
                     .font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
+                Text(Self.time(req.ts)).font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize()
                 CopyButton(text: brief)
                 // More: Report a mistake, details.
                 Menu {
