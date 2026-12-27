@@ -1165,6 +1165,16 @@ const char *kai_agent_env_tag(const char *var);
 /* ---- Agent identity ----
  * An agent is matched by executable path, any argv element, or code-signing
  * Team ID, using the policy's `agent` lines. */
+/* 2.0.1: where Codex's one-time trust stands, for "Done" in the app. */
+enum { KAI_CODEX_NO_HOOKS = 0, KAI_CODEX_REVIEW = 1, KAI_CODEX_WAITING = 2, KAI_CODEX_TRUSTED = 3 };
+int kai_codex_trust(void);
+/* The pure part: is the pre_tool_use hook of Kai's in hooks (a hooks.json's
+ * text, at hooks_path) marked trusted in config (config.toml's text)? */
+int kai_codex_trust_in(const char *hooks, const char *hooks_path, const char *config);
+/* 2.0.1: Kai's own hook file for Grok Build in Terminal. */
+#define KAI_GROK_HOOKS "~/.grok/hooks/kai.json"
+int kai_model_server_tools(const char *exe, const char *const *argv, int argc);
+const char *kai_llama_env_option(const char *env);
 int kai_agent_match(const kai_policy *p, const char *exe, const char *const *argv,
                     int argc, const char *team, char *name, size_t namelen);
 /* Is pid an agent or a descendant of one? Walks the parent chain. Returns 1
@@ -1296,6 +1306,7 @@ int kai_audit_verify(const char *path, int *nlines, char *err, size_t errlen);
 int kai_audit_verify_rotation(char *err, size_t errlen);
 /* A real hook call stamps <kai home>/hookseen/<agent>; when was it? 0 = never. */
 void kai_hook_seen(const char *agent);
+void kai_hook_unseen(const char *agent);   /* its hooks were written anew: wait for a real call again */
 long long kai_hook_last_seen(const char *agent);
 const char *kai_home(void);       /* $KAI_HOME or ~/.kai */
 void kai_home_changed(void);      /* HOME was set to another user's: forget remembered paths */
@@ -1371,7 +1382,9 @@ int kai_attribute(const kai_lineage_node *nodes, int n, int complete, kai_attr_r
 int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete);
 
 enum { KAI_AI_NONE = 0, KAI_AI_CLAUDE = 1, KAI_AI_CODEX = 2, KAI_AI_GEMINI = 3, KAI_AI_ANTIGRAVITY = 4,
-       KAI_AI_COPILOT = 5 /* 2.0: GitHub Copilot's login (owned by the editors that run it) */ };
+       KAI_AI_COPILOT = 5 /* 2.0: GitHub Copilot's login (owned by the editors that run it) */,
+       KAI_AI_GROK = 6,       /* 2.0.1: Grok Build in Terminal (`grok`) */
+       KAI_AI_GROK_APP = 7    /* 2.0.1: Grok Build, the desktop app (was Cursor; agent id "cursor") */ };
 const char *kai_ai_agent_name(int a);
 
 enum {
@@ -1396,7 +1409,8 @@ typedef struct {
                              * key. The client reads it, runs kai_pem_private_key_present and
                              * passes the answer in kai_sw_subject.file_key_material. */
     int signed_only;        /* preview.4: only ai_agent's signed program (Claude Code's session keys) */
-    int helpers;            /* preview.4: also what ai_agent's own updater runs (kai_sw_subject.chain_agent) */
+    int helpers;            /* 1 (preview.4): also what ai_agent's own updater runs (kai_sw_subject.chain_agent);
+                             * 2 (2.0.1): also git and npm the agent app starts itself (chain_direct) */
 } kai_sw_class;
 
 /* Is path in the built-in protected set for this op? Matched without letter

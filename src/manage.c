@@ -71,6 +71,8 @@ static int agent_installed(const char *rel, const char *needle, int *detected) {
         char *slash = strrchr(path, '/');
         if (slash) *slash = '\0';
         struct stat st;
+        size_t pl = strlen(path);
+        if (pl > 6 && !strcmp(path + pl - 6, "/hooks")) path[pl - 6] = '\0';   /* ~/.grok/hooks */
         *detected = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
     }
     free(path);
@@ -163,6 +165,7 @@ int kai_cmd_status_json(void) {
         {"claude", "~/.claude/settings.json", "hook claude"},
         {"cursor", "~/.cursor/hooks.json", "hook cursor"},
         {"codex", codex, "hook codex"},
+        {"grok", KAI_GROK_HOOKS, "hook grok"},
     };
     for (size_t i = 0; i < sizeof agents / sizeof agents[0]; i++) {
         int detected = 0;
@@ -178,6 +181,10 @@ int kai_cmd_status_json(void) {
             /* 0.4.1: when the agent last called Kai's hook (0 = never). For
              * Codex, never = its one-time hook trust (/hooks) isn't done yet. */
             cJSON_AddNumberToObject(a, "last_hook", (double)kai_hook_last_seen(agents[i].name));
+            if (!strcmp(agents[i].name, "codex")) {
+                static const char *const T[] = {"no-hooks", "review", "waiting", "trusted"};
+                cJSON_AddStringToObject(a, "trust", T[kai_codex_trust()]);
+            }
         }
         char *cfg = kai_expand_home(agents[i].rel);
         cJSON_AddStringToObject(a, "config", cfg);
@@ -238,6 +245,7 @@ int kai_agent_checks_on(const char *agent) {
     char *codex = kai_codex_hooks_path();
     const char *rel = !strcmp(agent, "claude") ? "~/.claude/settings.json"
                     : !strcmp(agent, "cursor") ? "~/.cursor/hooks.json"
+                    : !strcmp(agent, "grok") ? KAI_GROK_HOOKS
                     : !strcmp(agent, "codex") ? codex : NULL;
     char needle[32];
     snprintf(needle, sizeof needle, "hook %s", agent);
@@ -264,6 +272,7 @@ int kai_cmd_agents(int argc, char **argv) {
         {"claude", "~/.claude/settings.json", "hook claude"},
         {"cursor", "~/.cursor/hooks.json", "hook cursor"},
         {"codex", codex, "hook codex"},
+        {"grok", KAI_GROK_HOOKS, "hook grok"},
     };
     cJSON *arr = json ? cJSON_CreateArray() : NULL;
     if (!json)
@@ -304,7 +313,7 @@ int kai_cmd_agents(int argc, char **argv) {
     if (p) {
         for (int i = 0; i < p->nagents; i++) {
             const char *nm = p->agents[i].name;
-            if (!strcmp(nm, "claude") || !strcmp(nm, "cursor") || !strcmp(nm, "codex")) continue;
+            if (!strcmp(nm, "claude") || !strcmp(nm, "cursor") || !strcmp(nm, "codex") || !strcmp(nm, "grok")) continue;
             /* de-dupe repeated names (an agent may have several rules) */
             int seen = 0;
             for (int j = 0; j < i; j++) if (!strcmp(p->agents[j].name, nm)) { seen = 1; break; }
@@ -1075,6 +1084,17 @@ static int policy_add(int argc, char **argv) {
             }
         add_line(&L, "exempt", line);
         free(pat);
+    } else if (strcmp(kind, "not_agent") == 0) {
+        /* not_agent <program>: a model server you say isn't an agent */
+        char *pat = join_args(argc - 1, argv + 1);
+        if (!pat || *pat != '/' || has_newline(pat) || strchr(pat, '#')) {
+            fprintf(stderr, "kai policy add not_agent: <full path of a model server>\n");
+            free(pat); lines_free(&L);
+            return 1;
+        }
+        sb_addf(&b, "not_agent %s", pat);
+        add_line(&L, "not_agent", sb_take(&b));
+        free(pat);
     } else if (strcmp(kind, "agent") == 0) {
         /* agent <name> exe|arg|team <pattern>: teach Kai to recognize another
          * AI agent (for the network wall and the activity log). */
@@ -1109,7 +1129,7 @@ static int policy_add(int argc, char **argv) {
     }
     /* allow / egress_allow / exempt grant access or lift a block => loosening. */
     int loosens = !strcmp(kind, "allow") || !strcmp(kind, "egress_allow") ||
-                  !strcmp(kind, "exempt");
+                  !strcmp(kind, "exempt") || !strcmp(kind, "not_agent");
     char summary[160];
     snprintf(summary, sizeof summary, "add %s %s", kind, argc > 1 ? argv[1] : "");
     int rc = policy_commit_or_queue(&L, loosens, summary);
@@ -1142,7 +1162,7 @@ static int policy_remove(int argc, char **argv) {
     const char *kind = argv[0];
     if (strcmp(kind, "protect") && strcmp(kind, "allow") && strcmp(kind, "term") &&
         strcmp(kind, "rule") && strcmp(kind, "egress_allow") && strcmp(kind, "egress_block") && strcmp(kind, "agent") &&
-        strcmp(kind, "exempt") && strcmp(kind, "channel"))
+        strcmp(kind, "not_agent") && strcmp(kind, "exempt") && strcmp(kind, "channel"))
         goto usage;
     lines_t L;
     if (lines_load(&L) != 0) { fprintf(stderr, "kai policy: cannot read policy\n"); return 1; }

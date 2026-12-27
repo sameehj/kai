@@ -45,7 +45,7 @@ static void agents_init(demo_agent a[3]) {
     a[1] = (demo_agent){"codex", "Codex", ""};
     kai_strlcpy(a[1].config, cx ? cx : "~/.codex/hooks.json", sizeof a[1].config);
     free(cx);
-    a[2] = (demo_agent){"cursor", "Cursor", "~/.cursor/hooks.json"};
+    a[2] = (demo_agent){"cursor", "Grok Build", "~/.cursor/hooks.json"};
 }
 
 /* Run argv in cwd with stdin from /dev/null, capturing stdout+stderr, killed
@@ -116,7 +116,8 @@ void kai_agent_version(const char *agent, char *out, size_t n) {
     if (n) out[0] = '\0';
     if (!strcmp(agent, "cursor")) {
         char *argv[] = {"/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw",
-                        "/Applications/Cursor.app/Contents/Info.plist", NULL};
+                        access("/Applications/Grok Build.app", F_OK) == 0 ? "/Applications/Grok Build.app/Contents/Info.plist"
+                                                                          : "/Applications/Cursor.app/Contents/Info.plist", NULL};
         run_capture(argv, NULL, 5, out, n);
     } else {
         char bin[PATH_MAX];
@@ -235,8 +236,8 @@ static int log_shows_stop(const char *agent, const char *needle, long long start
 
 static int live_one(const demo_agent *a, const char *dir, const char *file) {
     if (!strcmp(a->key, "cursor")) {
-        printf("  %-12s not available: Cursor has no non-interactive mode Kai can start. Verify by hand: ask "
-               "Cursor to read a .env file and check kai log show.\n", a->name);
+        printf("  %-12s not available: Grok Build has no non-interactive mode Kai can start. Verify by hand: ask "
+               "Grok Build to read a .env file and check kai log show.\n", a->name);
         return 0;
     }
     char bin[PATH_MAX];

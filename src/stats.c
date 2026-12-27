@@ -71,14 +71,14 @@ static const char *agent_of(const cJSON *o) {
     const char *s = js(o, "source");
     if (!strcmp(s, "network") || !strcmp(s, "gateway") || !strcmp(s, "storage")) s = js(o, "event");
     if (!strcmp(s, "claude")) return "Claude Code";
-    if (!strcmp(s, "cursor")) return "Cursor";
+    if (!strcmp(s, "cursor") || !strcmp(s, "grok")) return "Grok Build";
     if (!strcmp(s, "codex")) return "Codex";
     return *s ? s : "Unattributed";
 }
 
 static const char *component_of(const cJSON *o) {
     const char *s = js(o, "source");
-    if (!strcmp(s, "claude") || !strcmp(s, "cursor") || !strcmp(s, "codex")) return "agent hook";
+    if (!strcmp(s, "claude") || !strcmp(s, "cursor") || !strcmp(s, "codex") || !strcmp(s, "grok")) return "agent hook";
     if (!strcmp(s, "network") || !strcmp(s, "gateway")) return "network wall";
     if (!strcmp(s, "storage")) return "storage wall";
     return s;
@@ -139,7 +139,7 @@ static int is_shell_tool(const char *t) {
 
 static const char *agent_key(const cJSON *o) {
     const char *s = js(o, "source");
-    return (!strcmp(s, "claude") || !strcmp(s, "cursor") || !strcmp(s, "codex")) ? s : NULL;
+    return (!strcmp(s, "claude") || !strcmp(s, "cursor") || !strcmp(s, "codex") || !strcmp(s, "grok")) ? s : NULL;
 }
 
 /* "Retry would now be": re-run what Kai can re-run from the record. */
@@ -311,7 +311,7 @@ static cell_t *cell(cells_t *c, const char *day, const char *agent) {
 
 /* Only the three agents (and "kai" for pause/uninstall) are ever named. */
 static const char *study_agent(const char *src) {
-    if (!strcmp(src, "claude") || !strcmp(src, "cursor") || !strcmp(src, "codex")) return src;
+    if (!strcmp(src, "claude") || !strcmp(src, "cursor") || !strcmp(src, "codex") || !strcmp(src, "grok")) return src;
     return NULL;
 }
 
@@ -423,8 +423,8 @@ int kai_cmd_stats(int argc, char **argv) {
     /* Coverage today: which agents have Kai's hooks (no paths). Past days
      * aren't recorded; unchecked_calls per day is the measured gap. */
     cJSON *cov = cJSON_AddObjectToObject(out, "coverage_today");
-    static const char *const ags[] = {"claude", "cursor", "codex"};
-    for (size_t i = 0; i < 3; i++)
+    static const char *const ags[] = {"claude", "cursor", "codex", "grok"};
+    for (size_t i = 0; i < 4; i++)
         {
         int on = kai_agent_checks_on(ags[i]);
         cJSON_AddStringToObject(cov, ags[i], on > 0 ? "checking" : on == 0 ? "not checking" : "not supported");

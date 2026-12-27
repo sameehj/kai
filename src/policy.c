@@ -114,12 +114,44 @@ static const struct {
     {"claude", "arg", "*/.claude/local/*"},
     {"claude", "exe", "*/.local/share/claude/versions/*"},
     {"claude", "exe", "*/.claude/local/*"},
+    /* Grok Build, the desktop app (Cursor until Nov 30, 2026): new app name,
+     * same signing id and team. Its id stays "cursor". */
+    {"cursor", "exe", "*/Grok Build.app/Contents/*"},
     {"cursor", "exe", "/Applications/Cursor.app/Contents/*"},
     {"cursor", "team", "VDXQ22DGB9"},
     {"codex", "exe", "*/bin/codex"},
     {"codex", "arg", "*/@openai/codex/*"},
     {"codex", "team", "2DC432GLL2"},
     {"gemini", "arg", "*/@google/gemini-cli/*"},
+    {"gemini", "cmd", "*/bin/gemini"},
+    /* Grok Build in Terminal: a separate program (checked against 1.0.116) */
+    {"grok", "team", "5Y6N3AJ54S"},
+    {"grok", "exe", "*/.grok/downloads/grok-*"},
+    {"grok", "exe", "*/.grok/bin/*"},
+    {"grok", "cmd", "*/bin/grok"},
+    /* 2.0.1: npm, Homebrew and uv put a link in a bin folder and run it through
+     * node or python: "cmd" is the program itself or the script it runs. */
+    {"copilot-cli", "cmd", "*/bin/copilot"},
+    {"qwen", "cmd", "*/bin/qwen"},
+    {"kilo", "cmd", "*/bin/kilo"},
+    {"kilo", "cmd", "*/bin/kilocode"},
+    {"cline-cli", "cmd", "*/bin/cline"},
+    {"pi", "cmd", "*/bin/pi"},
+    {"openclaw", "cmd", "*/bin/openclaw"},
+    {"openclaw", "arg", "*/node_modules/openclaw/*"},
+    {"openhands", "cmd", "*/bin/openhands"},
+    {"openhands", "arg", "*/site-packages/openhands_cli/*"},
+    {"droid", "cmd", "*/bin/droid"},
+    {"droid", "exe", "*/Factory.app/Contents/*"},
+    {"opencode", "cmd", "*/bin/opencode"},
+    {"opencode", "exe", "*/OpenCode.app/Contents/*"},
+    {"goose", "exe", "*/Goose.app/Contents/*"},
+    {"windsurf", "exe", "*/Windsurf.app/Contents/*"},
+    {"kiro", "exe", "*/kiro-cli-chat"},
+    {"lm-studio", "exe", "*/LM Studio.app/Contents/*"},
+    /* programs that are an agent only with some options (kai_model_server_tools) */
+    {"llama.cpp", "tools", "llama-server"},
+    {"ollama", "tools", "ollama"},
     /* Added to the catalog (unverified against installed copies -- see
      * AGENT_CATALOG below; patterns are best-effort and may need refining). */
     {"aider", "arg", "*/bin/aider"},
@@ -161,7 +193,8 @@ static const struct { const char *name; int kind; int hooks; int verified; } AGE
      * static rule that tags them without also tagging (and walling off) the
      * user's own editing. They get NO match rule on purpose: Kai covers only the
      * shells/processes they start, and the agent card discloses this. */
-    {"cline", 2, 0, 0}, {"copilot", 2, 0, 0},
+    {"cline", 2, 0, 0}, {"copilot", 2, 0, 0}, {"roo", 2, 0, 0},
+    {"grok", 0, 1, 0},
 };
 
 int kai_agent_product_kind(const char *name) {
@@ -337,6 +370,7 @@ static const struct { const char *agent, *host; int documented; } AGENT_PROFILE_
     {"cursor", "cursorvm.com", 1},
     {"cursor", "workoscdn.com", 0},   /* observed, not documented: listed in Settings for review */
     {"cursor", "accounts.x.ai", 1}, {"cursor", "accounts.spacex.ai", 1}, {"cursor", "auth.x.ai", 1},
+    {"grok", "accounts.x.ai", 1}, {"grok", "auth.x.ai", 1}, {"grok", "auth.grok.com", 1},
     {"cursor", "auth.grok.com", 1}, {"cursor", "auth.grokusercontent.com", 1}, {"cursor", "auth.grokipedia.com", 1},
 };
 
@@ -487,6 +521,7 @@ const char *kai_agent_verified_identity(const char *agent) {
     if (!strcmp(agent, "claude")) return "com.anthropic.claude-code (Q6L2SF6YDW)";
     if (!strcmp(agent, "codex")) return "codex (2DC432GLL2)";
     if (!strcmp(agent, "cursor")) return "com.todesktop.230313mzl4w4u92 (VDXQ22DGB9)";
+    if (!strcmp(agent, "grok")) return "xai-grok-pager (5Y6N3AJ54S)";
     return NULL;
 }
 
@@ -732,6 +767,12 @@ static kai_policy *parse(const char *text, const char *source, char *err,
                 if (blk) { if (p->negress_block < KAI_MAX_LIST) p->egress_block[p->negress_block++] = strdup(v); }
                 else if (p->negress < KAI_MAX_LIST) p->egress_allow[p->negress++] = strdup(v);
             }
+        } else if (strcmp(d, "not_agent") == 0) {
+            /* 2.0.1: a model server the owner says isn't an agent (exact program) */
+            while (*cur == ' ' || *cur == '\t') cur++;
+            char *pt = trimdup(cur);
+            if (pt && *pt == '/' && p->nnot_agent < 16) p->not_agent[p->nnot_agent++] = pt;
+            else free(pt);
         } else if (strcmp(d, "agent") == 0) {
             char *nm, *kind, *pat;
             if (!next_tok(&cur, &nm) || !next_tok(&cur, &kind)) continue;
@@ -1175,6 +1216,7 @@ void kai_policy_free(kai_policy *p) {
     for (int i = 0; i < p->negress; i++) free(p->egress_allow[i]);
     for (int i = 0; i < p->negress_block; i++) free(p->egress_block[i]);
     for (int i = 0; i < p->nagents; i++) free(p->agents[i].pattern);
+    for (int i = 0; i < p->nnot_agent; i++) free(p->not_agent[i]);
     for (int i = 0; i < p->nexempt; i++) free(p->exempt[i].pattern);
     free(p);
 }

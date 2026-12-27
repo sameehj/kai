@@ -104,7 +104,7 @@ enum AgentReports {
     /// The one short note a card footer shows (only where something isn't reported).
     static func footnote(_ agent: String) -> String? {
         switch agent {
-        case "cursor": return "edits: not reported by Cursor"
+        case "cursor": return "edits: not reported by Grok Build"
         case "codex": return "files: not reported by Codex"
         default: return nil
         }

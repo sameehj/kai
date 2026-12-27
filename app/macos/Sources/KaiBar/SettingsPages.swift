@@ -55,7 +55,11 @@ struct AgentSettingsRow: View {
             HStack(alignment: .top, spacing: 12) {
                 AgentLogo(agent: agent.name, size: 28)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(LiveCoverage.title(agent.name)).font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Text(LiveCoverage.settingsTitle(agent.name)).font(.system(size: 14, weight: .semibold))
+                        Text(LiveCoverage.level(agent.name)).font(.system(size: 11)).foregroundStyle(Theme.muted)
+                            .help(LiveCoverage.levelMeans)
+                    }
                     Text(state).font(.system(size: 12)).foregroundStyle(tone)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(ActivityFeed.coverage(agent.name)).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
@@ -83,7 +87,7 @@ struct AgentSettingsRow: View {
         let working = agents.workingNow.filter { $0.displayAgent == title }.count
         let running = agents.interactiveSessions.contains { $0.isActive && $0.displayAgent == title }
         if a.hooks == "untrusted" || (a.name == "codex" && a.hooks == "installed" && codexNeedsTrust) {
-            return ("Connected · not checked yet: run /hooks in Codex, then any command", Theme.amber)
+            return ("Connected · not checked yet. " + AutoConnect.codexTrustLine, Theme.amber)
         }
         if a.hooks == "installed" {
             return (working > 0 ? "Connected · \(working) working" : running ? "Connected · idle" : "Connected · not running today",

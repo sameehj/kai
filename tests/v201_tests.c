@@ -238,6 +238,8 @@ static void projects(void) {
 }
 
 #include "v201_text.h"
+#include <signal.h>
+#include "v201_agents.h"
 
 int main(void) {
     char d[] = "/tmp/kai-v201-XXXXXX";
@@ -245,7 +247,10 @@ int main(void) {
     setenv("HOME", base, 1);
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
-    tools(); upkeep(); copies(); approvals(); projects(); text_or_open(); temp_keys();
+    tools(); upkeep(); copies(); approvals(); projects(); text_or_open();
+    agents_by_path();
+    own_folders();
+    codex_trust(); temp_keys();
     char rm[700];
     snprintf(rm, sizeof rm, "rm -rf '%s'", base);
     if (system(rm) != 0) printf("  note: couldn't remove %s\n", base);

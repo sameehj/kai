@@ -606,7 +606,7 @@ struct AgentCard: View {
     private func subtitle(_ info: KaiStatus.Agent) -> String {
         if info.broken { return "Not working: " + (info.problem ?? "check failed") }
         if info.installed && agent == .codex && model.codexNeedsTrust {
-            return "On · not checked yet: run /hooks in Codex, then any command"
+            return "On · not checked yet. " + AutoConnect.codexTrustLine
         }
         if info.installed { return "On" }
         if !info.detected { return "Not found on this Mac" }
@@ -680,6 +680,9 @@ struct CodexTrustRow: View {
                     .disabled(checking)
                 }
                 .font(.system(size: 12))
+                if let a = model.codexAnswer {
+                    Text(a).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)

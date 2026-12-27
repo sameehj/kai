@@ -248,14 +248,22 @@ void kai_hook_seen(const char *agent) {
     mkdir(dir, 0700);
     snprintf(path, sizeof path, "%s/%s", dir, agent);
     int fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd >= 0) { futimes(fd, NULL); close(fd); }
+    /* 2.0.1: a mark in the file: an empty one is from a Kai that also counted
+     * its own test requests while it was off */
+    if (fd >= 0) { ssize_t w = write(fd, "1\n", 2); (void)w; futimes(fd, NULL); close(fd); }
+}
+
+void kai_hook_unseen(const char *agent) {
+    char path[1300];
+    snprintf(path, sizeof path, "%s/hookseen/%s", kai_home(), agent);
+    unlink(path);
 }
 
 long long kai_hook_last_seen(const char *agent) {
     char path[1300];
     snprintf(path, sizeof path, "%s/hookseen/%s", kai_home(), agent ? agent : "");
     struct stat st;
-    return stat(path, &st) == 0 ? (long long)st.st_mtime : 0;
+    return stat(path, &st) == 0 && st.st_size > 0 ? (long long)st.st_mtime : 0;
 }
 
 /* Fix 1: the per-day counter behind "Kai kept 3 secrets private today". One

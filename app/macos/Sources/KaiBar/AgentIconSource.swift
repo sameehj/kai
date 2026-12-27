@@ -19,7 +19,7 @@ enum AgentIconSource: Equatable {
     /// The installed apps whose icon stands for the agent, most specific first.
     static func bundleIDs(_ agent: String) -> [String] {
         switch agent {
-        case "cursor": return ["com.todesktop.230313mzl4w4u92"]            // Cursor.app
+        case "cursor": return ["com.todesktop.230313mzl4w4u92"]            // Grok Build.app (was Cursor.app)
         case "claude": return ["com.anthropic.claudefordesktop"]           // the Claude desktop app
         case "codex": return ["com.openai.codex", "com.openai.chat"]       // the Codex app, else ChatGPT
         default: return []

@@ -2274,7 +2274,7 @@ static void test_preview3_recognition(void) {
                                    "VDXQ22DGB9", 0, "cursor")};
     cur[1].ishell = 1;
     kai_lineage_ide_fix(cur, 4);
-    CHECK(kai_attribute(cur, 4, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Cursor"),
+    CHECK(kai_attribute(cur, 4, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Grok Build"),
           "a terminal inside Cursor: you (verified), not the Cursor agent");
     /* Cursor's agent running a command (zsh -c): still the agent */
     kai_lineage_node cag[] = {NODE(900, 800, "/bin/cat", "", "", 1, NULL),

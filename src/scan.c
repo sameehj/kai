@@ -652,6 +652,7 @@ static const char *const AGENT_CONTROL[] = {
     "/.cursor/hooks.json",
     "/.codex/hooks.json",
     "/.codex/config.toml",
+    "/.grok/config.toml",
     "/NativeMessagingHosts/io.github.sameehj.kai.json",
 };
 
@@ -859,6 +860,11 @@ static int agent_control_path(const char *np, char *why, size_t whylen) {
             return 1;
         }
     }
+    /* 2.0.1: Grok Build reads every file in its hooks folder */
+    if (ci_strstr(np, "/.grok/hooks/") || (n >= 12 && !strcasecmp(np + n - 12, "/.grok/hooks"))) {
+        if (why) kai_strlcpy(why, ".grok/hooks.json", whylen);
+        return 1;
+    }
     /* Kai's own home (policy, audit log) and a custom
      * CODEX_HOME's hooks */
     const char *roots[] = {kai_home(), getenv("CODEX_HOME")};
@@ -1010,6 +1016,7 @@ static const struct { const char *agent, *root; } AGENT_STATE[] = {
     {"cursor", "~/.cursor"},
     {"cursor", "~/Library/Application Support/Cursor"},
     {"gemini", "~/.gemini"},
+    {"grok", "~/.grok"},
 };
 
 static int under_root(const char *np, const char *root) {

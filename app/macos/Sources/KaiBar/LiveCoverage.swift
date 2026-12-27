@@ -16,13 +16,32 @@ enum LiveCoverage {
     struct Row: Equatable { let label: String; let state: String; let tone: Tone; let info: String }
 
     /// The agents Kai has checks for (the compact list shows only these).
-    static let integrated: Set<String> = ["claude", "codex", "cursor", "Claude Code", "Codex", "Cursor"]
+    static let integrated: Set<String> = ["claude", "codex", "cursor", "grok", "Claude Code", "Codex", "Grok Build"]
+
+    /// 2.0.1: in Settings only, what it was called until Nov 30, 2026.
+    static func settingsTitle(_ name: String) -> String {
+        name == "cursor" ? "Grok Build (was Cursor)" : name == "grok" ? "Grok Build in Terminal" : title(name)
+    }
+
+    /// 2.0.1: how much of an agent Kai covers (docs/COVERAGE.md).
+    /// Full: the checks inside the agent, and Files. Files only: no checks
+    /// inside, but its commands can't open what Kai protects.
+    static func level(_ name: String) -> String {
+        switch name.lowercased() {
+        case "claude", "claude code", "codex", "cursor", "grok", "grok build": return "Full"
+        case "cline", "roo", "copilot": return "Partly covered"
+        default: return "Files only"
+        }
+    }
+    static let levelMeans = "Full: Kai checks the agent's tools and prompts, and guards your files. "
+        + "Files only: Kai guards your files from the agent and the commands it runs. "
+        + "Partly covered: it runs inside an editor, so Kai sees the commands it starts only when they carry its name."
 
     static func title(_ name: String) -> String {
         switch name {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         default: return name.prefix(1).uppercased() + name.dropFirst()
         }
     }

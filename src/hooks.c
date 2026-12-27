@@ -246,7 +246,7 @@ static int capture_stopped(const char *what, const char *app, const char *note, 
         return 0;
     }
     const char *title = !strcmp(agent, "claude") ? "Claude Code" : !strcmp(agent, "codex") ? "Codex"
-                      : !strcmp(agent, "cursor") ? "Cursor" : agent;
+                      : !strcmp(agent, "cursor") || !strcmp(agent, "grok") ? "Grok Build" : agent;
     char shown[80];
     if (strchr(app, ' ')) snprintf(shown, sizeof shown, "'%s'", app);
     else kai_strlcpy(shown, app, sizeof shown);
@@ -303,7 +303,7 @@ static void add_ask_user(char *msg, size_t n) {
  * "(redact)". The prompt itself is never quoted (A5). */
 static void prompt_reason(const char *agent, const char *what, int blocked, char *out, size_t n) {
     const char *name = !strcmp(agent, "claude") ? "Claude Code" : !strcmp(agent, "codex") ? "Codex"
-                     : !strcmp(agent, "cursor") ? "Cursor" : "This agent";
+                     : !strcmp(agent, "cursor") || !strcmp(agent, "grok") ? "Grok Build" : "This agent";
     if (blocked == 2)   /* only a generic key=value guess: warn, never block */
         snprintf(out, n, "Prompt sent with a warning: it may contain %s. Kai blocks a prompt only for a "
                  "known token format or a private key; check that you meant to share it.", what);
@@ -990,7 +990,7 @@ static int skip_exempt_or_envmask(const char *rule, void *ud) {
 /* preview.3: Codex and Cursor stopped on a .env: say how to use it instead. */
 static int env_agent_reason(const char *source, const char *rule, const char *cmd, const char *path,
                             const char *cwd, char *reason, size_t n) {
-    if (!source || (strcmp(source, "codex") && strcmp(source, "cursor"))) return 0;
+    if (!source || (strcmp(source, "codex") && strcmp(source, "cursor") && strcmp(source, "grok"))) return 0;
     if (rule && !kai_envmask_is_env_rule(rule) && !(path && kai_mask_is_env_file(path))) return 0;
     char tok[1024] = "";
     if (!path && cmd && kai_envmask_env_token(cmd, tok, sizeof tok)) path = tok;
@@ -2419,6 +2419,67 @@ static int hook_cursor(const char *json) {
     return 0;
 }
 
+/* ---------- Grok Build in Terminal ----------
+ * The same events, fields and answers as Claude Code (it sends both spellings),
+ * with its own tool names. Checked against its public source, 1.0.116. */
+static char *grok_normalize(const char *json) {
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return NULL;
+    static const struct { const char *from, *to; } TOOLS[] = {
+        {"run_terminal_command", "Bash"}, {"read_file", "Read"}, {"search_replace", "Edit"}, {"write_file", "Write"},
+        {"list_dir", "LS"}, {"grep", "Grep"}, {"web_search", "WebSearch"}, {"web_fetch", "WebFetch"},
+    };
+    cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+    if (cJSON_IsString(t)) {
+        const char *to = NULL;
+        for (size_t i = 0; !to && i < sizeof TOOLS / sizeof TOOLS[0]; i++)
+            if (!strcmp(t->valuestring, TOOLS[i].from)) to = TOOLS[i].to;
+        char mcp[200];
+        const char *sep = strstr(t->valuestring, "__");
+        if (!to && sep && sep != t->valuestring && strncmp(t->valuestring, "mcp__", 5)) {   /* server__tool */
+            snprintf(mcp, sizeof mcp, "mcp__%s", t->valuestring);
+            to = mcp;
+        }
+        if (to) cJSON_ReplaceItemInObjectCaseSensitive(root, "tool_name", cJSON_CreateString(to));
+    }
+    cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
+    static const char *const PATHS[] = {"target_file", "target_directory", "dir_path"};
+    for (size_t i = 0; cJSON_IsObject(ti) && i < sizeof PATHS / sizeof PATHS[0]; i++) {
+        const char *v = cjstr(ti, PATHS[i]);
+        const char *key = i == 0 ? "file_path" : "path";
+        if (v && !cjstr(ti, key)) cJSON_AddStringToObject(ti, key, v);
+    }
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return out;
+}
+
+static int file_names(const char *rel, const char *needle) {
+    char *p = kai_expand_home(rel);
+    size_t n;
+    char *s = p ? kai_read_file(p, 4 * 1024 * 1024, &n) : NULL;
+    int hit = s && strstr(s, needle);
+    free(s); free(p);
+    return hit;
+}
+
+/* 2.0.1: Grok Build also runs the hooks of Claude Code (both its programs) and
+ * of ~/.cursor (the one in Terminal). One action, one check, one record: when
+ * its own Kai hook is there, this call says nothing; when it isn't, this call is
+ * the check, in Grok Build's name. Returns the agent to act as, NULL = nothing. */
+static const char *hook_caller(const char *agent, const char *json) {
+    const char *ge = getenv("GROK_HOOK_EVENT");
+    if (strcmp(agent, "grok") && ge && *ge)
+        return file_names(KAI_GROK_HOOKS, " hook grok") ? NULL : "grok";
+    if (!strcmp(agent, "claude") && strstr(json, "\"cursor_version\"")) {
+        cJSON *root = cJSON_Parse(json);   /* the app's own field, not text in a command */
+        int app = cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "cursor_version"));
+        cJSON_Delete(root);
+        if (app) return file_names("~/.cursor/hooks.json", " hook cursor") ? NULL : "cursor-claude";
+    }
+    return agent;
+}
+
 int kai_cmd_hook(int argc, char **argv) {
     const char *agent = argc > 0 ? argv[0] : "";
     size_t len = 0;
@@ -2428,6 +2489,11 @@ int kai_cmd_hook(int argc, char **argv) {
      * record nothing. The hook runs in the agent's tree, so it learns Off from
      * the storage extension's verified heartbeat (which checks the app's signed
      * marker), never by opening the approval key. */
+    if (strstr(json, "\"kai_health_probe\"")) {   /* Kai's own test request: never an agent's call */
+        cJSON *r = cJSON_Parse(json);
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "kai_health_probe"))) kai_audit_suppress(1);
+        cJSON_Delete(r);
+    }
     if (kai_state_observed() == KAI_STATE_OFF) {
         if (strcmp(agent, "cursor") == 0) printf("{}\n");   /* no opinion */
         kai_hook_seen(agent);
@@ -2435,10 +2501,30 @@ int kai_cmd_hook(int argc, char **argv) {
         return 0;
     }
     int rc;
+    const char *as = hook_caller(agent, json);
+    if (!as) {   /* Grok Build's own Kai hook checks and records this one */
+        if (strcmp(agent, "cursor") == 0) printf("{}\n");
+        free(json);
+        return 0;
+    }
+    if (!strcmp(as, "grok")) {
+        char *g = grok_normalize(json);
+        rc = hook_claude(g ? g : json, NULL, "grok");
+        free(g);
+        kai_hook_seen("grok");
+        free(json);
+        return rc;
+    }
+    if (!strcmp(as, "cursor-claude")) {   /* the app, in Claude Code's format */
+        rc = hook_claude(json, NULL, "cursor");
+        kai_hook_seen("cursor");
+        free(json);
+        return rc;
+    }
     if (strcmp(agent, "claude") == 0) rc = hook_claude(json, NULL, "claude");
     else if (strcmp(agent, "codex") == 0) rc = hook_claude(json, NULL, "codex");
     else if (strcmp(agent, "cursor") == 0) rc = hook_cursor(json);
-    else { fprintf(stderr, "kai hook: expected 'claude', 'codex' or 'cursor'\n"); rc = 1; }
+    else { fprintf(stderr, "kai hook: expected 'claude', 'codex', 'cursor' or 'grok'\n"); rc = 1; }
     kai_hook_seen(agent);   /* skipped for health probes (audit suppressed) */
     free(json);
     return rc;

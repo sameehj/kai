@@ -116,7 +116,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
         }
         switch who {
         case "claude": return "Claude Code"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         case "codex": return "Codex"
         case "anthropic", "openai", "openrouter": return "AI gateway (\(who))"
         default: return who.capitalized
@@ -185,7 +185,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
         switch key {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         case "": return "An agent"
         default: return key.prefix(1).uppercased() + key.dropFirst()
         }
@@ -446,7 +446,7 @@ enum PlainDetail {
         let runs = run.matches(in: raw, range: NSRange(location: 0, length: ns.length))
         guard !runs.isEmpty else { return raw }
         if isPrompt && decision == "block", runs.count == 1, runs[0].range.length == ns.length {
-            let agent = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"][source] ?? "This agent"
+            let agent = ["claude": "Claude Code", "codex": "Codex", "cursor": "Grok Build"][source] ?? "This agent"
             return "Prompt blocked: it contained \(findings(raw)). \(agent) can't redact prompts, so Kai blocked it."
         }
         var out = raw

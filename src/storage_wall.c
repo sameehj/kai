@@ -159,7 +159,9 @@ static const struct {
     {"com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app/Contents/MacOS/iTerm2", "iTerm"},
     {"com.microsoft.VSCode", "UBF8T346G9", "/Applications/Visual Studio Code.app/Contents/MacOS/*", "VS Code"},
     /* preview.3: your own terminal in Cursor (its agent chains stop at the agent first) */
-    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*", "Cursor"},
+    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*", "Grok Build"},
+    /* the same app since Nov 30, 2026: new name, same signing id and team */
+    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Grok Build.app/Contents/MacOS/*", "Grok Build"},
 };
 
 /* Apple system services that read files on the user's behalf (backup,
@@ -630,6 +632,7 @@ const char *kai_ai_agent_name(int a) {
     case KAI_AI_GEMINI: return "Gemini CLI";
     case KAI_AI_ANTIGRAVITY: return "Antigravity";
     case KAI_AI_COPILOT: return "GitHub Copilot";
+    case KAI_AI_GROK: case KAI_AI_GROK_APP: return "Grok Build";
     default: return "";
     }
 }
@@ -870,12 +873,6 @@ static sw_rule HOME_W[] = {
     {".codex/rules/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {".codex/skills", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
     {".codex/skills/**", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
-    /* 2.0.1: where Codex's own git and npm put a plugin before Codex checks and
-     * installs it (classify_rel marks these for helpers) */
-    {".codex/plugins/.marketplace-plugin-source-staging/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
-    {".codex/plugins/.remote-plugin-install-staging/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
-    {".codex/plugins", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
-    {".codex/plugins/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
     {".codex/prompts", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
     {".codex/prompts/**", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
     {".codex/agents", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
@@ -893,9 +890,15 @@ static sw_rule HOME_W[] = {
     {".codex/tmp/arg0-macos/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
     {".codex/tmp/path", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
     {".codex/tmp/path/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
-    {".cursor/hooks.json", KAI_SW_AGENT_SETTINGS, "Cursor's configuration", 0},
+    {".cursor/hooks.json", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK_APP},
+    {".grok/*.toml", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/settings.json", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/hooks", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/hooks/**", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/bin/**", KAI_SW_AGENT_SETTINGS, "Grok Build's program files", KAI_AI_GROK},
+    {".grok/downloads/**", KAI_SW_AGENT_SETTINGS, "Grok Build's program files", KAI_AI_GROK},
     {".gemini/settings.json", KAI_SW_AGENT_SETTINGS, "Gemini CLI's configuration", KAI_AI_GEMINI},
-    {".cursor/mcp.json", KAI_SW_MCP, "MCP settings", 0},
+    {".cursor/mcp.json", KAI_SW_MCP, "MCP settings", KAI_AI_GROK_APP},
     {".claude.json", KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE},
     {"library/application support/claude/claude_desktop_config.json", KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE},
     {".kai", KAI_SW_KAI_STATE, "Kai's settings", 0},
@@ -925,6 +928,44 @@ static sw_rule HOME_W[] = {
     {".cursor/extensions/**", KAI_SW_EDITOR_EXT, "editor extensions", 0},
 };
 
+/* 2.0.1: one table for every agent whose signature Kai knows: its own folder,
+ * and where it keeps plugins (relative to its folder). The agent's app, its CLI
+ * and the git or npm they start may change the plugins, MCP files inside them
+ * included; a command the AI runs may not. `free`: what a plugin itself writes
+ * while it works. */
+static const struct { int ai; const char *dir, *plugins, *free, *label; } AGENT_HOMES[] = {
+    {KAI_AI_CLAUDE, ".claude", "plugins", "plugins/data", "Claude Code's plugins"},
+    {KAI_AI_CODEX, ".codex", "plugins", "", "Codex's plugins"},
+    {KAI_AI_CODEX, ".codex", ".tmp/plugins", "", "Codex's plugins"},
+    {KAI_AI_GROK_APP, ".cursor", "plugins", "", "Grok Build's plugins"},
+    {KAI_AI_GROK, ".grok", "plugins", "", "Grok Build's plugins"},
+    {KAI_AI_GEMINI, ".gemini", "extensions", "", "Gemini CLI's extensions"},
+};
+
+static int set_class(kai_sw_class *c, int cat, const char *label, int ai);
+static int classify_plugins(const char *rel, kai_sw_class *c) {
+    for (size_t i = 0; i < sizeof AGENT_HOMES / sizeof AGENT_HOMES[0]; i++) {
+        if (!under(rel, AGENT_HOMES[i].dir)) continue;
+        char p[128];
+        snprintf(p, sizeof p, "%s/%s", AGENT_HOMES[i].dir, AGENT_HOMES[i].plugins);
+        if (!under(rel, p)) continue;
+        if (AGENT_HOMES[i].free[0]) {
+            snprintf(p, sizeof p, "%s/%s", AGENT_HOMES[i].dir, AGENT_HOMES[i].free);
+            if (under(rel, p)) return 0;
+        }
+        c->helpers = 2;
+        return set_class(c, KAI_SW_AGENT_SETTINGS, AGENT_HOMES[i].label, AGENT_HOMES[i].ai);
+    }
+    return 0;
+}
+
+/* The agent whose own folder this is (relative to home), or 0. */
+static int agent_home_of(const char *rel) {
+    for (size_t i = 0; i < sizeof AGENT_HOMES / sizeof AGENT_HOMES[0]; i++)
+        if (under(rel, AGENT_HOMES[i].dir)) return AGENT_HOMES[i].ai;
+    return 0;
+}
+
 /* §3B: write-protected absolute paths (any home). */
 static sw_rule ABS_W[] = {
     {"/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
@@ -945,6 +986,8 @@ static const struct { const char *rel; int prefix, agent; } AI_LOGINS[] = {
     {".claude/.credentials.json", 0, KAI_AI_CLAUDE},
     {".gemini/oauth_creds.json", 0, KAI_AI_GEMINI},
     {".gemini/google_accounts.json", 0, KAI_AI_GEMINI},
+    {".grok/auth.json", 0, KAI_AI_GROK},
+    {".grok/mcp_credentials.json", 0, KAI_AI_GROK},
     {".gemini/mcp-oauth-tokens", 1, KAI_AI_GEMINI},   /* mcp-oauth-tokens*.json */
 };
 
@@ -1048,13 +1091,11 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
         if (rule_match(&HOME_RW[i], rel, reln)) return set_class(c, HOME_RW[i].cat, HOME_RW[i].label, HOME_RW[i].ai);
     if (classify_browser(rel, c)) return 1;
     if (!write) return -1;   /* the write-only set below: reads are fine; the anywhere rules are the caller's */
+    if (classify_plugins(rel, c)) return 1;
     for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++)
         if (rule_match(&HOME_W[i], rel, reln)) {
-            /* Codex's updater runs sh, mkdir, ...; its plugin installer runs
-             * git and npm, in two staging folders only. */
-            c->helpers = under(rel, ".codex/packages") ? 1
-                       : under(rel, ".codex/plugins/.marketplace-plugin-source-staging") ||
-                         under(rel, ".codex/plugins/.remote-plugin-install-staging") ? 2 : 0;
+            /* an updater runs sh, mkdir, ... in its own program folder */
+            c->helpers = under(rel, ".codex/packages") || under(rel, ".grok/bin") || under(rel, ".grok/downloads") ? 1 : 0;
             return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
         }
     return -1;
@@ -1110,8 +1151,14 @@ int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class 
     if (!write) return 0;
     if (parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0)
         return set_class(c, KAI_SW_AGENT_SETTINGS, "Claude Code's configuration", KAI_AI_CLAUDE);
-    if (!strcmp(b, ".mcp.json")) return set_class(c, KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE);
-    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return set_class(c, KAI_SW_MCP, "MCP settings", 0);
+    /* 2.0.1: a project's .mcp.json is every agent's (0: any verified one);
+     * one inside an agent's own folder is that agent's. */
+    if (!strcmp(b, ".mcp.json")) {
+        int own = lh[0] && under(lp, lh) && lp[strlen(lh)] == '/' ? agent_home_of(lp + strlen(lh) + 1) : 0;
+        c->helpers = 2;
+        return set_class(c, KAI_SW_MCP, "MCP settings", own);
+    }
+    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return set_class(c, KAI_SW_MCP, "MCP settings", KAI_AI_GROK_APP);
     if (strstr(lp, "/.git/hooks/")) return set_class(c, KAI_SW_GIT_HOOK, "git hook", 0);
     return 0;
 }
@@ -1204,6 +1251,12 @@ static const struct { int agent; const char *signing_id, *team, *exe_glob; } NAT
     {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"},
     {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/.cursor/extensions/anthropic.claude-code-*/resources/native-binary/claude"},
     {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/Library/Application Support/Claude/claude-code/*/claude"},
+    {KAI_AI_GROK, "xai-grok-pager", "5Y6N3AJ54S", "~/.grok/downloads/grok-*"},
+    {KAI_AI_GROK, "xai-grok-pager", "5Y6N3AJ54S", "~/.grok/bin/*"},
+    {KAI_AI_GROK_APP, "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Grok Build.app/Contents/MacOS/*"},
+    {KAI_AI_GROK_APP, "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*"},
+    {KAI_AI_GROK_APP, "com.todesktop.230313mzl4w4u92.helper", "VDXQ22DGB9", "/Applications/*.app/Contents/Frameworks/*/Contents/MacOS/*"},
+    {KAI_AI_GROK_APP, "com.github.Electron.helper", "VDXQ22DGB9", "/Applications/*.app/Contents/Frameworks/*/Contents/MacOS/*"},
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "~/.vscode/extensions/openai.chatgpt-*/bin/*/codex"},
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "~/.cursor/extensions/openai.chatgpt-*/bin/*/codex"},
 };
@@ -1267,6 +1320,7 @@ int kai_ai_agent_by_name(const char *exe) {
     if (!strcmp(b, "claude") || !strcmp(b, "claude.exe")) return KAI_AI_CLAUDE;
     if (!strcmp(b, "codex") || !strncmp(b, "codex-", 6)) return KAI_AI_CODEX;
     if (!strcmp(b, "gemini")) return KAI_AI_GEMINI;
+    if (!strcmp(b, "grok") || !strncmp(b, "grok-", 5)) return KAI_AI_GROK;
     return KAI_AI_NONE;
 }
 
@@ -1420,7 +1474,11 @@ static const struct { const char *path; signed_app app; } WALLET_APPS[] = {
     {"/monero/", {"", "", "/applications/monero*.app"}},
 };
 static const signed_app VSCODE[] = {{"com.microsoft.vscode", "UBF8T346G9", "/applications/visual studio code*.app"}};
-static const signed_app CURSOR[] = {{"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/cursor.app"}};
+static const signed_app CURSOR[] = {{"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/cursor.app"},
+                                    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/grok build.app"},
+                                    {"com.github.electron.helper", "VDXQ22DGB9", "/applications/cursor.app"},
+                                    {"com.github.electron.helper", "VDXQ22DGB9", "/applications/grok build.app"}};
+#define CURSOR_N (sizeof CURSOR / sizeof CURSOR[0])
 static const signed_app JETBRAINS[] = {{"com.jetbrains.", "2ZEFAR8TH3", "/applications/*.app"}};
 static const signed_app CLAUDE_DESKTOP[] = {{"com.anthropic.claudefordesktop", "Q6L2SF6YDW", "/applications/claude.app"}};
 static const signed_app DOCKER_DESKTOP[] = {{"com.docker", "", "/applications/docker.app"}};
@@ -1604,7 +1662,7 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     case KAI_SW_SHELL_HISTORY: return history_owner(home, path, exe, sid, tm, cs_valid, platform);
     case KAI_SW_EDITOR_EXT:
         if (strstr(lp, "/.vscode/extensions")) return signed_app_match(VSCODE, 1, home, exe, sid, tm, cs_valid);
-        if (strstr(lp, "/.cursor/extensions")) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
+        if (strstr(lp, "/.cursor/extensions")) return signed_app_match(CURSOR, CURSOR_N, home, exe, sid, tm, cs_valid);
         return 0;
     case KAI_SW_KAI_STATE:
         return !by_agent && (kai_app(sid, tm, cs_valid) || kai_updated_by_installer(lp, exe, sid, tm, cs_valid, platform));
@@ -1800,13 +1858,16 @@ int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
     int agent = 0;
     if (rel && !strcmp(rel, "library/application support/claude/claude_desktop_config.json"))
         return signed_app_match(CLAUDE_DESKTOP, 1, home, exe, sid, tm, cs_valid);
-    if (rel && (under(rel, ".cursor")) ) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
-    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
+    if (rel && (under(rel, ".cursor")) ) return signed_app_match(CURSOR, CURSOR_N, home, exe, sid, tm, cs_valid);
+    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return signed_app_match(CURSOR, CURSOR_N, home, exe, sid, tm, cs_valid);
     if (rel && (under(rel, ".claude") || !strcmp(rel, ".claude.json"))) agent = KAI_AI_CLAUDE;
     else if (rel && under(rel, ".codex")) agent = KAI_AI_CODEX;
     else if (rel && under(rel, ".gemini")) agent = KAI_AI_GEMINI;
+    else if (rel && under(rel, ".grok")) agent = KAI_AI_GROK;
     else if (under(lp, "/etc/codex") || under(lp, "/private/etc/codex")) agent = KAI_AI_CODEX;
-    else if (!strcmp(b, ".mcp.json") || (parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0))
+    else if (!strcmp(b, ".mcp.json"))   /* a project's: any agent Kai can verify */
+        return kai_sw_login_owner(home, exe, sid, tm, cs_valid, script) != 0;
+    else if ((parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0))
         agent = KAI_AI_CLAUDE;
     return agent && kai_sw_login_owner(home, exe, sid, tm, cs_valid, script) == agent;
 }
@@ -1857,9 +1918,12 @@ static int read_category(int c) {
 /* An agent's name as the person knows it ("claude" -> "Claude Code"). */
 void kai_agent_display_name(const char *slug, char *out, size_t n) {
     static const struct { const char *slug, *name; } N[] = {
-        {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"cursor", "Cursor"},
-        {"gemini", "Gemini CLI"}, {"opencode", "OpenCode"}, {"openclaw", "OpenClaw"}, {"pi", "Pi"},
-        {"copilot", "GitHub Copilot"}, {"windsurf", "Windsurf"}, {"kiro", "Kiro"}, {"zed", "Zed"},
+        {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"cursor", "Grok Build"},
+        {"grok", "Grok Build"}, {"gemini", "Gemini CLI"}, {"opencode", "OpenCode"}, {"openclaw", "OpenClaw"}, {"pi", "Pi"},
+        {"copilot", "GitHub Copilot"}, {"copilot-cli", "Copilot CLI"}, {"windsurf", "Windsurf"}, {"kiro", "Kiro"},
+        {"zed", "Zed"}, {"aider", "Aider"}, {"goose", "Goose"}, {"cline", "Cline"}, {"cline-cli", "Cline"}, {"roo", "Roo Code"},
+        {"qwen", "Qwen Code"}, {"kilo", "Kilo"}, {"droid", "Droid"}, {"openhands", "OpenHands"}, {"antigravity", "Antigravity"},
+        {"llama.cpp", "llama.cpp"}, {"ollama", "Ollama"}, {"lm-studio", "LM Studio"},
     };
     if (!n) return;
     if (!slug || !*slug || !strcmp(slug, "agent")) { kai_strlcpy(out, "An agent", n); return; }
@@ -1983,7 +2047,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         return d->verdict;
     }
     /* Codex's updater and the shell helpers it runs, in ~/.codex/packages. */
-    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && s->chain_agent == c.ai_agent &&
+    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && (s->chain_agent == c.ai_agent || !c.ai_agent) &&
         (c.helpers == 1 || s->chain_direct))
         return owner_allow(d, "owner");
     /* An agent's own program and a key file it keeps in its own folder. */
@@ -2029,8 +2093,12 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
      * the keys; ssh records new hosts in known_hosts. */
     if (c.category == KAI_SW_SSH_KEY && s->platform_ssh && (op == KAI_SW_OP_READ || c.known_hosts))
         return owner_allow(d, "platform ssh");
-    /* §3B: the agent's own binary (not its children) edits its own settings. */
-    if ((c.category == KAI_SW_AGENT_SETTINGS || c.category == KAI_SW_MCP) && op != KAI_SW_OP_READ && s->exe &&
+    /* §3B: the agent's own binary (not its children) edits its own settings.
+     * 2.0.1: not the hook file that can turn Kai's checks off when that agent
+     * doesn't report its own edits to Kai: the AI's edit and the app's look
+     * the same there. */
+    int blind = c.category == KAI_SW_AGENT_SETTINGS && c.ai_agent == KAI_AI_GROK_APP && !c.helpers;
+    if (!blind && (c.category == KAI_SW_AGENT_SETTINGS || c.category == KAI_SW_MCP) && op != KAI_SW_OP_READ && s->exe &&
         kai_sw_agent_own_binary(home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->script))
         return owner_allow(d, "owner");
     /* §3A: the file's owning tool reads (and writes) it, even for an agent. */

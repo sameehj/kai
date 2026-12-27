@@ -38,7 +38,7 @@ let damaged = #"""
 do {
     let s = try SessionSnapshot.decode(Data(damaged.utf8))
     check(s.sessions.map(\.id) == ["a", "b", "c"], "bad session rows are skipped, the rest kept: \(s.sessions.map(\.id))")
-    check(s.sessions.first?.isWorking == true, "a working Cursor app with no workspaces is working")
+    check(s.sessions.first?.isWorking == true, "a working Grok Build app with no workspaces is working")
     check(s.sessions[1].activity == "unknown" && s.sessions[1].state == "unknown" && !s.sessions[1].isWorking,
           "unknown activity and state read \"unknown\", never working")
     check(s.sessions[1].activeLabel.contains("activity unknown"), "...and say so: \(s.sessions[1].activeLabel)")
@@ -74,8 +74,8 @@ var named = [
     row("c5", "claude", project: "/u/src/api", started: 1_700_003_600),
     row("c6", "claude", project: "/u/src/same"),
     row("c7", "claude", project: "/u/src/same"),
-    row("u1", "cursor", host: "Cursor", ws: []),
-    row("u2", "cursor", host: "Cursor", ws: ["/u/src/kai", "/u/src/web"]),
+    row("u1", "cursor", host: "Grok Build", ws: []),
+    row("u2", "cursor", host: "Grok Build", ws: ["/u/src/kai", "/u/src/web"]),
     row("x1", "codex"),
 ]
 SessionRow.assignNames(&named, topic: { $0.topic })
@@ -87,8 +87,8 @@ check(byId["c4"] != byId["c5"] && byId["c4"]!.hasPrefix("api · started "),
       "same project, no tab: told apart by start time: \(byId["c4"]!), \(byId["c5"]!)")
 check(byId["c6"] != byId["c7"], "identical sessions still get different names: \(byId["c6"]!), \(byId["c7"]!)")
 check(Set(named.map(\.name)).count == named.count, "no two names are the same")
-check(!byId["u1"]!.contains("Cursor"), "a Cursor app with no workspace isn't called \"Cursor\": \(byId["u1"]!)")
-check(byId["u2"] == "kai +1", "a Cursor app named by its workspaces: \(byId["u2"]!)")
+check(!byId["u1"]!.contains("Grok Build"), "a Grok Build app with no workspace isn't called \"Grok Build\": \(byId["u1"]!)")
+check(byId["u2"] == "kai +1", "a Grok Build app named by its workspaces: \(byId["u2"]!)")
 check(!byId["x1"]!.isEmpty && !byId["x1"]!.contains("Codex"), "a session with nothing known still has a name: \(byId["x1"]!)")
 
 print(fails == 0 ? "sessions tests: all passed" : "sessions tests: \(fails) failed")

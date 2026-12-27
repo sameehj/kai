@@ -60,7 +60,7 @@ enum PolicyWords {
             return String(p[..<i]).trimmingCharacters(in: .whitespaces)
         }
         guard let first = names.first else { return "Unknown requester" }
-        let agents: [(String, String)] = [("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor")]
+        let agents: [(String, String)] = [("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Grok Build")]
         let agent = names.dropFirst().lazy.compactMap { n in agents.first { n.lowercased().hasPrefix($0.0) }?.1 }.first
         if first == "Kai" && agent == nil { return "You, in the Kai app" }
         if first == "kai" {

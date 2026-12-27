@@ -7,13 +7,14 @@ import UserNotifications
 import KaiCore
 
 enum Agent: String, CaseIterable, Identifiable {
-    case claude, cursor, codex
+    case claude, cursor, codex, grok
     var id: String { rawValue }
     var title: String {
         switch self {
         case .claude: return "Claude Code"
-        case .cursor: return "Cursor"
+        case .cursor: return "Grok Build"
         case .codex: return "Codex"
+        case .grok: return "Grok Build in Terminal"
         }
     }
 }
@@ -192,6 +193,7 @@ final class AppModel: ObservableObject {
         case .claude: return s.claude
         case .cursor: return s.cursor
         case .codex: return s.codex ?? none // older kai CLIs don't report Codex
+        case .grok: return s.grok ?? none
         }
     }
 
@@ -323,9 +325,10 @@ final class AppModel: ObservableObject {
     var codexNeedsTrust: Bool { AutoConnect.codexNeedsTrust(agentStates.first { $0.key == "codex" }) }
 
     /// Codex "Done": check again whether Codex has called Kai's hook.
+    @Published var codexAnswer: String?
     func recheckCodex() async {
         if let updated = await KaiCLI.decode(KaiStatus.self, ["status", "--json"]) { status = updated }
-        if codexNeedsTrust { notice = "Kai hasn't seen Codex use its hook yet. Run /hooks in Codex, then any command." }
+        codexAnswer = AutoConnect.codexDone(trust: status?.codex?.trust, lastHook: status?.codex?.lastHook)
     }
 
     /// After Kai is updated, re-run setup for every agent that's turned on, so

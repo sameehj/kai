@@ -7,6 +7,7 @@
 #include "cJSON.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <string.h>
 #include <strings.h>
 
@@ -216,4 +217,35 @@ int kai_mcp_agent_settings(const char *home, const char *path) {
         if (l > e && !strcasecmp(path + l - e, ENDS[i])) return 2;
     }
     return 0;
+}
+
+static int kai_codex_handler(const cJSON *h) {
+    const char *c = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "command"));
+    return c && strstr(c, " hook codex");
+}
+
+/* Codex keeps the trust in config.toml, under "<hooks.json>:<event>:<group>:
+ * <place>". Read only: Kai never writes it. */
+int kai_codex_trust_in(const char *hooks, const char *hooks_path, const char *config) {
+    cJSON *root = hooks ? cJSON_Parse(hooks) : NULL;
+    const cJSON *list = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root, "hooks"), "PreToolUse"), *g, *h;
+    int gi = 0, hi = 0, found = 0;
+    cJSON_ArrayForEach(g, list) {
+        hi = 0;
+        cJSON_ArrayForEach(h, cJSON_GetObjectItemCaseSensitive(g, "hooks")) {
+            if (kai_codex_handler(h)) { found = 1; break; }
+            hi++;
+        }
+        if (found) break;
+        gi++;
+    }
+    cJSON_Delete(root);
+    if (!found) return KAI_CODEX_NO_HOOKS;
+    char key[PATH_MAX + 64];
+    snprintf(key, sizeof key, "%s:pre_tool_use:%d:%d", hooks_path ? hooks_path : "", gi, hi);
+    for (const char *p = config ? strstr(config, key) : NULL; p; p = strstr(p + 1, key)) {
+        const char *next = strstr(p, "\n["), *t = strstr(p, "trusted_hash");
+        if (t && (!next || t < next)) return KAI_CODEX_WAITING;   /* trusted; whether it ran is hookseen's to say */
+    }
+    return KAI_CODEX_REVIEW;
 }

@@ -84,7 +84,7 @@ static int internet_opted_in(void) {
 
 /* Spec v2.1 A.1: the security contract, word for word wherever it's shown. */
 static const char *CONTRACT =
-    "Kai checks supported actions inside Claude Code, Codex and Cursor before they run. It is an extra "
+    "Kai checks supported actions inside Claude Code, Codex and Grok Build before they run. It is an extra "
     "safety layer, not isolation or OS-level enforcement: hooks run with your permissions, cover only the actions "
     "each agent reports to them, and a program the agent runs can get around them. Codex runs hooks only after "
     "you trust them.";
@@ -221,15 +221,16 @@ int kai_cmd_status_text(void) {
     agent_state agents[] = {
         {"Claude Code", "claude", "~/.claude/settings.json", 0, 0, 0, 0, ""},
         {"Codex", "codex", codex, 0, 0, 0, 0, ""},
-        {"Cursor", "cursor", "~/.cursor/hooks.json", 0, 0, 0, 0, ""},
+        {"Grok Build", "cursor", "~/.cursor/hooks.json", 0, 0, 0, 0, ""},
+        {"Grok Build in Terminal", "grok", KAI_GROK_HOOKS, 0, 0, 0, 0, ""},
     };
-    int words[3], installed = 0, checking = 0, any_on = 0;
+    int words[4], installed = 0, checking = 0, any_on = 0;
     /* measure first, headline after */
     char *buf = NULL; size_t blen = 0;
     FILE *mem = open_memstream(&buf, &blen);
     FILE *saved = stdout;
     if (mem) stdout = mem;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         words[i] = agent_report(&agents[i]);
         if (words[i] >= 0) installed++;
         if (words[i] == 2) checking++;
@@ -317,7 +318,7 @@ int kai_cmd_status_text(void) {
  * measured, never "none". */
 static const struct { const char *bundle, *name; } HOST_APPS[] = {
     {"com.apple.Terminal", "Terminal"}, {"com.googlecode.iterm2", "iTerm"},
-    {"com.todesktop.230313mzl4w4u92", "Cursor"}, {"com.openai.codex", "Codex"},
+    {"com.todesktop.230313mzl4w4u92", "Grok Build"}, {"com.openai.codex", "Codex"},
     {"com.microsoft.VSCode", "VS Code"}, {"dev.warp.Warp-Stable", "Warp"},
     {"com.mitchellh.ghostty", "Ghostty"}, {"com.anthropic.claudefordesktop", "Claude"},
 };
@@ -369,7 +370,7 @@ static void privacy_report(void) {
                "Privacy & Security (Screen Recording, Microphone, Camera, Accessibility).\n");
         return;
     }
-    if (!any) printf("  ✓ none of Terminal, iTerm, Cursor, Codex, VS Code, Warp, Ghostty, Claude holds them%s\n",
+    if (!any) printf("  ✓ none of Terminal, iTerm, Grok Build, Codex, VS Code, Warp, Ghostty, Claude holds them%s\n",
                      mine && sys ? "" : " (partly measured)");
     if (!mine) printf("  · Microphone and Camera: not measured (your privacy database isn't readable here)\n");
     if (!sys) printf("  · Screen Recording and Accessibility: not measured (the system privacy database needs Full "
@@ -434,7 +435,8 @@ int kai_cmd_doctor(void) {
     agent_state agents[] = {
         {"Claude Code", "claude", "~/.claude/settings.json", 0, 0, 0, 0, ""},
         {"Codex", "codex", codex, 0, 0, 0, 0, ""},
-        {"Cursor", "cursor", "~/.cursor/hooks.json", 0, 0, 0, 0, ""},
+        {"Grok Build", "cursor", "~/.cursor/hooks.json", 0, 0, 0, 0, ""},
+        {"Grok Build in Terminal", "grok", KAI_GROK_HOOKS, 0, 0, 0, 0, ""},
     };
     for (size_t i = 0; i < sizeof agents / sizeof agents[0]; i++) {
         agent_state *a = &agents[i];

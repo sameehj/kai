@@ -86,7 +86,7 @@ struct PendingRequest: Decodable, Identifiable {
         switch agent {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         default: return agent.prefix(1).uppercased() + agent.dropFirst()
         }
     }
@@ -1291,7 +1291,7 @@ struct DecisionRule: Decodable, Identifiable {
         switch agent {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         default: return agent.prefix(1).uppercased() + agent.dropFirst()
         }
     }

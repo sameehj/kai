@@ -22,7 +22,7 @@ func row(_ label: String) -> LiveCoverage.Row? { rows.first { $0.label == label 
 check(row("Claude Code")?.state == "Checking" && row("Claude Code")?.tone == .checking,
       "an agent whose hook self-test passes: Checking, green")
 check(row("Codex")?.state == "Unhealthy" && row("Codex")?.tone == .problem, "a failing hook: Unhealthy, red (a real problem)")
-check(row("Cursor")?.state == "Not installed" && row("Cursor")?.tone == .off, "hooks missing on a detected agent: Not installed, grey")
+check(row("Grok Build")?.state == "Not installed" && row("Grok Build")?.tone == .off, "hooks missing on a detected agent: Not installed, grey")
 check(row("Gemini") == nil && row("Aider") == nil, "agents not on this Mac aren't listed")
 check(LiveCoverage.others(agents: agents) == ["Gemini", "Aider"], "...they're the 'Other supported agents' (Settings only)")
 check(row("Internet")?.state == "Watching, not blocking" && row("Internet")?.tone == .watching,
@@ -62,7 +62,7 @@ check(hl(ok2).words == "Checking" && hl(ok2).tone == .checking, "every agent fou
 check(hl(ok2).detail == "Claude Code, Codex", "...naming the agents checked")
 let part = [agent("claude", "installed"), agent("cursor", "missing")]
 check(hl(part).words == "Partly checking" && hl(part).tone == .partial, "an agent without hooks: Partly checking, amber")
-check(hl(part).detail == "Not checked: Cursor", "...naming what isn't checked")
+check(hl(part).detail == "Not checked: Grok Build", "...naming what isn't checked")
 check(hl(ok2, sessions: 1).words == "Partly checking", "a paused session: Partly checking")
 check(hl(ok2, warn: true).words == "Partly checking", "a check set to warn: Partly checking")
 check(hl([agent("cursor", "missing")]).words == "Not checking" && hl([agent("cursor", "missing")]).tone == .off,
@@ -81,7 +81,7 @@ broken.detail = "Kai's program is missing (/usr/local/bin/kai): Kai's checks are
 var fine = AgentRow(name: "codex"); fine.hooks = "installed"
 var odd = AgentRow(name: "cursor"); odd.hooks = "failing"; odd.detail = "Kai's hook didn't block a test request (exit 1)"
 let banners = LiveCoverage.blocked(agents: [broken, fine, odd])
-check(banners.map(\.agent) == ["Claude Code", "Cursor"], "every agent whose checks can't run gets a banner (\(banners.map(\.agent)))")
+check(banners.map(\.agent) == ["Claude Code", "Grok Build"], "every agent whose checks can't run gets a banner (\(banners.map(\.agent)))")
 check(banners.first?.title == "Kai's checks are off for Claude Code", "the banner names the agent and the cause")
 check(banners.first?.actions == ["Repair", "Turn off checks for Claude Code"], "...with Repair and Turn off checks")
 check(LiveCoverage.blocked(agents: [fine]).isEmpty, "healthy agents: no banner")

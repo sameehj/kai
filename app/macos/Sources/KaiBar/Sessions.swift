@@ -211,7 +211,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
         switch agent {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         case "gemini": return "Gemini CLI"
         default: return agent.prefix(1).uppercased() + agent.dropFirst()
         }

@@ -69,6 +69,23 @@ static void read_team(int pid, char *team, size_t teamlen) {
     CFRelease(cfpid);
 }
 
+static const char *exe_base(const char *exe);
+
+/* opt and a placeholder value, before argv[at] */
+static void insert_option(kai_proc *pr, int at, const char *opt) {
+    int had = pr->argc;
+    int flag = !strcmp(opt, "--agent");
+    push_arg(pr, opt, strlen(opt));
+    if (!flag) push_arg(pr, "set", 3);
+    int add = pr->argc - had;
+    if (at > had) at = had;
+    for (int k = 0; k < add; k++) {
+        char *v = pr->argv[had + k];
+        for (int i = had + k; i > at + k; i--) pr->argv[i] = pr->argv[i - 1];
+        pr->argv[at + k] = v;
+    }
+}
+
 static int proc_read_impl(int pid, kai_proc *out, int want_team) {
     memset(out, 0, sizeof *out);
     out->pid = pid;
@@ -92,6 +109,20 @@ static int proc_read_impl(int pid, kai_proc *out, int want_team) {
                 size_t n = strnlen(p, (size_t)(end - p));
                 push_arg(out, p, n);
                 p += n + 1;
+            }
+            /* 2.0.1: llama-server also takes its options from LLAMA_ARG_*:
+             * first here, so an option on the command line still wins. Names
+             * of other variables are skipped, their values never kept. */
+            if (!strncmp(exe_base(out->exe), "llama", 5) && out->argc > 0) {
+                int at = !strcmp(exe_base(out->exe), "llama") ? 2 : 1;
+                while (p < end) {
+                    size_t n = strnlen(p, (size_t)(end - p));
+                    char kv[80];
+                    snprintf(kv, sizeof kv, "%.*s", (int)(n < sizeof kv - 1 ? n : sizeof kv - 1), p);
+                    const char *opt = n ? kai_llama_env_option(kv) : NULL;
+                    if (opt) insert_option(out, at, opt);
+                    p += n + 1;
+                }
             }
         }
         free(buf);
@@ -247,6 +278,69 @@ int kai_audit_token_identity(const void *tokbytes, size_t toklen, char *team, si
 
 #endif
 
+static const char *exe_base(const char *exe) {
+    const char *b = exe ? strrchr(exe, '/') : NULL;
+    return b ? b + 1 : exe ? exe : "";
+}
+
+/* 2.0.1: a model server that may run commands on this Mac. llama.cpp's
+ * llama-server does with --tools, --agent, or MCP servers (options or
+ * LLAMA_ARG_* settings, which proc_read turns into options); `ollama run` does
+ * with its experimental agent. Without them they only answer questions. */
+int kai_model_server_tools(const char *exe, const char *const *argv, int argc) {
+    const char *b = exe_base(exe);
+    if (!strcmp(b, "ollama")) {
+        for (int i = 1; argv && i < argc; i++)
+            if (argv[i] && (!strncmp(argv[i], "--experimental", 14) || !strcmp(argv[i], "agent"))) return 1;
+        return 0;
+    }
+    int first = 1;
+    if (!strcmp(b, "llama")) {   /* the all-in-one program: llama serve ... */
+        if (argc < 2 || !argv || !argv[1] || (strcmp(argv[1], "serve") && strcmp(argv[1], "server"))) return 0;
+        first = 2;
+    } else if (strncmp(b, "llama-server", 12)) return 0;
+    int tools = 0, agent = 0, mcp = 0;
+    for (int i = first; argv && i < argc; i++) {
+        const char *a = argv[i];
+        if (!a) continue;
+        const char *v = i + 1 < argc && argv[i + 1] ? argv[i + 1] : "";
+        if (!strcmp(a, "--tools")) { tools = *v && strcmp(v, "none"); i++; }
+        else if (!strcmp(a, "--agent") || !strcmp(a, "-ag")) agent = 1;
+        else if (!strcmp(a, "--no-agent") || !strcmp(a, "-no-ag")) agent = 0;
+        else if (!strcmp(a, "--mcp-servers-config") || !strcmp(a, "--mcp-servers-json")) { if (*v) mcp = 1; i++; }
+    }
+    return tools || agent || mcp;
+}
+
+/* The option a LLAMA_ARG_* setting stands for, NULL for others. env: "NAME=value". */
+const char *kai_llama_env_option(const char *env) {
+    static const struct { const char *var, *opt; int flag; } E[] = {
+        {"LLAMA_ARG_TOOLS=", "--tools", 0}, {"LLAMA_ARG_AGENT=", "--agent", 1},
+        {"LLAMA_ARG_MCP_SERVERS_CONFIG=", "--mcp-servers-config", 0},
+        {"LLAMA_ARG_MCP_SERVERS_JSON=", "--mcp-servers-json", 0},
+    };
+    for (size_t i = 0; env && i < sizeof E / sizeof E[0]; i++) {
+        size_t l = strlen(E[i].var);
+        if (strncmp(env, E[i].var, l) || !env[l]) continue;
+        const char *v = env + l;
+        if (E[i].flag && (!strcmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "off") || !strcasecmp(v, "disabled")))
+            return NULL;
+        return E[i].opt;
+    }
+    return NULL;
+}
+
+/* "cmd": the program itself, the name it was started as, or the script an
+ * interpreter runs. Never a later argument (`ls /usr/local/bin/pi`). */
+static int cmd_match(const char *pat, const char *exe, const char *const *argv, int argc) {
+    if (exe && *exe && fnmatch(pat, exe, 0) == 0) return 1;
+    if (!argv || argc < 1) return 0;
+    const char *b = exe_base(exe);
+    if (strncmp(b, "node", 4) && strncmp(b, "bun", 3) && strncmp(b, "deno", 4) && strncasecmp(b, "python", 6)) return 0;
+    const char *s = kai_node_script_arg(argv, argc);
+    return s && fnmatch(pat, s, 0) == 0;
+}
+
 int kai_agent_match(const kai_policy *p, const char *exe, const char *const *argv,
                     int argc, const char *team, char *name, size_t namelen) {
     if (name && namelen) name[0] = '\0';
@@ -261,6 +355,13 @@ int kai_agent_match(const kai_policy *p, const char *exe, const char *const *arg
         } else if (strcmp(kind, "arg") == 0) {
             for (int a = 0; a < argc && !hit; a++)
                 hit = argv[a] && fnmatch(pat, argv[a], 0) == 0;
+        } else if (strcmp(kind, "cmd") == 0) {
+            hit = cmd_match(pat, exe, argv, argc);
+        } else if (strcmp(kind, "tools") == 0) {
+            const char *b = exe_base(exe);
+            hit = (!strncmp(b, pat, strlen(pat)) || (!strcmp(pat, "llama-server") && !strcmp(b, "llama"))) &&
+                  kai_model_server_tools(exe, argv, argc);
+            for (int k = 0; hit && k < p->nnot_agent; k++) hit = strcmp(p->not_agent[k], exe) != 0;
         }
         if (hit) {
             if (name) kai_strlcpy(name, p->agents[i].name, namelen);
@@ -302,7 +403,7 @@ int kai_never_agent_parent(const char *exe) {
     if (base_is(exe, SHELLS) || base_is(exe, OTHERS)) return 1;
     /* any app bundle's helper of an editor or terminal */
     static const char *const BUNDLES[] = {"/Terminal.app/", "/iTerm.app/", "/Warp.app/", "/Ghostty.app/", "/kitty.app/",
-                                          "/Alacritty.app/", "/WezTerm.app/", "/Visual Studio Code.app/", "/Cursor.app/",
+                                          "/Alacritty.app/", "/WezTerm.app/", "/Visual Studio Code.app/", "/Cursor.app/", "/Grok Build.app/",
                                           "/Windsurf.app/", "/Zed.app/", "/Xcode.app/", "/Nova.app/", "/BBEdit.app/",
                                           "/Sublime Text.app/", "/IntelliJ IDEA", "/PyCharm", "/WebStorm", "/GoLand",
                                           "/Finder.app/", NULL};
@@ -318,6 +419,8 @@ int kai_agent_tag_of(const char *const *names, int n, const char *ai_agent, char
          * and their whole terminal would become an agent). */
         {"AI_AGENT", ""}, {"CLAUDECODE", "claude"}, {"CURSOR_AGENT", "cursor"},
         {"GEMINI_CLI", "gemini"}, {"OPENCODE", "opencode"},
+        /* 2.0.1: extensions inside an editor: set in the terminals they open */
+        {"CLINE_ACTIVE", "cline"}, {"ROO_ACTIVE", "roo"}, {"QWEN_CODE", "qwen"},
     };
     int tagged = 0;
     const char *who = NULL;
@@ -575,7 +678,7 @@ int kai_proc_script_path(int pid, const char *exe, char *out, size_t n) {
  * daemon/supervisor and nested agents are not counted as interactive sessions. */
 static const struct { const char *mark, *name; } HOST_APPS[] = {
     {"/Terminal.app/", "Terminal"}, {"/iTerm.app/", "iTerm"},
-    {"/Cursor.app/", "Cursor"}, {"/Visual Studio Code.app/", "VS Code"},
+    {"/Cursor.app/", "Grok Build"}, {"/Grok Build.app/", "Grok Build"}, {"/Visual Studio Code.app/", "VS Code"},
     {"/WezTerm.app/", "WezTerm"}, {"/Alacritty.app/", "Alacritty"},
     {"/kitty.app/", "kitty"}, {"/Warp.app/", "Warp"}, {"/Ghostty.app/", "Ghostty"},
 };
@@ -691,8 +794,7 @@ int kai_sessions_scan(const kai_policy *p, kai_session **out, int *n) {
                 if (!dup) kai_strlcpy(ws[nws], cwd, sizeof ws[0]), nws++;
             }
             char hostname[64];
-            kai_strlcpy(hostname, tab[i].name, sizeof hostname);
-            if (hostname[0] >= 'a' && hostname[0] <= 'z') hostname[0] -= 32;  /* "cursor" -> "Cursor" */
+            kai_agent_display_name(tab[i].name, hostname, sizeof hostname);
             int emit_n = nws > 0 ? nws : 1;
             for (int w = 0; w < emit_n; w++) {
                 kai_session s;

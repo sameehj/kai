@@ -766,7 +766,7 @@ static int under_agent(void) {
 static const char *agent_title(const char *a) {
     if (!strcmp(a, "claude")) return "Claude Code";
     if (!strcmp(a, "codex")) return "Codex";
-    if (!strcmp(a, "cursor")) return "Cursor";
+    if (!strcmp(a, "cursor") || !strcmp(a, "grok")) return "Grok Build";
     if (!strcmp(a, "*")) return "every agent";
     return a;
 }
@@ -810,15 +810,15 @@ static void shorten(const char *path, char *out, size_t n) {
 /* Which agents a grant can apply to, from the coverage matrix. NULL = fine,
  * else why not. */
 static const char *agent_supports(const char *op, int write, const char *agent) {
-    if (!agent || (strcmp(agent, "claude") && strcmp(agent, "codex") && strcmp(agent, "cursor")))
-        return "--agent takes claude, codex or cursor";
+    if (!agent || (strcmp(agent, "claude") && strcmp(agent, "codex") && strcmp(agent, "cursor") && strcmp(agent, "grok")))
+        return "--agent takes claude, codex, cursor (Grok Build) or grok (Grok Build in Terminal)";
     if (!strcmp(op, "file")) {
         if (!strcmp(agent, "codex")) return "Codex has no file tool that reports to Kai (its file access goes through shell commands)";
-        if (write && !strcmp(agent, "cursor")) return "Cursor doesn't report file writes to Kai";
+        if (write && !strcmp(agent, "cursor")) return "Grok Build doesn't report file writes to Kai";
     }
     if (!strcmp(op, "fetch") && strcmp(agent, "claude")) return "only Claude Code reports its web fetches to Kai";
     if (!strcmp(op, "mcp") && !strcmp(agent, "cursor"))
-        return "Cursor's MCP calls are only checked for secrets in their arguments; there's nothing to allow";
+        return "Grok Build's MCP calls are only checked for secrets in their arguments; there's nothing to allow";
     return NULL;
 }
 

@@ -107,7 +107,7 @@ enum ActivityFeed {
     static func agentTitle(_ key: String) -> String {
         switch key {
         case "claude": return "Claude Code"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         case "codex": return "Codex"
         case "gemini": return "Gemini CLI"
         default: return key.isEmpty ? "Unknown agent" : key.capitalized

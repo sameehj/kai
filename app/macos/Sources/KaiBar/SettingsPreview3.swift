@@ -271,7 +271,7 @@ struct AddAgentCard: View {
                     Button(open ? "Hide" : "Add agent…") { withAnimation { open.toggle() } }.buttonStyle(GhostButtonStyle())
                 }
                 if open {
-                    Text("Kai connects Claude Code, Cursor and Codex by itself when it finds them. Other agents "
+                    Text("Kai connects Claude Code, Grok Build and Codex by itself when it finds them. Other agents "
                          + "need no setup: Kai protects your files from the ones it recognizes. To also hide .env values "
                          + "from one that runs in a terminal, run it with:")
                         .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)

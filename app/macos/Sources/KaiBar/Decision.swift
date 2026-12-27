@@ -227,7 +227,7 @@ struct AgentReachView: View {
     @State private var open: String?
 
     private var title: String {
-        switch agent { case "claude": "Claude Code"; case "codex": "Codex"; case "cursor": "Cursor"; default: agent }
+        switch agent { case "claude": "Claude Code"; case "codex": "Codex"; case "cursor": "Grok Build"; default: agent }
     }
     private var allowedRules: [DecisionRule] { grants.rules.filter { $0.isAllow && $0.agent == agent } }
     private var keptBlocked: [DecisionRule] { grants.rules.filter { !$0.isAllow && $0.agent == agent } }
@@ -245,7 +245,7 @@ struct AgentReachView: View {
                 // Spec v2.1 B.4: no fixed category switches.
                 DisclosureGroup("\(title)'s own model and sign-in connections are allowed so it can work. Everything else is asked about.") {
                     Text("Allowed by \(title)'s profile: this Mac (loopback only) and its model and sign-in hosts"
-                         + (agent == "cursor" ? ", including Cursor's sign-in hosts" : "")
+                         + (agent == "cursor" ? ", including Grok Build's sign-in hosts" : "")
                          + ". Data sent to them isn't inspected by the Internet wall. Anything else, such as GitHub "
                          + "or a package registry, gets a card the first time, and you choose for that exact host.")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)

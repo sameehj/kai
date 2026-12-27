@@ -151,7 +151,7 @@ enum ScreenshotRenderer {
          {"id":"fx-acme","agent":"claude","project":"\(acme)","tty":"ttys002","started_utc":\(t - 5280),"last_active_utc":\(t - 8),"activity":"working","kind":"session","state":"active","activity_keys":["fx-k-acme"]},
          {"id":"fx-api","agent":"claude","project":"\(api)","tty":"ttys004","started_utc":\(t - 2700),"last_active_utc":\(t - 40),"activity":"working","kind":"session","state":"active","activity_keys":["fx-k-api"]},
          {"id":"fx-api-mcp","agent":"claude","project":"\(api)","started_utc":\(t - 2650),"last_active_utc":\(t - 40),"activity":"working","kind":"background service","state":"active","activity_keys":["fx-k-api-mcp"]},
-         {"id":"fx-cursor","agent":"cursor","host_app":"Cursor","started_utc":\(t - 4800),"last_active_utc":\(t - 1080),"activity":"idle","kind":"session","state":"active","workspaces":[{"path":"\(docs)","last_active_utc":\(t - 1080),"activity":"idle"}],"activity_keys":["fx-k-cursor"]}
+         {"id":"fx-cursor","agent":"cursor","host_app":"Grok Build","started_utc":\(t - 4800),"last_active_utc":\(t - 1080),"activity":"idle","kind":"session","state":"active","workspaces":[{"path":"\(docs)","last_active_utc":\(t - 1080),"activity":"idle"}],"activity_keys":["fx-k-cursor"]}
         ],"agents":[]}
         """.utf8)).sessions) ?? []
         var agents: [AgentRow] = []
@@ -229,7 +229,7 @@ enum ScreenshotRenderer {
             files: .running(level: 2), internet: .running(level: 1),
             agents: [AgentReading(name: "claude", title: "Claude Code", connected: true),
                      AgentReading(name: "codex", title: "Codex", connected: true),
-                     AgentReading(name: "cursor", title: "Cursor", connected: true)],
+                     AgentReading(name: "cursor", title: "Grok Build", connected: true)],
             valuesHidden: 14, stopped: 2)
         AnsweredProgramsSection.fixture = [
             AnsweredProgram(path: "/Applications/Example Assistant.app", name: "Example Assistant", answer: "agent", ts: Double(t - 3600)),

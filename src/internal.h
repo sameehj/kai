@@ -169,6 +169,8 @@ struct kai_policy {
         char *pattern;
     } agents[KAI_MAX_LIST];
     int nagents;
+    char *not_agent[16];   /* not_agent <program>: model servers only */
+    int nnot_agent;
     /* MCP tool policy: server + tool ("*" = any tool on that server) -> action.
      * Matched most-specific first; no match = ask (a decision card). */
     struct {
