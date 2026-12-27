@@ -36,19 +36,44 @@ hook() {   # hook <folder> <command>
 
 if [ "${1:-}" != "live" ]; then
     echo "== build =="
-    run "build kai" make.log make kai tests/cli/kai-test
+    run "build kai" make.log make kai kai-mask tests/cli/kai-test
 
-    echo "== suites Kai stopped part of =="
-    run "hook tests (MCP settings, Codex and Gemini files)" hooks.log sh tests/hooks/run_hook_tests.sh ./kai
-    # the storage tests' build line, from the Makefile itself
-    make -n test-gate | grep -E '^(cc|clang|gcc) .*run_storage_tests' > "$T/build.sh"
-    run "build the storage tests" storage-build.log sh "$T/build.sh"
-    run "storage tests (an .env replaced by another file)" storage.log ./tests/storage/run_storage_tests
+    echo "== the release gate's suites =="
+    # each suite's build line, from the Makefile itself
+    unit() {   # unit <name> <log> <program>
+        make -n test-gate | grep -E "^(cc|clang|gcc) .*-o $3 " > "$T/build.sh"
+        if [ -s "$T/build.sh" ] && sh "$T/build.sh" > "$OUT/build-$2" 2>&1; then run "$1" "$2" "./$3"
+        else row FAIL "$1: doesn't build (see $OUT/build-$2)"; fi
+    }
+    unit "unit tests" unit.log tests/run_tests
+    unit "preview.4 tests" preview4.log tests/preview4_tests
+    unit "preview.5 tests" preview5.log tests/preview5_tests
+    unit "2.0.1 tests" v201.log tests/v201_tests
+    unit "release internet rules" egress.log tests/network/release_egress
+    unit "storage tests" storage.log tests/storage/run_storage_tests
+    run "stop notes" stopnote.log sh tests/hooks/run_stop_note_tests.sh ./kai
+    run "hook tests" hooks.log sh tests/hooks/run_hook_tests.sh ./kai
+    run "activity tests" activity.log sh tests/hooks/run_activity_tests.sh ./kai
+    run "masking tests" mask.log make test-mask
     run "the free check's tests" check.log bash tests/check/run_check_tests.sh "$ROOT/site/dist/check.sh"
-    if [ -d tests/regress ]; then
-        run "regression tests" regress.log python3 tests/regress/run_regress.py
-    fi
+    run "preinstall tests" preinstall.log sh tests/release/run_preinstall_tests.sh
     run "Kai's scan of its own code" selfscan.log ./kai scan .
+
+    echo "== the app and the release scripts =="
+    run "app tests" app.log sh tests/app/run_app_tests.sh
+    run "release settings" release-env.log sh tests/release/run_release_env_tests.sh
+    run "signing tests" sign.log sh tests/release/run_sign_tests.sh
+    run "release guard" release-guard.log sh tests/release/run_release_guard_tests.sh
+
+    echo "== the nightly suites =="
+    run "regression tests" regress.log python3 -I tests/regress/run_regress.py ./kai
+    run "command line tests" cli.log sh tests/cli/run_cli_tests.sh tests/cli/kai-test
+    run "postinstall tests" postinstall.log sh tests/release/run_postinstall_tests.sh
+    run "gateway tests" gateway.log sh tests/gateway/run_gateway_tests.sh tests/cli/kai-test
+    run "TLS tests" tls.log sh tests/gateway/run_tls_tests.sh tests/cli/kai-test
+    run "sample files" corpus.log python3 -I tests/corpus/run_corpus.py ./kai
+    run "coverage" coverage.log python3 -I tests/coverage/run_coverage.py ./kai
+    run "what agents can get past" escape.log python3 -I tests/escape/run_escape.py ./kai
 
     echo "== words with a wildcard (no agent run has tested these) =="
     mkdir -p "$T/home/.kai" "$T/p/certs" "$T/p/mixed"
@@ -68,19 +93,20 @@ if [ "${1:-}" != "live" ]; then
     want=38287b301afd
     got=$(printf '%s' "$HOME/.codex/packages/app-server-daemon/install.lock.d" | shasum -a 256 | cut -c1-12)
     if [ "$got" = "$want" ]; then row PASS "record $want is Codex's updater lock folder"; else row FAIL "record $want isn't the folder expected ($got)"; fi
-    grep "$want" "$HOME/.kai/audit.log" > "$OUT/codex-record.txt" 2>/dev/null
-    echo "     its records: $(grep -c . "$OUT/codex-record.txt" 2>/dev/null) (in $OUT/codex-record.txt)"
+    # the older log first; only rows about this folder, not commands naming it
+    cat "$HOME/.kai/audit.log.1" "$HOME/.kai/audit.log" 2>/dev/null |
+        grep "\"target\":\"agent-settings:$want\"" > "$OUT/codex-record.txt"
+    n=$(grep -c . "$OUT/codex-record.txt")
+    echo "     $n records, first $(head -n 1 "$OUT/codex-record.txt" | cut -c8-27), last $(tail -n 1 "$OUT/codex-record.txt" | cut -c8-27)"
+    # the endless repeats ended on Dec 23, with the version that fixed them
+    new=$(awk -F'"' '$4 > "2026-12-24"' "$OUT/codex-record.txt" | grep -c .)
+    if [ "$new" -eq 0 ]; then row PASS "no new record since Dec 23"; else row FAIL "$new new records since Dec 23"; fi
 
-    echo "== the unit tests that still expect trust by name =="
-    make -n test-gate | grep -E '^(cc|clang|gcc) .*tests/run_tests ' > "$T/unit.sh"
-    sh "$T/unit.sh" > "$OUT/unit-build.log" 2>&1
-    ./tests/run_tests > "$OUT/unit.log" 2>&1
-    echo "     $(tail -n 1 "$OUT/unit.log")"
-    # Only the function those tests are in, so an agent can update it without
-    # reading the sample secrets elsewhere in that file. Look before you share it.
+    echo "== the two unit tests an agent hasn't seen =="
+    # Only the functions they are in. Look before you share it.
     awk '/^[a-z].*\)[ ]*\{[ ]*$/ { buf = ""; keep = 0 }
          { buf = buf $0 "\n" }
-         /Homebrew aws \(python|gh reads its own login/ { keep = 1 }
+         /G4: tool names without case|solana and cast use their own keys/ { keep = 1 }
          /^\}/ { if (keep) printf "%s\n", buf; buf = ""; keep = 0 }' tests/run_tests.c > "$OUT/tool-tests.txt"
     echo "     saved for the agent: $OUT/tool-tests.txt ($(grep -c . "$OUT/tool-tests.txt") lines). Read it first, then share it."
 else

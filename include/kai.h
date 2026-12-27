@@ -1165,6 +1165,9 @@ void kai_report_plain(const kai_report *rep, char *out, size_t outlen);
 /* 1 if the scan found a known token format, a private key or a user rule,
  * not only a generic key=value guess (password_assign, generic_secret_assign). */
 int kai_report_high_confidence(const kai_report *rep);
+/* 1 if it found a value in a field named as a password. Still a guess, but a
+ * prompt with one shows the user a warning; the vaguer names don't. */
+int kai_report_password_guess(const kai_report *rep);
 /* S7: 1 only if text holds real private-key material: a BEGIN/END pair with a
  * private-key label and a base64 body (>= 120 chars) that decodes to a key
  * (DER SEQUENCE, openssh-key-v1, or a PGP block). A header, footer, regex or

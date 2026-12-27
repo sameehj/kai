@@ -295,6 +295,11 @@ P_GEN='{"hook_event_name":"UserPromptSubmit","session_id":"C5","prompt":"use api
 # or warned about; only known token formats and private keys block a prompt.
 refute "claude prompt with only a password-like value: no warning (recorded only)" claude "$P_GEN" 'Prompt sent with a warning'
 refute "...not blocked" claude "$P_GEN" '"decision":"block"'
+# 2.0.1: a field named as a password does show the warning (lost in 2.0.0).
+P_PW='{"hook_event_name":"UserPromptSubmit","session_id":"C5","prompt":"log in with '"passw""ord"'=KAIFAKE7xQ2z"}'
+expect "claude prompt with a named password: sent with a warning" claude "$P_PW" 'Prompt sent with a warning: it may contain a password.'
+refute "...and not blocked" claude "$P_PW" '"decision":"block"'
+refute "codex prompt with a named password: not blocked" codex "$P_PW" '"decision":"block"'
 refute "claude prompt warning has no rule id" claude "$P_GEN" 'generic_secret_assign'
 refute "claude prompt warning has no (redact)" claude "$P_GEN" '(redact)'
 refute "codex prompt with only a password-like value: not blocked" codex "$P_GEN" '"decision":"block"'

@@ -804,6 +804,21 @@ static kai_sw_decision SUBJ(int attribution, const char *exe, const char *sid, c
 #define DENIED(d) ((d).verdict == KAI_SW_DENY)
 #define ALLOWED(d) ((d).verdict == KAI_SW_ALLOW)
 
+/* 2.0.1: a tool is itself by its maker's signature or by the owner's approval,
+ * never by its name or folder. The same unsigned tool, approved: */
+static kai_sw_decision approved_tool(int attr, const char *exe, const char *script, const char *path, int op) {
+    kai_sw_subject s;
+    kai_sw_decision d;
+    memset(&s, 0, sizeof s);
+    memset(&d, 0, sizeof d);
+    s.attribution = attr; s.process = "tool"; s.agent = attr == AG ? "claude" : "";
+    s.exe = exe; s.signing_id = ""; s.team = ""; s.script = script;
+    s.file_key_material = -1; s.tool_approved = 1;
+    kai_sw_decide(&s, SWHOME, path, op, 0, &d);
+    return d;
+}
+#define UNPROVEN(d, how) (DENIED(d) && (d).needs_tool == (how) && !strcmp((d).reason, "tool not confirmed"))
+
 static void test_sw_groups_3a(void) {
     printf("storage wall 2.0: §3A read-protected groups, owners, never-protect\n");
     kai_sw_decision d;
@@ -813,9 +828,13 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(AG, "/usr/bin/ssh", "com.apple.ssh", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", RD, 0, -1);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "platform ssh"), "ssh: Apple ssh reads the key");
     d = BREW(AG, "/opt/homebrew/bin/ssh-add", SWHOME "/.ssh/id_rsa", RD);
-    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: Homebrew ssh-add owns the key");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "ssh: Homebrew ssh-add owns the key: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/ssh-add", NULL, SWHOME "/.ssh/id_rsa", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: Homebrew ssh-add owns the key, once you approved it");
     d = BREW(AG, "/usr/local/bin/ssh-keygen", SWHOME "/.ssh/id_new", WR);
-    CHECK(ALLOWED(d), "ssh: ssh-keygen writes a new key");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "ssh: ssh-keygen writes a new key: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/ssh-keygen", NULL, SWHOME "/.ssh/id_new", WR);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: ssh-keygen writes a new key, once you approved it");
     d = BREW(AG, "/usr/local/bin/ssh-keygen", SWHOME "/.ssh/config", WR);
     CHECK(DENIED(d), "ssh: no tool owns ~/.ssh/config writes");
     d = BREW(AG, "/tmp/ssh", SWHOME "/.ssh/id_rsa", RD);
@@ -830,7 +849,9 @@ static void test_sw_groups_3a(void) {
     d = RAWR(IND, SWHOME "/.gnupg/secring.gpg", RD);
     CHECK(DENIED(d) && !strcmp(d.reason, "unattributed"), "gpg: secring denied (unattributed)");
     d = BREW(AG, "/opt/homebrew/bin/gpg-agent", SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
-    CHECK(ALLOWED(d), "gpg: gpg-agent owns it");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "gpg: gpg-agent owns it: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/gpg-agent", NULL, SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "gpg: gpg-agent owns it, once you approved it");
     d = RAWR(AG, SWHOME "/.gnupg/pubring.kbx", RD);
     CHECK(ALLOWED(d) && !d.category, "gpg: public keyring not protected");
     /* Cloud */
@@ -839,20 +860,30 @@ static void test_sw_groups_3a(void) {
           "cloud: raw reader denied, text");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0,
              "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD, 0, -1);
-    CHECK(ALLOWED(d), "cloud: Homebrew aws (python + its script) owns it");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: Homebrew aws (python + its script) owns it: not by name or folder");
+    d = approved_tool(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: Homebrew aws (python + its script) owns it, once you approved it");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0, NULL,
              SWHOME "/.aws/credentials", RD, 0, -1);
     CHECK(DENIED(d), "cloud: aws's own python with -c (no script) is a raw reader");
     d = BREW(AG, "/usr/local/aws-cli/aws", SWHOME "/.aws/sso/cache/abc.json", RD);
-    CHECK(ALLOWED(d), "cloud: pkg-installed aws owns the sso cache");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: pkg-installed aws owns the sso cache: not by name or folder");
+    d = approved_tool(AG, "/usr/local/aws-cli/aws", NULL, SWHOME "/.aws/sso/cache/abc.json", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: pkg-installed aws owns the sso cache, once you approved it");
     d = BREW(AG, "/opt/homebrew/bin/terraform", SWHOME "/.aws/credentials", RD);
-    CHECK(ALLOWED(d), "cloud: terraform reads AWS credentials");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "cloud: terraform reads AWS credentials: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/terraform", NULL, SWHOME "/.aws/credentials", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: terraform reads AWS credentials, once you approved it");
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, SWHOME "/google-cloud-sdk/lib/gcloud.py",
              SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
-    CHECK(ALLOWED(d), "cloud: gcloud (python + google-cloud-sdk) owns its credentials");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: gcloud (python + google-cloud-sdk) owns its credentials: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/python3", SWHOME "/google-cloud-sdk/lib/gcloud.py", SWHOME "/.config/gcloud/credentials.db", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: gcloud (python + google-cloud-sdk) owns its credentials, once you approved it");
     d = SUBJ(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "", "", 0, 0, "azure.cli",
              SWHOME "/.azure/msal_token_cache.json", RD, 0, -1);
-    CHECK(ALLOWED(d), "cloud: python -m azure.cli owns ~/.azure");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "cloud: python -m azure.cli owns ~/.azure: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "azure.cli", SWHOME "/.azure/msal_token_cache.json", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: python -m azure.cli owns ~/.azure, once you approved it");
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, "/work/evil/gcloud.py",
              SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
     CHECK(DENIED(d), "cloud: a project script named like the tool is not the owner");
@@ -868,7 +899,9 @@ static void test_sw_groups_3a(void) {
     CHECK(CAT(SWHOME "/.kube/clusters/prod-config", 0) == KAI_SW_KUBE, "kube: nested *config*");
     CHECK(CAT(SWHOME "/.kube/cache/discovery/x.json", 0) == 0, "kube: cache not protected");
     d = BREW(AG, "/opt/homebrew/bin/kubectl", SWHOME "/.kube/config", RD);
-    CHECK(ALLOWED(d), "kube: kubectl owns it");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "kube: kubectl owns it: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/kubectl", NULL, SWHOME "/.kube/config", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "kube: kubectl owns it, once you approved it");
     d = SUBJ(AG, "/Applications/Docker.app/Contents/MacOS/com.docker.backend", "com.docker.backend", "9BNSXJN65R",
              1, 0, NULL, SWHOME "/.docker/config.json", RD, 0, -1);
     CHECK(ALLOWED(d), "kube: Docker Desktop owns ~/.docker/config.json");
@@ -878,9 +911,13 @@ static void test_sw_groups_3a(void) {
     d = RAWR(AG, SWHOME "/.git-credentials", RD);
     CHECK(DENIED(d) && d.category == KAI_SW_GIT_HOST, "git-host: raw reader denied");
     d = BREW(AG, "/usr/local/bin/gh", SWHOME "/.config/gh/hosts.yml", RD);
-    CHECK(ALLOWED(d), "git-host: gh owns hosts.yml");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "git-host: gh owns hosts.yml: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/gh", NULL, SWHOME "/.config/gh/hosts.yml", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "git-host: gh owns hosts.yml, once you approved it");
     d = BREW(AG, "/usr/local/bin/gh", SWHOME "/.config/gh/hosts.yml", WR);
-    CHECK(ALLOWED(d), "git-host: gh auth login writes hosts.yml");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "git-host: gh auth login writes hosts.yml: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/gh", NULL, SWHOME "/.config/gh/hosts.yml", WR);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "git-host: gh auth login writes hosts.yml, once you approved it");
     d = SUBJ(AG, "/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "59GAB85EFG", 1, 0, NULL,
              SWHOME "/.git-credentials", RD, 0, -1);
     CHECK(ALLOWED(d), "git-host: Apple's git (Command Line Tools) owns git-credentials");
@@ -903,14 +940,22 @@ static void test_sw_groups_3a(void) {
     CHECK(DENIED(d) && d.category == KAI_SW_PKG_REGISTRY, "pkg: node -e reading .npmrc denied");
     d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
              SWHOME "/.npmrc", RD, 0, -1);
-    CHECK(ALLOWED(d), "pkg: npm owns .npmrc");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "pkg: npm owns .npmrc: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/node", "/usr/local/lib/node_modules/npm/bin/npm-cli.js", SWHOME "/.npmrc", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: npm owns .npmrc, once you approved it");
     d = BREW(AG, SWHOME "/.cargo/bin/cargo", SWHOME "/.cargo/credentials.toml", RD);
-    CHECK(ALLOWED(d), "pkg: cargo owns its credentials");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "pkg: cargo owns its credentials: not by name or folder");
+    d = approved_tool(AG, SWHOME "/.cargo/bin/cargo", NULL, SWHOME "/.cargo/credentials.toml", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: cargo owns its credentials, once you approved it");
     d = SUBJ(AG, "/opt/anaconda3/bin/python", "", "", 0, 0, "pip", SWHOME "/.pypirc", RD, 0, -1);
-    CHECK(ALLOWED(d), "pkg: python -m pip owns .pypirc");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "pkg: python -m pip owns .pypirc: not by name or folder");
+    d = approved_tool(AG, "/opt/anaconda3/bin/python", "pip", SWHOME "/.pypirc", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: python -m pip owns .pypirc, once you approved it");
     d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
              "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
-    CHECK(ALLOWED(d), "pkg: the gradle wrapper reads gradle.properties");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "pkg: the gradle wrapper reads gradle.properties: not by name or folder");
+    d = approved_tool(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: the gradle wrapper reads gradle.properties, once you approved it");
     d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
              "/work/app/evil.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
     CHECK(DENIED(d), "pkg: another jar is a raw reader");
@@ -923,10 +968,14 @@ static void test_sw_groups_3a(void) {
     d = RAWR(AG, SWHOME "/.vault-token", RD);
     CHECK(DENIED(d) && d.category == KAI_SW_DEPLOY, "deploy: raw reader denied");
     d = BREW(AG, "/opt/homebrew/bin/vault", SWHOME "/.vault-token", RD);
-    CHECK(ALLOWED(d), "deploy: vault owns its token");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "deploy: vault owns its token: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/vault", NULL, SWHOME "/.vault-token", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "deploy: vault owns its token, once you approved it");
     d = SUBJ(AG, "/opt/homebrew/bin/node", "", "", 0, 0, "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js",
              SWHOME "/.config/configstore/firebase-tools.json", RD, 0, -1);
-    CHECK(ALLOWED(d), "deploy: firebase-tools owns its login");
+    CHECK(UNPROVEN(d, KAI_TOOL_SESSION), "deploy: firebase-tools owns its login: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/node", "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js", SWHOME "/.config/configstore/firebase-tools.json", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "deploy: firebase-tools owns its login, once you approved it");
     CHECK(CAT(SWHOME "/Library/Application Support/com.vercel.cli/auth.json", 0) == KAI_SW_DEPLOY &&
           CAT(SWHOME "/Library/Preferences/netlify/config.json", 0) == KAI_SW_DEPLOY &&
           CAT(SWHOME "/Library/Preferences/.wrangler/config/default.toml", 0) == KAI_SW_DEPLOY &&
@@ -971,7 +1020,9 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, "/work/app/server.key", RD, 0, 1);
     CHECK(DENIED(d), "keystore: .key holding a private key is protected");
     d = BREW(IND, "/opt/homebrew/bin/openssl", "/work/app/release.p12", RD);
-    CHECK(ALLOWED(d), "keystore: openssl run by a non-agent");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "keystore: openssl run by a non-agent: not by name or folder");
+    d = approved_tool(IND, "/opt/homebrew/bin/openssl", NULL, "/work/app/release.p12", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "keystore: openssl run by a non-agent, once you approved it");
     d = BREW(AG, "/opt/homebrew/bin/openssl", "/work/app/release.p12", RD);
     CHECK(DENIED(d), "keystore: openssl in an agent's lineage is not an owner");
     d = SUBJ(IND, "/usr/bin/security", "com.apple.security", "", 1, 1, NULL, "/work/app/release.p12", RD, 0, -1);
@@ -1615,8 +1666,10 @@ static void test_sw_token_print(void) {
               "check 12: an agent's cat of an SSH key: denied");
         CHECK(ALLOWED(SUBJ(AG, "/usr/bin/ssh", "com.apple.ssh", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ, 0, 1)),
               "check 12: ssh uses the key");
-        CHECK(ALLOWED(SUBJ(AG, "/opt/homebrew/bin/gh", "", "", 0, 0, NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ, 0, -1)),
-              "check 12: gh reads its own login");
+        kai_sw_decision g = SUBJ(AG, "/opt/homebrew/bin/gh", "", "", 0, 0, NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ, 0, -1);
+        CHECK(UNPROVEN(g, KAI_TOOL_COPY), "check 12: gh reads its own login: not by name or folder");
+        CHECK(ALLOWED(approved_tool(AG, "/opt/homebrew/bin/gh", NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ)),
+              "check 12: gh reads its own login, once you approved it");
         const char *tok[] = {"gh", "auth", "token"};
         char l12[64];
         CHECK(kai_sw_token_print("/opt/homebrew/bin/gh", tok, 3, l12, sizeof l12) == 1, "check 12: gh auth token is a token print (denied)");

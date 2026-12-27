@@ -1631,7 +1631,9 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
         kai_report rep;
         char *cleaned = kai_scan_text(p, prompt ? prompt : "", &rep);
         free(cleaned);
-        if (rep.worst >= KAI_ACT_REDACT) {
+        /* 2.0.1: 2.0 made generic guesses warn-only, below "redact", and this
+         * check then skipped the warning a named password should show. */
+        if (rep.worst >= KAI_ACT_REDACT || kai_report_password_guess(&rep)) {
             kai_action a = kai_policy_prompt_action(p);
             int sure = kai_report_high_confidence(&rep);
             decision = a >= KAI_ACT_REDACT && sure ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -2310,7 +2312,7 @@ static int hook_cursor(const char *json) {
         subject = prompt;
         kai_report rep;
         char *c = kai_scan_text(p, prompt ? prompt : "", &rep); free(c);
-        if (rep.worst >= KAI_ACT_REDACT && !kai_report_high_confidence(&rep)) {
+        if ((rep.worst >= KAI_ACT_REDACT || kai_report_password_guess(&rep)) && !kai_report_high_confidence(&rep)) {
             /* only a generic key=value guess: the prompt goes through, logged as a warning */
             char sm[512], what[300], ctx[KAI_AUDIT_TARGET_MAX];
             kai_report_plain(&rep, what, sizeof what);

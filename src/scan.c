@@ -582,6 +582,12 @@ int kai_report_high_confidence(const kai_report *rep) {
     return 0;
 }
 
+int kai_report_password_guess(const kai_report *rep) {
+    for (int i = 0; rep && i < rep->nhits; i++)
+        if (!strcmp(rep->hits[i].rule, "secret:password_assign")) return 1;
+    return 0;
+}
+
 /* ---- path matching ---- */
 
 /* G4: macOS volumes are case-insensitive by default (APFS), so ~/.SSH/ID_RSA
