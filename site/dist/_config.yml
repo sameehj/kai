@@ -5,5 +5,7 @@ baseurl: /kai
 timezone: Asia/Jerusalem
 markdown: kramdown
 permalink: /blog/:title/
+plugins:
+  - jekyll-sitemap
 exclude:
   - README.md

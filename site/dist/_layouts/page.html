@@ -1,0 +1,21 @@
+---
+layout: default
+---
+<article class="article article-wide wrap">
+  {% if page.parent_url %}<a class="back" href="{{ page.parent_url | relative_url }}">← {{ page.parent_title | escape }}</a>{% endif %}
+  <div class="eyebrow">{{ page.eyebrow | default: 'Kai' | escape }}</div>
+  <h1>{{ page.title | escape }}</h1>
+  {% if page.lead %}<p class="page-lead">{{ page.lead | escape }}</p>{% endif %}
+  {% if page.checked %}<div class="article-meta">Checked against each tool's own documentation on {{ page.checked | escape }}</div>{% endif %}
+  {{ content }}
+  {% unless page.cta == false %}
+  <section class="cta-band">
+    <h2>Let AI do the work. Stay in control.</h2>
+    <ol class="cta-steps"><li><strong>Check</strong> your saved chats for keys, free.</li><li><strong>Install Kai</strong> and turn on Files.</li><li><strong>Keep working</strong> the way you do now.</li></ol>
+    <div class="actions"><a class="btn btn-primary" href="https://github.com/sameehj/kai/releases/latest">Download Kai for Mac ↗</a>{% if page.url != '/check/' %}<a class="btn btn-secondary" href="{{ '/check/' | relative_url }}">Run the free check →</a>{% endif %}</div>
+    <p class="meta">Free and open source · macOS 13 or later · No account</p>
+  </section>
+  {% endunless %}
+  <hr class="divider">
+  <p class="source-note">Something wrong or out of date? <a href="https://github.com/sameehj/kai/issues">Tell us</a> and we'll fix it. Kai's own limits are listed in <a href="{{ '/docs/#limits' | relative_url }}">the docs</a>.</p>
+</article>
