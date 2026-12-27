@@ -2025,6 +2025,18 @@ final class StorageClient {
         return k.mtime == v.mtime && k.size == v.size ? 1 : 0
     }
 
+    /// The right word in a stop; nil: read, change or move, from the operation.
+    private static func verb(_ op: String) -> UnsafePointer<CChar>? {
+        let s: StaticString
+        switch op {
+        case "unlink": s = "delete"
+        case "clone", "copyfile": s = "copy"
+        case "link": s = "link to"
+        default: return nil
+        }
+        return UnsafeRawPointer(s.utf8Start).assumingMemoryBound(to: CChar.self)
+    }
+
     /// The slice's decision for each path (kai_sw_decide). Returns false to
     /// deny. Paths the slice explicitly cleared (an agent's own login, Apple's
     /// ssh tools) are added to `cleared` so the older rules don't re-deny them.
@@ -2073,7 +2085,7 @@ final class StorageClient {
                 sliceRecord(proc, who: agentLabel, identity: String(cString: key), op: recOp, fingerprint: String(cString: fpb),
                             text: "\(String(cString: who)) ran \(procName), which tried to read an AI app's settings. " +
                                   "They hold an API key or token for an MCP server.",
-                            notify: stop, decision: stop ? "block" : "would-block")
+                            notify: stop, decision: stop ? "block" : "would-block", path: p)
                 if stop { return false }
             }
             // rename: the source is checked as a rename (G14), the destination as a write
@@ -2164,6 +2176,7 @@ final class StorageClient {
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
                 subj.mask_env_write_ok = envWrite ? 1 : 0
+                subj.verb = Self.verb(op)
                 var d = kai_sw_decision()
                 _ = kai_sw_decide(&subj, home, p, swOp, dotenv, &d)
                 return d
@@ -2185,7 +2198,7 @@ final class StorageClient {
             }
             if decision.verdict == Int32(KAI_SW_ALLOW_RECORD) {
                 sliceRecord(proc, who: who, identity: identity, op: recOp, fingerprint: fp, text: text,
-                            notify: decision.notify != 0, decision: "log")
+                            notify: decision.notify != 0, decision: "log", path: p)
                 continue
             }
             if decision.needs_tool != 0 { requestTool(proc, exe: exe, claim: decision.needs_tool, name: toolName, agent: agentLabel) }
@@ -2196,26 +2209,27 @@ final class StorageClient {
             if !enforce || eff != Int32(KAI_STORAGE_BLOCK.rawValue) || (pausedStorage && !neverTier) {
                 let why = pausedStorage ? " (Kai paused)" : ""
                 sliceRecord(proc, who: who, identity: identity, op: recOp, fingerprint: fp,
-                            text: text + why, notify: false, decision: "would-block")
+                            text: text + why, notify: false, decision: "would-block", path: p)
                 continue
             }
             dlog("SLICE-BLOCK \(op) \(who) pid \(pid(proc)) \(fp)")
             sliceRecord(proc, who: who, identity: identity, op: recOp, fingerprint: fp, text: text,
-                        notify: decision.notify != 0, decision: "block")
+                        notify: decision.notify != 0, decision: "block", path: p)
             return false
         }
         return true
     }
 
     /// One structured record per slice decision: the fingerprint (category +
-    /// SHA-256 prefix), never the path or the file's contents. Allowed-and-
+    /// SHA-256 prefix) and the file's path, never its contents. Allowed-and-
     /// recorded events are deduped per identity + fingerprint for 10 minutes;
     /// a repeated stop is counted (recordStop).
     private func sliceRecord(_ proc: UnsafeMutablePointer<es_process_t>, who: String, identity: String, op: String,
-                             fingerprint: String, text: String, notify: Bool, decision: String) {
+                             fingerprint: String, text: String, notify: Bool, decision: String, path: String = "") {
+        let target = path.isEmpty ? fingerprint : path   // the real name; the kind stays in the rule
         let reasonCode = who.hasPrefix("unattributed") ? KAI_REASON_UNATTRIBUTED : KAI_REASON_PROTECTED
         if decision == "block" {
-            recordStop(proc, who: who, op: op, target: fingerprint, rule: fingerprint, reason: reasonCode,
+            recordStop(proc, who: who, op: op, target: target, rule: fingerprint, reason: reasonCode,
                        text: notify ? text : text + " (recorded)", identity: identity)
             return
         }
@@ -2225,7 +2239,7 @@ final class StorageClient {
         if sliceRecordSeen.count > 4096 { sliceRecordSeen.removeAll() }
         sliceRecordSeen[k] = Date()
         lock.unlock()
-        kai_denial_audit_ex("storage", who, decision, fingerprint, op, reasonCode, fingerprint,
+        kai_denial_audit_ex("storage", who, decision, target, op, reasonCode, fingerprint,
                             notify ? text : text + " (recorded)", nil, identity)
         giveAuditToUser()
     }

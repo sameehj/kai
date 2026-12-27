@@ -53,7 +53,7 @@ let api = claude.cards.first { $0.project == "api-server" }!
 check(api.children.map(\.id) == ["scan-201"], "the nested session sits under its parent")
 check(!secs.flatMap(\.cards).contains { $0.id == "scan-201" || $0.id == "scan-400" }, "nested and background rows are never cards")
 check(!secs.flatMap(\.cards).contains { $0.id == "es-9" }, "an ended session isn't a live card")
-check(NowBuilder.endedToday(sessions, now: Date()).map(\.id) == ["es-9"], "ended today collapses into Earlier today")
+check(NowBuilder.endedToday(sessions, now: Date(timeIntervalSince1970: TimeInterval(t - 8000))).map(\.id) == ["es-9"], "ended today collapses into Earlier today")
 
 print("now: last action, counts, not reported")
 let acme = claude.cards.first { $0.project == "acme-web" }!

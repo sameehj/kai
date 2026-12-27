@@ -1493,6 +1493,7 @@ typedef struct {
     int no_login;             /* 1: the file was read and holds no login (kai_login_in_text) */
     /* 2.0.1: git or npm the agent app started itself (kai_sw_chain_direct). */
     int chain_direct;
+    const char *verb;         /* 2.0.1: "delete", "copy": the right word in the stop; NULL = from op */
 } kai_sw_subject;
 /* preview.4: the nearest agent above (or at) nodes[0], by verified signature
  * (KAI_AI_*); 0 when a nearer agent is another one or can't be verified. */

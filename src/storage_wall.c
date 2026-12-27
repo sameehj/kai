@@ -1885,7 +1885,7 @@ static void deny_text(const kai_sw_subject *s, const kai_sw_class *c, int op, ch
     else if (c->category == KAI_SW_DOTENV) snprintf(thing, sizeof thing, "a %s", c->label);
     else snprintf(thing, sizeof thing, "your %s", c->label);
     snprintf(out, n, "%s tried to %s %s. Kai stopped it.", who,
-             op == KAI_SW_OP_READ ? "read" : op == KAI_SW_OP_RENAME ? "move" : "change", thing);
+             op == KAI_SW_OP_READ ? "read" : s->verb && *s->verb ? s->verb : op == KAI_SW_OP_RENAME ? "move" : "change", thing);
 }
 
 static int owner_allow(kai_sw_decision *d, const char *reason) {

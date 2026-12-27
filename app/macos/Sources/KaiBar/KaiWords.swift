@@ -80,8 +80,8 @@ enum StopWords {
                 "exchangedata"].contains(op)
     }
 
-    /// A storage stop: the file is named by its group ("a Git host login"),
-    /// never by its path or fingerprint; a process Kai couldn't attribute is
+    /// A storage stop: what it is ("a Git host login") and the file's name;
+    /// records before 2.0.1 hold no name, only a code, which is never shown; a process Kai couldn't attribute is
     /// "an unattributed process", never an agent.
     static func storageLine(_ e: AuditEvent) -> String {
         let who = e.isUnattributed ? "an unattributed process" : e.agentName
@@ -92,7 +92,13 @@ enum StopWords {
         let k: Kind = reason == .tokenPrint || op == "exec" ? .command
             : isStorageChange(op: op, detail: e.detail) ? .change : .read
         let obj = reason.flatMap { $0 == .tokenPrint ? nil : article($0.rawValue) }
-        let base = line(agent: who, kind: k, object: obj ?? (k == .command ? nil : "a protected file"))
+        var name = ""
+        if k != .command, let t = e.target, t.hasPrefix("/") || t.hasPrefix("~") { name = " (" + (t as NSString).lastPathComponent + ")" }
+        var base = line(agent: who, kind: k, object: (obj ?? (k == .command ? nil : "a protected file")).map { $0 + name })
+        // the right word: a delete isn't "changing"
+        if k == .change, let v = ["unlink": "deleting", "rename": "moving", "clone": "copying", "copyfile": "copying"][op] {
+            base = base.replacingOccurrences(of: " changing ", with: " \(v) ")
+        }
         return reason == .tokenPrint ? base + " · printing a login token" : base
     }
 
@@ -379,6 +385,11 @@ enum PathWords {
         case temp(String)             // file name; grouped as "tmp · 3 files"
     }
 
+    static func homeShort(_ p: String) -> String {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        return !home.isEmpty && p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p
+    }
+
     static func shown(_ path: String, project: String?) -> Shown {
         if isTemp(path) { return .temp((path as NSString).lastPathComponent) }
         if let w = project, !w.isEmpty, w != "/" {
@@ -386,7 +397,8 @@ enum PathWords {
             if path.hasPrefix(w + "/") { return .inProject(String(path.dropFirst(w.count + 1))) }
             if path.hasPrefix("/") { return .outside((path as NSString).lastPathComponent) }
         }
-        if path.hasPrefix("/") { return .outside((path as NSString).lastPathComponent) }
+        // No known project: "outside project" would be a guess, so the path itself.
+        if path.hasPrefix("/") { return .inProject(homeShort(path)) }
         return .inProject(path)   // already relative
     }
 

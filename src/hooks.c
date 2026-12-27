@@ -1103,7 +1103,10 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
         cJSON *o = cJSON_Parse(line);
         if (!o) continue;
         const char *ts = cjstr(o, "ts"), *who = cjstr(o, "event"), *det = cjstr(o, "detail"),
-                   *tgt = cjstr(o, "target"), *op = cjstr(o, "tool"), *s = cjstr(o, "session");
+                   *tgt = cjstr(o, "target"), *op = cjstr(o, "tool"), *s = cjstr(o, "session"),
+                   *mat = cjstr(o, "match");
+        /* 2.0.1: the target is the file; its kind ("agent-settings:...") is in match */
+        const char *kind = mat && strchr(mat, ':') && !strchr(mat, '/') ? mat : tgt ? tgt : "";
         struct tm tmv;
         memset(&tmv, 0, sizeof tmv);
         int recent = ts && strptime(ts, "%Y-%m-%dT%H:%M:%SZ", &tmv) && (long long)timegm(&tmv) >= since;
@@ -1116,7 +1119,10 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
             char what[600], name[96];
             if (!strncmp(det, "agent ", 6)) {   /* the path rules' record: name the file */
                 kai_agent_display_name(agent, name, sizeof name);
-                snprintf(what, sizeof what, "%s tried to %s %s", name, op && *op ? op : "open", tgt);
+                const char *v = !op || !*op ? "open" : !strcmp(op, "unlink") ? "delete" : !strcmp(op, "rename") ? "move"
+                              : !strcmp(op, "write-open") || !strcmp(op, "truncate") ? "change"
+                              : !strcmp(op, "clone") || !strcmp(op, "copyfile") ? "copy" : op;
+                snprintf(what, sizeof what, "%s tried to %s %s", name, v, tgt);
             } else kai_strlcpy(what, !strncmp(det, "Kai stopped ", 12) ? det + 12 : det, sizeof what);
             static const char *const TAIL[] = {" (recorded)", " Kai stopped it."};
             for (size_t i = 0; i < 2; i++) {
@@ -1126,8 +1132,13 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
             size_t wl = strlen(what);
             while (wl && what[wl - 1] == '.') what[--wl] = '\0';
             size_t l = strlen(out);
-            snprintf(out + l, n > l ? n - l : 0, "%sKai stopped this: %s. Retrying won't help. %s", told ? " " : "",
-                     what, stop_advice(tgt));
+            char *ap = strstr(what, ". Approve it in the Kai app");
+            if (ap) {   /* the user can say yes: say so, and that a retry then works */
+                *ap = '\0';
+                snprintf(out + l, n > l ? n - l : 0, "%sKai blocked this: %s. Ask the user to approve it in the Kai app, then try again.",
+                         told ? " " : "", what);
+            } else snprintf(out + l, n > l ? n - l : 0, "%sKai stopped this: %s. Retrying won't help. %s", told ? " " : "",
+                     what, stop_advice(kind));
             told++;
         }
         cJSON_Delete(o);

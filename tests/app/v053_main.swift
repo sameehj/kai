@@ -35,7 +35,7 @@ check(copied.contains("kai-d-42"), "copied stop holds the event id")
 check(copied.contains("Rule: /Users/u/.ssh"), "copied stop holds the rule id")
 check(copied.contains("Kai 0.5.3-test"), "copied stop holds Kai's version")
 check(copied.contains("Time: " + ts), "copied stop holds the ISO time")
-check(copied.contains("Path: outside project"), "a path outside the project says so")
+check(copied.contains("(outside project)") && copied.contains("Path: "), "a path outside the project is named and says so")
 check(copied.contains("Evidence: Confirmed"), "copied stop holds its evidence label")
 check(copied.contains("Reason: private key"), "copied stop holds its reason category")
 let copiedCmd = CardText.brief(cmdStop, sessionName: "acme", project: "/w/acme")
@@ -48,7 +48,7 @@ let inProj = ev("""
 """)
 check(CardText.brief(inProj, sessionName: nil, project: "/w/acme").contains("Path: config/.env"), "a path in the project is project-relative")
 check(CopyText.path("/w/acme/src/a.ts", project: "/w/acme") == "src/a.ts", "path relative to the project")
-check(CopyText.path("/etc/hosts", project: "/w/acme") == "outside project", "outside project")
+check(CopyText.path("/etc/hosts", project: "/w/acme") == "/etc/hosts (outside project)" && CopyText.path("/etc/hosts", project: nil) == "/etc/hosts", "outside project, only when the project is known")
 let diag = CopyText.diagnostics(macOS: "14.3.0", extensionVersion: "unknown", policyVersion: "sha256:abc",
                                 readiness: [("Policy loaded", "yes"), ("Storage protection active", "unknown")],
                                 agents: [("Claude Code", "connected, hook answered")])

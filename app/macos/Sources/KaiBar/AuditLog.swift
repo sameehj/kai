@@ -96,6 +96,12 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
         let codes: Set<String> = ["protected_resource", "unattributed_process", ""]
         return !codes.contains(r) && !r.contains("/") && !r.contains(" ") && r.allSatisfy({ $0.isLetter || $0 == "-" }) ? r : nil
     }
+    /// 2.0.1: one cause, one row: the same agent doing the same thing to the
+    /// same kind of file (300 plugin files, one update), whatever the names.
+    var causeKey: String {
+        let folder = ((target ?? "") as NSString).deletingLastPathComponent
+        return [agentName, session ?? "", storageCategory ?? "\(match ?? rule)|\(folder)", tool ?? "", decision].joined(separator: "|")
+    }
     var isPrompt: Bool { event == "UserPromptSubmit" || event == "beforeSubmitPrompt" }
 
     /// Network, gateway and storage records name the agent in `event`; hook
