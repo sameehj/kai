@@ -16,6 +16,7 @@ struct MenuView: View {
     @State private var lookTick = Date()
     @AppStorage("advancedSection") private var advancedSection = "agents"
     @ObservedObject private var grantManager = GrantManager.shared
+    @ObservedObject private var tools = ToolApprovals.shared   // 2.0.1
     @ObservedObject private var agents = AgentsModel.shared
     @ObservedObject private var records = KaiRecords.shared
 
@@ -42,7 +43,7 @@ struct MenuView: View {
             header
             ProtectionPanel()
             alerts
-            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty { needsYou }
+            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty || !tools.isEmpty { needsYou }
             aiQuestion
             migratedConfirm
             pausedBanner
@@ -226,8 +227,9 @@ struct MenuView: View {
 
     private var needsYou: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty {
+            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty || !tools.isEmpty {
                 CapsLabel("Needs you")
+                ToolCards()
                 ForEach(grantManager.pendingPolicyGroups, id: \.first!.id) { PendingPolicyCard(changes: $0, manager: grantManager) }
                 // Repeats within a session collapse into one card with a count.
                 ForEach(grantManager.pendingGroups) {

@@ -146,6 +146,7 @@ final class AgentsModel: ObservableObject {
 struct AgentsWindow: View {
     @ObservedObject private var model = AgentsModel.shared
     @StateObject private var grants = GrantManager()
+    @ObservedObject private var tools = ToolApprovals.shared   // 2.0.1
     @State private var selected: String?
 
     private func needsAttention(_ s: SessionRow) -> Bool {
@@ -178,7 +179,7 @@ struct AgentsWindow: View {
                     Text("All").tag(AgentsModel.Filter.all)
                 }.pickerStyle(.segmented).fixedSize()
             }.padding(10)
-            if !grants.pending.isEmpty || !grants.pendingPolicy.isEmpty {
+            if !grants.pending.isEmpty || !grants.pendingPolicy.isEmpty || !tools.isEmpty {
                 ScrollView { ApprovalsSection(manager: grants).padding(.horizontal, 10) }
                     .frame(maxHeight: 180)
                 Divider()

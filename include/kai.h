@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "2.0.0"
+#define KAI_VERSION "2.0.1"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -1453,11 +1453,15 @@ typedef struct {
     /* 2.0.1: 1 when the owner approved this tool: this exact copy, or for this
      * session (kai_sw_tool_claim says which it needs). */
     int tool_approved;
+    /* 2.0.1: git or npm the agent app started itself (kai_sw_chain_direct). */
+    int chain_direct;
 } kai_sw_subject;
 /* preview.4: the nearest agent above (or at) nodes[0], by verified signature
  * (KAI_AI_*); 0 when a nearer agent is another one or can't be verified. */
 int kai_sw_chain_agent(const kai_lineage_node *nodes, int n);
 /* The same for a live pid: checks the nearest agent's signature. */
+int kai_sw_chain_direct(const kai_lineage_node *nodes, int n);
+int kai_sw_chain_direct_pid(const kai_policy *p, int pid);
 int kai_sw_chain_agent_pid(const kai_policy *p, int pid);
 /* "claude" -> "Claude Code"; unknown: the word, capitalised. */
 void kai_agent_display_name(const char *slug, char *out, size_t n);

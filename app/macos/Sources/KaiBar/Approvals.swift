@@ -184,7 +184,7 @@ struct ActiveGrant: Decodable, Identifiable {
     var created_utc: String? = nil
     var confirmed: Int? = 0
     var authenticated: Int? = 0
-    var opLabel: String { op == 1 ? "write" : op == 2 ? "connect" : "read" }
+    var opLabel: String { op == 1 ? "write" : op == 2 ? "connect" : op == 3 ? "use" : "read" }
     /// B2 grant authority: who approved it, how, and when.
     var authorityLabel: String {
         let how = (authenticated ?? 0) == 1 ? "with Touch ID or your password"
@@ -246,6 +246,7 @@ struct GrantGroup: Identifiable {
     /// What the row says: the resource in plain words (a host, or a file's
     /// name), so no permission row is without its resource.
     var resourceLabel: String {
+        if resource.hasPrefix(KAI_TOOL_RESOURCE) { return String(resource.dropFirst(KAI_TOOL_RESOURCE.count)) }
         if resource.hasPrefix("mcp:") { return "MCP " + resource.dropFirst(4) }
         if resource.contains("/") { return (resource as NSString).lastPathComponent }
         return resource
@@ -392,7 +393,7 @@ final class GrantManager: ObservableObject {
             kai_grant_audit("expired", r.id, r.agent, r.dest, 2, "expire", "1-hour allow ended")
             try? FileManager.default.removeItem(atPath: rulesDir + "/" + r.id + ".json")
         }
-        rules.removeAll(where: \.hasEnded)
+        rules.removeAll { $0.hasEnded || ($0.op ?? 2) > 2 }
         telemetryHints = ((try? FileManager.default.contentsOfDirectory(atPath: hintsDir)) ?? [])
             .filter { $0.hasPrefix("telemetry-") }.map { String($0.dropFirst(10)) }.sorted()
         pendingPolicy = loadJSON(dir: pendingPolicyDir)
@@ -1172,6 +1173,7 @@ struct ApprovalsSection: View {
                 Text("Pending policy changes").font(.caption).foregroundColor(.secondary)
                 ForEach(manager.pendingPolicyGroups, id: \.first!.id) { PendingPolicyCard(changes: $0, manager: manager) }
             }
+            ToolCards()
             if !manager.pendingGroups.isEmpty {
                 HStack {
                     Text("Pending approvals").font(.caption).foregroundColor(.secondary)
@@ -1242,6 +1244,7 @@ struct DecisionRule: Decodable, Identifiable {
     var authenticated: Int? = 0
     var migrated: Int? = 0
     var session: String? = nil
+    var op: Int? = nil        // 2.0.1: 3 a login tool, 4 a project's keys (ToolApprovals shows those)
     var isSessionOnly: Bool { !(session ?? "").isEmpty }
     var created: Int { Int(created_utc) ?? 0 }
     var expires: Int { Int(expires_utc ?? "") ?? 0 }

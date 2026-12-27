@@ -57,10 +57,12 @@ build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
 # preview.3: protection lines, stop sentence, repeats, no-card rule, Hidden and stopped.
 # shellcheck disable=SC2086
 build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
+# 2.0.1: tools and keys: addresses asked, ids that count, one list.
+build tools    tools_main.swift    "$S/PublicKeyCheck.swift" "$S/ToolRequests.swift"
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).
-for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update; do
+for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update tools; do
     cat "$OUT/$n/build.log"
     [ "$(cat "$OUT/$n/build.rc")" = 0 ] || { echo "  FAIL $n: swiftc failed"; exit 1; }
 done
@@ -80,6 +82,7 @@ rc=0
 "$OUT/storage2/run" || rc=1
 "$OUT/preview3/run" || rc=1
 "$OUT/update/run" || rc=1
+"$OUT/tools/run" || rc=1
 # app and CLI can't drift apart: decode the built kai's snapshot
 if [ -x "$ROOT/kai" ]; then
     SO="$OUT/snap"

@@ -65,6 +65,31 @@ static void tools(void) {
     CHECK(kai_sw_tool_name(gh) && !kai_sw_tool_name("/bin/ls"), "which programs Kai notes at start");
 }
 
+static int staging(const char *mid, int direct_expected) {
+    kai_lineage_node n[3];
+    memset(n, 0, sizeof n);
+    kai_strlcpy(n[0].exe, "/opt/homebrew/bin/git", sizeof n[0].exe);
+    kai_strlcpy(n[1].exe, mid, sizeof n[1].exe);
+    kai_strlcpy(n[2].exe, "/Applications/Codex.app/codex", sizeof n[2].exe);
+    kai_strlcpy(n[2].signing_id, "codex", sizeof n[2].signing_id);
+    kai_strlcpy(n[2].team, "2DC432GLL2", sizeof n[2].team);
+    n[2].cs_valid = 1; n[2].is_agent = 1;
+    int direct = kai_sw_chain_direct(n, 3);
+    kai_sw_subject s;
+    kai_sw_decision d;
+    memset(&s, 0, sizeof s); memset(&d, 0, sizeof d);
+    s.attribution = KAI_ATTR_AGENT; s.process = "git"; s.agent = "codex"; s.exe = n[0].exe;
+    s.chain_agent = kai_sw_chain_agent(n, 3); s.chain_direct = direct; s.file_key_material = -1;
+    int v = kai_sw_decide(&s, "/Users/u", "/Users/u/.codex/plugins/.marketplace-plugin-source-staging/a/b", KAI_SW_OP_WRITE, 0, &d);
+    return direct == direct_expected && (v == KAI_SW_ALLOW) == direct_expected;
+}
+
+static void upkeep(void) {
+    printf("Codex's own upkeep\n");
+    CHECK(staging("/opt/homebrew/bin/git", 1), "git Codex starts writes a plugin to its staging folder");
+    CHECK(staging("/bin/zsh", 0), "git in a command the AI runs doesn't");
+}
+
 static void copies(void) {
     char a[65], b[65], c[65];
     int files = 0;
@@ -123,13 +148,23 @@ static void approvals(void) {
     save("public-keys", "p.keys", kai_public_keys_build(ids, KEY, 32));
     snprintf(ids, sizeof ids, "%s\n", blob2);
     save("public-keys", "forged.keys", kai_public_keys_build(ids, OTHER, 32));
+    save("grants", "g1.json", kai_grant_build_json3("g1", now, now + 3600, 0, 0, "claude", 1, KAI_TOOL_RESOURCE "aws", KAI_OP_TOOL, 0,
+                                                    "console-user", "S2", "", 0, 1, 1, KEY, 32));
+    save("grants", "g2.json", kai_grant_build_json3("g2", now, now + 3600, 0, 0, "claude", 1, KAI_TOOL_RESOURCE "npm", KAI_OP_TOOL, 0,
+                                                    "console-user", "S2", "", 0, 1, 1, OTHER, 32));
+    snprintf(id, sizeof id, "%s%s", KAI_TOOL_IDENTITY, fp);
+    save("rules", "sp.json", kai_rule_build_json_until("sp", KAI_RULE_ALLOW, id, "vault", "/Users/u/My Tools/vault", KAI_OP_TOOL, now, 0, 1, KEY, 32));
     kai_approval_store *s = kai_approval_store_open_ro(NULL, at("grants"), KEY, 32, 0);
     CHECK(s != NULL, "open the store");
     if (!s) { printf("  %s\n", err); return; }
     CHECK(kai_approval_store_tool_copy(s, "gh", fp), "the approved copy");
     CHECK(!kai_approval_store_tool_copy(s, "aws", fp), "...isn't another tool");
     CHECK(!kai_approval_store_tool_copy(s, "gh", fp2), "an approval signed with another key: refused");
-    CHECK(!kai_approval_store_tool_session(s, "aws", "S1"), "no session approval yet");
+    CHECK(!kai_approval_store_tool_session(s, "aws", "S1"), "no approval for this session");
+    CHECK(kai_approval_store_tool_session(s, "aws", "S2"), "aws allowed for one session");
+    CHECK(!kai_approval_store_tool_session(s, "gcloud", "S2") && !kai_approval_store_tool_session(s, "npm", "S2"),
+          "...no other tool, and not with another key's signature");
+    CHECK(kai_approval_store_tool_copy(s, "vault", fp), "a folder with a space in its name");
     CHECK(kai_approval_store_key_open(s, at("elsewhere/x"), blob) == 1, "a key anyone can download: open");
     CHECK(!kai_approval_store_key_open(s, at("elsewhere/x"), blob2), "a list signed with another key: refused");
     CHECK(kai_approval_store_key_open(s, at("proj/certs/x"), blob2) == 2, "the project the owner allowed: open");
@@ -156,7 +191,7 @@ int main(void) {
     setenv("HOME", base, 1);
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
-    tools(); copies(); approvals(); projects();
+    tools(); upkeep(); copies(); approvals(); projects();
     char rm[700];
     snprintf(rm, sizeof rm, "rm -rf '%s'", base);
     if (system(rm) != 0) printf("  note: couldn't remove %s\n", base);

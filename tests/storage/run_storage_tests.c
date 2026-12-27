@@ -1716,8 +1716,8 @@ static void test_session_model(void) {
     kai_session_end("sm-ended", now - 60);
     kai_session_record("sm-dele", "claude (delegated)", "", (int)rd, 0, "/", "", now - 10);
     kai_session_activity_touch("sm-dele", "/", now - 5);
-    kai_session_record("sm-cur", "cursor", "", (int)rc1, 0, "/w/proj", "", now);
-    kai_session_activity_touch("sm-cur", "/w/proj/engine/src", now - 30);
+    kai_session_record("sm-cur", "cursor", "", (int)rc1, 0, "/w/demo", "", now);
+    kai_session_activity_touch("sm-cur", "/w/demo/engine/src", now - 30);
     kai_session_activity_touch("sm-cur", "/w/curl", now - 4000);
 
     CHECK(sessions_json_run("sys.exit(0 if not any(\"delegated\" in x[\"agent\"] for x in d) else 1)") == 0,
@@ -1736,7 +1736,7 @@ static void test_session_model(void) {
           "Cursor is ONE row");
     CHECK(sessions_json_run("r=[x for x in d if x[\"agent\"]==\"cursor\"][0]; w=r[\"workspaces\"]; "
                             "a={x[\"path\"]:x[\"activity\"] for x in w}; "
-                            "sys.exit(0 if a.get(\"/w/proj\")==\"working\" and r[\"activity\"]==\"working\" else 1)") == 0,
+                            "sys.exit(0 if a.get(\"/w/demo\")==\"working\" and r[\"activity\"]==\"working\" else 1)") == 0,
           "an IDE workspace with a command in the last 15 min is working, and so is its row");
     CHECK(kai_sessions_working_count() >= 2, "working count includes the working terminal + IDE rows");
     /* fix 4: one call for Agent Control - sessions and agents together */

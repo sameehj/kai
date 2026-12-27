@@ -1038,6 +1038,7 @@ private struct PermissionsPage: View {
                     }
                 }
             }
+            ToolRulesSection()
             rulesSection
             CapsLabel("Recent history").padding(.top, 4)
             Picker("", selection: $filter) {

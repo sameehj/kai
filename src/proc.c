@@ -484,7 +484,7 @@ static int lineage_collect_raw(const kai_policy *p, int pid, kai_lineage_node *o
     return n;
 }
 
-int kai_sw_chain_agent_pid(const kai_policy *p, int pid) {
+static int chain_agent_pid(const kai_policy *p, int pid, int direct) {
     kai_lineage_node nodes[32];
     int complete = 0;
     int n = kai_lineage_collect(p, pid, nodes, 32, &complete);
@@ -500,10 +500,12 @@ int kai_sw_chain_agent_pid(const kai_policy *p, int pid) {
                 nodes[i].cs_valid = 1;
             }
         }
-        return kai_sw_chain_agent(nodes, i + 1);
+        return direct ? kai_sw_chain_direct(nodes, i + 1) : kai_sw_chain_agent(nodes, i + 1);
     }
-    return KAI_AI_NONE;
+    return direct ? 0 : KAI_AI_NONE;
 }
+int kai_sw_chain_agent_pid(const kai_policy *p, int pid) { return chain_agent_pid(p, pid, 0); }
+int kai_sw_chain_direct_pid(const kai_policy *p, int pid) { return chain_agent_pid(p, pid, 1); }
 
 int kai_pid_in_background(const kai_policy *p, int pid) {
     kai_lineage_node nodes[32];

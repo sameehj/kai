@@ -127,10 +127,13 @@ final class StorageClient {
         ES_EVENT_TYPE_AUTH_COPYFILE,   // copying a secret out
         ES_EVENT_TYPE_AUTH_READDIR,    // enumerating a protected directory
         ES_EVENT_TYPE_AUTH_EXEC,       // 2.0: token-printing commands, taint triggers (authorizeExec)
+        ES_EVENT_TYPE_NOTIFY_CLOSE,    // 2.0.1: a key file an agent's program finished writing
     ]
     private let lifecycleEvents: [es_event_type_t] = [
         ES_EVENT_TYPE_NOTIFY_EXEC, ES_EVENT_TYPE_NOTIFY_FORK, ES_EVENT_TYPE_NOTIFY_EXIT,
+        ES_EVENT_TYPE_NOTIFY_TRACE, ES_EVENT_TYPE_NOTIFY_GET_TASK,   // 2.0.1: something took hold of a tool (ToolProof)
     ]
+    private let tools = ToolProof()
 
     var modeName: String { mode == KAI_STORAGE_BLOCK ? "block" : "log" }
 
@@ -716,6 +719,7 @@ final class StorageClient {
         if let sid = rootSid {             // end the session at root exit (S1)
             let now = Int64(Date().timeIntervalSince1970)
             _ = sid.withCString { kai_session_end($0, now) }
+            tools.endSession(sid)
             giveRegistryToUser(sid: sid)   // the end rewrites the record (root-owned again)
         }
     }
@@ -1020,6 +1024,7 @@ final class StorageClient {
             let target = msg.pointee.event.exec.target
             let p = pid(target)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; lock.unlock()   // re-exec: drop stale verdicts
+            tools.noteExec(msg, pid: p, exe: path(target.pointee.executable))
             noteTaintExec(target)
             noteMaskExec(msg)
             noteTagExec(msg)
@@ -1047,6 +1052,8 @@ final class StorageClient {
             let parent = pid(msg.pointee.process)
             let child = pid(msg.pointee.event.fork.child)
             noteTaintFork(msg, parent: parent, child: child)
+            tools.noteFork(parent: parent, child: child,
+                           childPidv: UInt32(msg.pointee.event.fork.child.pointee.audit_token.val.7))
             lock.lock()
             if let v = agentCache[parent] { agentCache[child] = v }
             if let t = tagAgents[parent] { tagAgents[child] = t }   // preview.3: a name tag's mark
@@ -1066,12 +1073,25 @@ final class StorageClient {
             // Do NOT mute the child here: a fresh pid is unknown until it execs.
         case ES_EVENT_TYPE_NOTIFY_EXIT:
             let p = pid(msg.pointee.process)
+            tools.noteExit(p)
             lock.lock(); agentCache[p] = nil; attrCache[p] = nil; taintedPids[p] = nil; pidSid[p] = nil; tagAgents[p] = nil
             maskedPids[p] = nil; envAddTarget[p] = nil
             if let r = maskImages.removeValue(forKey: p) { endMaskIfDone(r) }
             lock.unlock()
             #if KAI_STORAGE_ENFORCE
             dropSession(p)
+            #endif
+        case ES_EVENT_TYPE_NOTIFY_TRACE:
+            tools.noteTouched(pid(msg.pointee.event.trace.target))
+        case ES_EVENT_TYPE_NOTIFY_GET_TASK:
+            // macOS's own services (root) do this routinely; a person's program doesn't.
+            let from = msg.pointee.process, to = pid(msg.pointee.event.get_task.target)
+            if from.pointee.audit_token.val.1 != 0 && pid(from) != to { tools.noteTouched(to) }
+        case ES_EVENT_TYPE_NOTIFY_CLOSE:
+            #if KAI_STORAGE_ENFORCE
+            if msg.pointee.event.close.modified {
+                noteAgentWrote(msg.pointee.process, path(msg.pointee.event.close.target))
+            }
             #endif
         case ES_EVENT_TYPE_AUTH_EXEC:
             let allow = authorizeExec(msg)
@@ -1265,6 +1285,14 @@ final class StorageClient {
         var why = [CChar](repeating: 0, count: 256)
         let tPolicy = timed ? nowTicks() : 0
         let eventOp = (op == "open" && write) ? "write-open" : op
+        #if KAI_STORAGE_ENFORCE
+        if op == "rename", paths.count == 2, ToolProof.isKeyName(paths[1]), !ToolProof.isKeyName(paths[0]),
+           let gs = grantStore, kai_approval_store_protected(gs, paths[0], nil, &why, why.count) == 0 {
+            // a tool that writes a temporary file and renames it
+            let sid = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7)).sid
+            if let id = ToolProof.blobID(paths[0]) { tools.noteAgentKey(session: sid, id: id) }
+        }
+        #endif
         for p in paths where !p.isEmpty && !sliceCleared.contains(p) {
             // Protect check over the ONE coherent snapshot: the grant store's
             // reloaded policy when it is open (enforce builds), else self.policy.
@@ -1305,7 +1333,7 @@ final class StorageClient {
                 #else
                 let cleared = kai_key_name_cleared(pol, p, nil, why) == 1 || (write && kai_new_key_file(pol, p, nil) == 1)
                 #endif
-                if cleared { continue }
+                if cleared || keyIsOpen(proc, p, agent: agent) { continue }
                 // An agent READING its own hook config (not Kai's home, not a
                 // secret) is allowed: it must to start, and Kai's hooks live
                 // there, so blocking the read is self-defeating. WRITES to it are
@@ -1580,8 +1608,8 @@ final class StorageClient {
             let service = Self.keychainService(argv)
             // gh reads its own login (service "gh:<host>") through /usr/bin/security;
             // the caller is the image doing the exec, so it must be gh itself.
-            let toolOwnsItem = base == "security" && (service?.lowercased().hasPrefix("gh:") ?? false) &&
-                callerIsGitHostTool(proc)
+            let ghItem = base == "security" && (service?.lowercased().hasPrefix("gh:") ?? false)
+            let toolOwnsItem = ghItem && callerIsGitHostTool(proc, agent: agent, attr: attr)
             // L1/L2: an AI agent's own Keychain login, one table (kai_keychain_exec_decide).
             var kc = Int32(KAI_KC_NOT_AI)
             var kcWhy = [CChar](repeating: 0, count: 96)
@@ -1650,14 +1678,151 @@ final class StorageClient {
     }
 
     /// The process is gh, an owning tool of GitHub logins (kai_sw_tool_owner).
-    private func callerIsGitHostTool(_ proc: UnsafeMutablePointer<es_process_t>) -> Bool {
+    /// 2.0.1: proved by its signature or as a copy the owner approved.
+    private func callerIsGitHostTool(_ proc: UnsafeMutablePointer<es_process_t>, agent: String, attr: Int32) -> Bool {
         let exe = path(proc.pointee.executable)
         let home = homeDir()
         let flags = proc.pointee.codesigning_flags
         let csValid: Int32 = ((flags & 0x1) != 0 && (flags & 0x2) == 0) ? 1 : 0
-        return kai_sw_tool_owner(Int32(KAI_SW_GIT_HOST), home, home + "/.config/gh/hosts.yml", exe,
-                                 esString(proc.pointee.signing_id), esString(proc.pointee.team_id),
-                                 csValid, proc.pointee.is_platform_binary ? 1 : 0, nil, 1) == 1
+        var name = [CChar](repeating: 0, count: 64)
+        let claim = kai_sw_tool_claim(Int32(KAI_SW_GIT_HOST), home, home + "/.config/gh/hosts.yml", exe,
+                                      esString(proc.pointee.signing_id), esString(proc.pointee.team_id),
+                                      csValid, proc.pointee.is_platform_binary ? 1 : 0, nil, 1, &name, name.count)
+        if claim == Int32(KAI_TOOL_NONE) { return false }
+        if claim == Int32(KAI_TOOL_SIGNED) || attr == Int32(KAI_ATTR_VERIFIED.rawValue) { return true }
+        let ok = toolApproved(proc, exe: exe, claim: claim, name: String(cString: name), agent: agent)
+        if !ok { requestTool(proc, exe: exe, claim: claim, name: String(cString: name), agent: agent) }
+        return ok
+    }
+
+    // MARK: 2.0.1 tools and keys the owner approved
+
+    /// Has the owner approved this copy (or this tool for this session)?
+    private func toolApproved(_ proc: UnsafeMutablePointer<es_process_t>, exe: String, claim: Int32,
+                              name: String, agent: String) -> Bool {
+        #if KAI_STORAGE_ENFORCE
+        guard let gs = grantStore else { return false }
+        if claim == Int32(KAI_TOOL_COPY) {
+            guard let fp = tools.fingerprint(proc, pid: pid(proc), exe: exe) else { return false }
+            return kai_approval_store_tool_copy(gs, name, fp) == 1
+        }
+        if claim == Int32(KAI_TOOL_SESSION) && !agent.isEmpty {
+            ensureSession(proc, agent: agent)
+            let sid = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7)).sid
+            return !sid.isEmpty && kai_approval_store_tool_session(gs, name, sid) == 1
+        }
+        #endif
+        return false
+    }
+
+    /// Ask the owner, in the app, about this copy or this tool in this session.
+    private func requestTool(_ proc: UnsafeMutablePointer<es_process_t>, exe: String, claim: Int32,
+                             name: String, agent: String) {
+        #if KAI_STORAGE_ENFORCE
+        let sess = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7))
+        var f: [String: Any] = ["tool": name, "exe": exe, "agent": agent, "session": sess.sid, "project": sess.project]
+        if claim == Int32(KAI_TOOL_COPY) {
+            guard let fp = tools.fingerprint(proc, pid: pid(proc), exe: exe) else {
+                dlog("tool \(name): this run can't be proved (changed since it started, or something was put into it)")
+                return
+            }
+            var cmd = [CChar](repeating: 0, count: 1024)
+            kai_tool_command_path(exe, &cmd, cmd.count)
+            f["kind"] = "tool-copy"; f["fingerprint"] = fp; f["command"] = String(cString: cmd)
+        } else {
+            guard !sess.sid.isEmpty else { return }
+            f["kind"] = "tool-session"
+            f["script"] = scriptOf(proc, exe: exe)
+        }
+        ask(f, key: "\(name)|\(f["fingerprint"] as? String ?? sess.sid)")
+        #endif
+    }
+
+    #if KAI_STORAGE_ENFORCE
+    /// A request for the app's own list (~/.kai/pending-tools): only what Kai
+    /// itself saw. The app checks it again before it signs anything.
+    private func ask(_ fields: [String: Any], key: String) {
+        guard tools.shouldAsk(key) else { return }
+        var f = fields
+        let id = UUID().uuidString
+        f["id"] = id; f["ts"] = Int(Date().timeIntervalSince1970)
+        guard let d = try? JSONSerialization.data(withJSONObject: f) else { return }
+        let dir = homeDir() + "/.kai/pending-tools"
+        mkdir(dir, 0o700)
+        let fp = dir + "/" + id + ".json"
+        writeFileNoFollow(fp, Array(d), append: false)
+        if userUID >= 501 { chown(fp, userUID, userGID); chown(dir, userUID, userGID) }
+    }
+
+    /// An agent's program finished writing a *.pem / *.key: what is in it now
+    /// came from the agent's own work, so this session may read it back.
+    private func noteAgentWrote(_ proc: UnsafeMutablePointer<es_process_t>, _ p: String) {
+        guard ToolProof.isKeyName(p), let a = classify(proc), !a.isEmpty else { return }
+        ensureSession(proc, agent: a)
+        let sid = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7)).sid
+        if !sid.isEmpty, let id = ToolProof.blobID(p) { tools.noteAgentKey(session: sid, id: id) }
+    }
+    #endif
+
+    /// 2.0.1: a private key that is open to this process: anyone can download
+    /// it, the owner allowed this project's keys, or this session made it. If
+    /// not, the app is told, and asks once for the project if the key isn't
+    /// public. Only where nothing but the *.pem / *.key names protects the file.
+    private func keyIsOpen(_ proc: UnsafeMutablePointer<es_process_t>, _ p: String, agent: String) -> Bool {
+        #if KAI_STORAGE_ENFORCE
+        guard let gs = grantStore, ToolProof.isKeyName(p), kai_approval_store_key_names_only(gs, p) == 1,
+              let id = ToolProof.blobID(p) else { return false }
+        if kai_approval_store_key_open(gs, p, id) != 0 { return true }
+        guard !agent.isEmpty else { return false }
+        ensureSession(proc, agent: agent)
+        let sess = sessionFor(pid(proc), UInt32(proc.pointee.audit_token.val.7))
+        if tools.madeByAgent(session: sess.sid, id: id) { return true }
+        var root = [CChar](repeating: 0, count: 1024)
+        if kai_project_root(homeDir(), p, &root, root.count) == 1 {
+            let r = String(cString: root)
+            ask(["kind": "project-keys", "project": r, "agent": agent, "session": sess.sid, "blob": id,
+                 "file": String(p.dropFirst(r.count + 1))], key: "keys|\(r)")
+        }
+        #endif
+        return false
+    }
+
+    /// 2.0.1: an AI app's settings file with a live MCP key in it. The app
+    /// itself reads it; a script it runs doesn't need to.
+    private var mcpCache: [String: (mtime: Int64, size: Int64, key: Bool)] = [:]
+    private func mcpKeyRead(_ msg: UnsafePointer<es_message_t>, _ proc: UnsafeMutablePointer<es_process_t>, _ p: String,
+                            home: String, exe: String, sid: String, team: String, csValid: Int32) -> Bool {
+        let kind = kai_mcp_agent_settings(home, p)
+        guard kind != 0, let v = fileVersion(p, msg: msg), v.size > 0, v.size <= 32 << 20 else { return false }
+        if kai_ai_agent_by_signature(sid, team, csValid) != 0 ||
+           kai_sw_login_owner_pid(home, pid(proc), exe, sid, team, csValid) != 0 { return false }
+        let base = (exe as NSString).lastPathComponent.lowercased()
+        // git reads a project's own file to compare it (and can print it: said in the release notes)
+        if kind == 2 && base == "git" { return false }
+        if sameMakerAsParent(proc, team: team, csValid: csValid, base: base) { return false }
+        lock.lock()
+        if let c = mcpCache[p], c.mtime == v.mtime, c.size == v.size { lock.unlock(); return c.key }
+        lock.unlock()
+        guard let d = FileManager.default.contents(atPath: p) else { return false }
+        let holds = kai_mcp_settings_hold_key(p, String(decoding: d, as: UTF8.self)) == 1
+        lock.lock()
+        if mcpCache.count > 512 { mcpCache.removeAll() }
+        mcpCache[p] = (v.mtime, v.size, holds)
+        lock.unlock()
+        return holds
+    }
+
+    /// A helper of the AI app: signed by the same maker as a program above it.
+    /// Never an interpreter (node under node is somebody's script).
+    private func sameMakerAsParent(_ proc: UnsafeMutablePointer<es_process_t>, team: String, csValid: Int32, base: String) -> Bool {
+        guard csValid == 1, !team.isEmpty, !["node", "python", "python3", "ruby", "perl", "bun", "deno"].contains(base),
+              !base.hasPrefix("python") else { return false }
+        lock.lock(); let pol = policy; lock.unlock()
+        var nodes = [kai_lineage_node](repeating: kai_lineage_node(), count: 32)
+        var complete: Int32 = 0
+        let n = Int(kai_lineage_collect(pol, pid(proc), &nodes, 32, &complete))
+        guard n > 1 else { return false }
+        return (1..<n).contains { nodes[$0].cs_valid != 0 && cString(nodes[$0].team) == team }
     }
 
     /// The -s <service> (or -l <label>) of a `security find-/add-/delete-*-password` call.
@@ -1788,6 +1953,21 @@ final class StorageClient {
         let addTarget = envAddTarget[pid(proc)]
         lock.unlock()
         for (i, p) in paths.enumerated() where !p.isEmpty {
+            // 2.0.1: a script an agent runs doesn't read (or copy away) the MCP keys in an AI app's settings
+            if !agentLabel.isEmpty, i == 0, !write || ["clone", "copyfile", "link", "rename"].contains(op),
+               mcpKeyRead(msg, proc, p, home: realHome, exe: exe, sid: sid, team: team, csValid: csValid) {
+                var key = [CChar](repeating: 0, count: 160), fpb = [CChar](repeating: 0, count: 64)
+                kai_sw_identity_key(sid, team, csValid, exe, &key, key.count)
+                kai_sw_fingerprint(Int32(KAI_SW_MCP), p, &fpb, fpb.count)
+                var who = [CChar](repeating: 0, count: 96)
+                kai_agent_display_name(agentLabel, &who, who.count)
+                let stop = enforce && eff == Int32(KAI_STORAGE_BLOCK.rawValue) && !pausedStorage
+                sliceRecord(proc, who: agentLabel, identity: String(cString: key), op: recOp, fingerprint: String(cString: fpb),
+                            text: "\(String(cString: who)) ran \(procName), which tried to read an AI app's settings. " +
+                                  "They hold an API key or token for an MCP server.",
+                            notify: stop, decision: stop ? "block" : "would-block")
+                if stop { return false }
+            }
             // rename: the source is checked as a rename (G14), the destination as a write
             let isRename = op == "rename" && i == 0
             let swOp: Int32 = isRename ? Int32(KAI_SW_OP_RENAME) : (write ? Int32(KAI_SW_OP_WRITE) : Int32(KAI_SW_OP_READ))
@@ -1823,17 +2003,34 @@ final class StorageClient {
                 owner = kai_sw_login_owner_pid(home, pid(proc), exe, sid, team, csValid)
             }
             // preview.4: Codex's updater runs sh, mkdir, ... in ~/.codex/packages
-            var chain: Int32 = 0
+            var chain: Int32 = 0, direct: Int32 = 0
             if cls.helpers != 0 && swOp != Int32(KAI_SW_OP_READ) {
                 lock.lock(); let pol = policy; lock.unlock()
                 chain = kai_sw_chain_agent_pid(pol, pid(proc))
+                if cls.helpers == 2 { direct = kai_sw_chain_direct_pid(pol, pid(proc)) }   // its plugin installer
             }
             let subjAttr = attr, subjSystem = system, subjOwner = max(owner, 0)
             let allowed = kai_sw_identity_listed(allowList, identity)
             let pssh = kai_sw_platform_ssh(sid, platform, exe)
             if script == nil { script = scriptOf(proc, exe: exe) }
             // *.pem / *.key: protected only if the file holds a private key (-1 unknown = protected)
-            let keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p, write: write && !isRename) : -1
+            var keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p, write: write && !isRename) : -1
+            // 2.0.1: a key that is no secret from this process counts as none
+            var openKey = false
+            if keyMaterial == 1 && attr != Int32(KAI_ATTR_VERIFIED.rawValue) && keyIsOpen(proc, p, agent: agentLabel) {
+                keyMaterial = 0; openKey = true
+            }
+            // 2.0.1: a login tool is itself by proof, not by its name
+            var claim = Int32(KAI_TOOL_NONE), toolName = "", approved = false
+            if attr != Int32(KAI_ATTR_VERIFIED.rawValue) {
+                var tn = [CChar](repeating: 0, count: 64)
+                claim = kai_sw_tool_claim(cls.category, home, p, exe, sid, team, csValid, platform, script,
+                                          agentLabel.isEmpty ? 0 : 1, &tn, tn.count)
+                toolName = String(cString: tn)
+                if claim == Int32(KAI_TOOL_COPY) || claim == Int32(KAI_TOOL_SESSION) {
+                    approved = toolApproved(proc, exe: exe, claim: claim, name: toolName, agent: agentLabel)
+                }
+            }
             let scr = script ?? ""
             let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
               exe.withCString { ex in sid.withCString { sg in team.withCString { tm in scr.withCString { sc in
@@ -1844,6 +2041,8 @@ final class StorageClient {
                 subj.cs_valid = csValid; subj.platform = platform; subj.groups_off = groupsOff
                 subj.file_key_material = keyMaterial
                 subj.chain_agent = chain
+                subj.chain_direct = direct
+                subj.tool_approved = approved ? 1 : 0
                 subj.via_mask = viaMask
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
@@ -1863,7 +2062,7 @@ final class StorageClient {
             }
             if decision.verdict == Int32(KAI_SW_ALLOW) {
                 if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
-                if reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" ||
+                if openKey || reason == "owner" || reason == "platform ssh" || reason == "read through kai-mask" ||
                    reason == "kai-mask reads it" || reason == "kai-mask adds a setting" { cleared.insert(p) }
                 continue
             }
@@ -1872,6 +2071,7 @@ final class StorageClient {
                             notify: decision.notify != 0, decision: "log")
                 continue
             }
+            if decision.needs_tool != 0 { requestTool(proc, exe: exe, claim: decision.needs_tool, name: toolName, agent: agentLabel) }
             // DENY. Kai's own state and agent settings stay denied while paused.
             let neverTier = decision.category == Int32(KAI_SW_KAI_STATE) || decision.category == Int32(KAI_SW_AGENT_SETTINGS)
             // Being slow never turns a check off: the answer is already worked

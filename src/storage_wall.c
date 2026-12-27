@@ -1046,9 +1046,9 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
         if (rule_match(&HOME_W[i], rel, reln)) {
             /* Codex's updater runs sh, mkdir, ...; its plugin installer runs
              * git and npm, in two staging folders only. */
-            c->helpers = under(rel, ".codex/packages") ||
-                         under(rel, ".codex/plugins/.marketplace-plugin-source-staging") ||
-                         under(rel, ".codex/plugins/.remote-plugin-install-staging");
+            c->helpers = under(rel, ".codex/packages") ? 1
+                       : under(rel, ".codex/plugins/.marketplace-plugin-source-staging") ||
+                         under(rel, ".codex/plugins/.remote-plugin-install-staging") ? 2 : 0;
             return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
         }
     return -1;
@@ -1240,6 +1240,19 @@ int kai_sw_chain_agent(const kai_lineage_node *nodes, int n) {
         if (nodes[i].is_agent) return KAI_AI_NONE;   /* another agent, or one Kai can't verify */
     }
     return KAI_AI_NONE;
+}
+
+/* 2.0.1: git or npm that the agent app itself started: nothing between it and
+ * the app but git and npm. A command the AI runs goes through a shell. */
+int kai_sw_chain_direct(const kai_lineage_node *nodes, int n) {
+    if (n < 2 || !kai_sw_chain_agent(nodes, n)) return 0;
+    for (int i = 0; i < n; i++) {
+        if (kai_ai_agent_by_signature(nodes[i].signing_id, nodes[i].team, nodes[i].cs_valid)) return i > 0;
+        char b[256];
+        lower_base(nodes[i].exe, b, sizeof b);
+        if (!any_glob("git|git-*|npm|node", b)) return 0;
+    }
+    return 0;
 }
 
 int kai_ai_agent_by_name(const char *exe) {
@@ -1863,7 +1876,8 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         return d->verdict;
     }
     /* Codex's updater and the shell helpers it runs, in ~/.codex/packages. */
-    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && s->chain_agent == c.ai_agent)
+    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && s->chain_agent == c.ai_agent &&
+        (c.helpers == 1 || s->chain_direct))
         return owner_allow(d, "owner");
     /* An agent's own program and a key file it keeps in its own folder. */
     if (c.category == KAI_SW_KEYSTORE && c.needs_content && s->exe &&
