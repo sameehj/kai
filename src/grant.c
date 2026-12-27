@@ -199,7 +199,8 @@ int kai_grant_from_json(const char *json, kai_grant *out) {
  * any other record. Auditing is a side effect: it never gates a decision. */
 void kai_grant_audit(const char *action, const char *id, const char *agent,
                      const char *resource, int op, const char *outcome, const char *reason) {
-    const char *ops = op == KAI_OP_WRITE ? "write" : op == KAI_OP_CONNECT ? "connect" : "read";
+    const char *ops = op == KAI_OP_WRITE ? "write" : op == KAI_OP_CONNECT ? "connect"
+                    : op == KAI_OP_TOOL ? "tool" : op == KAI_OP_KEYS ? "keys" : "read";
     char detail[512];
     snprintf(detail, sizeof detail, "grant %s id=%s agent=%s%s%s",
              action ? action : "?", id ? id : "?", agent ? agent : "?",
@@ -877,4 +878,120 @@ int kai_rule_lookup_session(const char *dir, const char *identity, const char *d
     }
     closedir(d);
     return found;
+}
+
+int kai_rules_load(const char *dir, const unsigned char *key, size_t keylen, kai_decision_rule **out) {
+    *out = NULL;
+    DIR *d = opendir(dir ? dir : kai_rules_dir());
+    if (!d) return 0;
+    kai_decision_rule *a = NULL;
+    int n = 0, cap = 0;
+    long long now = (long long)time(NULL);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || !ends_with(e->d_name, ".json")) continue;
+        char fp[PATH_MAX];
+        if (snprintf(fp, sizeof fp, "%s/%s", dir ? dir : kai_rules_dir(), e->d_name) >= (int)sizeof fp) continue;
+        size_t l = 0;
+        char *js = kai_read_file(fp, 16384, &l);
+        kai_decision_rule r;
+        int ok = js && kai_rule_from_json(js, &r) && (!key || rule_hmac_ok(&r, key, keylen)) &&
+                 !(r.expires_utc && now >= r.expires_utc) &&
+                 (r.kind != KAI_RULE_ALLOW || (allow_ok(&r) && kai_rule_dest_ok(r.kind, r.dest)));
+        free(js);
+        if (!ok) continue;
+        if (n == cap) {
+            int nc = cap ? cap * 2 : 8;
+            kai_decision_rule *na = realloc(a, (size_t)nc * sizeof *na);
+            if (!na) break;
+            a = na; cap = nc;
+        }
+        a[n++] = r;
+    }
+    closedir(d);
+    *out = a;
+    return n;
+}
+
+/* ---- 2.0.1: keys anyone can download ----
+ * "public-keys1 <hmac>" and then one Git blob id per line; the signature is
+ * over everything after the first line. */
+#define PUBLIC_KEYS_HEAD "public-keys1 "
+
+static int blob_id_ok(const char *p) {
+    for (int i = 0; i < 40; i++) if (!isdigit((unsigned char)p[i]) && !(p[i] >= 'a' && p[i] <= 'f')) return 0;
+    return p[40] == '\n';
+}
+
+static void public_keys_mac(const char *body, size_t n, const unsigned char *key, size_t keylen, char hex[65]) {
+    sb_t b;
+    uint8_t mac[32];
+    sb_init(&b);
+    sb_adds(&b, PUBLIC_KEYS_HEAD "\n");   /* never the signature of anything else Kai signs */
+    sb_add(&b, body, n);
+    hmac_sha256(key, keylen, b.p ? b.p : "", b.len, mac);
+    sb_free(&b);
+    hex32(mac, hex);
+}
+
+char *kai_public_keys_build(const char *ids, const unsigned char *key, size_t keylen) {
+    if (!ids || !key || !keylen) return NULL;
+    size_t n = strlen(ids);
+    if (!n || n % 41) return NULL;
+    for (size_t i = 0; i < n; i += 41) if (!blob_id_ok(ids + i)) return NULL;
+    char hex[65];
+    public_keys_mac(ids, n, key, keylen, hex);
+    sb_t b;
+    sb_init(&b);
+    sb_addf(&b, PUBLIC_KEYS_HEAD "%s\n", hex);
+    sb_add(&b, ids, n);
+    return sb_take(&b);
+}
+
+static int id_cmp(const void *a, const void *b) { return memcmp(a, b, 40); }
+
+int kai_public_keys_load(const char *dir, const unsigned char *key, size_t keylen, kai_public_keys *out) {
+    memset(out, 0, sizeof *out);
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *e;
+    const size_t hl = sizeof PUBLIC_KEYS_HEAD - 1;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || !ends_with(e->d_name, ".keys")) continue;
+        char fp[PATH_MAX], hex[65];
+        if (snprintf(fp, sizeof fp, "%s/%s", dir, e->d_name) >= (int)sizeof fp) continue;
+        size_t l = 0;
+        char *t = kai_read_file(fp, 8u << 20, &l);
+        int ok = t && l > hl + 65 && !memchr(t, '\0', l) && !strncmp(t, PUBLIC_KEYS_HEAD, hl) && t[hl + 64] == '\n' &&
+                 (l - hl - 65) % 41 == 0;
+        const char *body = ok ? t + hl + 65 : NULL;
+        size_t bn = ok ? l - hl - 65 : 0;
+        if (ok && key) {
+            unsigned diff = 0;
+            public_keys_mac(body, bn, key, keylen, hex);
+            for (int i = 0; i < 64; i++) diff |= (unsigned)(hex[i] ^ t[hl + (size_t)i]);
+            ok = diff == 0;
+        }
+        for (size_t i = 0; ok && i < bn; i += 41) ok = blob_id_ok(body + i);
+        if (ok) {
+            char (*na)[41] = realloc(out->id, ((size_t)out->n + bn / 41) * sizeof *na);
+            if (na) {
+                out->id = na;
+                for (size_t i = 0; i < bn; i += 41) { memcpy(out->id[out->n], body + i, 40); out->id[out->n++][40] = '\0'; }
+            }
+        }
+        free(t);
+    }
+    closedir(d);
+    if (out->n) qsort(out->id, (size_t)out->n, sizeof *out->id, id_cmp);
+    return out->n;
+}
+
+int kai_public_keys_has(const kai_public_keys *k, const char *id) {
+    return k && k->n && id && strlen(id) == 40 && bsearch(id, k->id, (size_t)k->n, sizeof *k->id, id_cmp) != NULL;
+}
+
+void kai_public_keys_free(kai_public_keys *k) {
+    free(k->id);
+    memset(k, 0, sizeof *k);
 }

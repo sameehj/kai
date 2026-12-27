@@ -202,7 +202,7 @@ Other commands:
 
 ```
 kai/
-├── include/kai.h          public C API: the embeddable engine (the wolfSSL-style product)
+├── include/kai.h          public C API: the embeddable engine, licensed as a library
 ├── src/
 │   ├── policy.c           policy file parser, built-in defaults, path rules
 │   ├── scan.c             detectors, redact/replace/block, injection patterns
@@ -230,7 +230,7 @@ kai/
 | File | Purpose |
 |---|---|
 | `LICENSE` | **GPLv3:** anyone can use, study and modify Kai; anyone who distributes a modified version must share their source |
-| `COMMERCIAL.md` | Companies that want to embed Kai in a closed product buy a commercial license from us (the wolfSSL model) |
+| `COMMERCIAL.md` | Companies that want to embed Kai in a closed product buy a commercial license from us (dual licensing) |
 | `CLA.md` | Contributors keep their copyright but grant us a license that lets us relicense commercially. Enforced by the CLA Assistant bot on pull requests. **Needs a lawyer's review before launch.** |
 | `TRADEMARKS.md` | The name and logo are ours; forks must rename |
 | `CONTRIBUTING.md` | How to build, test, add a detector, and sign the CLA |

@@ -1,5 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
  * Minimal public-domain-style SHA-256 (FIPS 180-4), for the audit chain. */
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#endif
 #include "internal.h"
 #include <stdint.h>
 #include <string.h>
@@ -95,4 +103,54 @@ void kai_sha256_hex(const void *data, size_t n, char out[65]) {
     static const char hx[] = "0123456789abcdef";
     for (int i = 0; i < 32; i++) { out[i*2]=hx[d[i]>>4]; out[i*2+1]=hx[d[i]&15]; }
     out[64] = '\0';
+}
+
+/* SHA-256 of an open file, from its start. Remembered by the file's exact
+ * version (device, inode, size, change time to the nanosecond: a change time
+ * can't be set back), so a 50 MB program is read once. */
+int kai_sha256_fd_hex(int fd, char out[65]) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static struct { unsigned long long dev, ino; long long size, ct; char hex[65]; } seen[64];
+    static unsigned next;
+    struct stat st;
+    out[0] = '\0';
+    if (fstat(fd, &st) != 0) return 0;
+#ifdef __APPLE__
+    long long ct = (long long)st.st_ctimespec.tv_sec * 1000000000LL + st.st_ctimespec.tv_nsec;
+#else
+    long long ct = (long long)st.st_ctim.tv_sec * 1000000000LL + st.st_ctim.tv_nsec;
+#endif
+    pthread_mutex_lock(&mu);
+    for (unsigned i = 0; i < 64; i++)
+        if (seen[i].hex[0] && seen[i].ino == (unsigned long long)st.st_ino && seen[i].dev == (unsigned long long)st.st_dev &&
+            seen[i].size == (long long)st.st_size && seen[i].ct == ct) memcpy(out, seen[i].hex, 65);
+    pthread_mutex_unlock(&mu);
+    if (out[0]) return 1;
+    enum { CAP = 1 << 20 };
+    unsigned char *b = malloc(CAP);
+    if (!b) return 0;
+    uint8_t d[32];
+    off_t at = 0;
+    ssize_t r;
+#ifdef __APPLE__
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    while ((r = pread(fd, b, CAP, at)) > 0) { CC_SHA256_Update(&c, b, (CC_LONG)r); at += r; }
+    CC_SHA256_Final(d, &c);
+#else
+    sha256_ctx c;
+    sha256_init(&c);
+    while ((r = pread(fd, b, CAP, at)) > 0) { sha256_update(&c, b, (size_t)r); at += r; }
+    sha256_final(&c, d);
+#endif
+    free(b);
+    if (r < 0 || at != st.st_size) return 0;
+    for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", d[i]);
+    pthread_mutex_lock(&mu);
+    unsigned k = next++ % 64;
+    seen[k].dev = (unsigned long long)st.st_dev; seen[k].ino = (unsigned long long)st.st_ino;
+    seen[k].size = (long long)st.st_size; seen[k].ct = ct;
+    memcpy(seen[k].hex, out, 65);
+    pthread_mutex_unlock(&mu);
+    return 1;
 }

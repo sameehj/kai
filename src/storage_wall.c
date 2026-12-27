@@ -864,6 +864,10 @@ static sw_rule HOME_W[] = {
     {".codex/rules/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {".codex/skills", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
     {".codex/skills/**", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
+    /* 2.0.1: where Codex's own git and npm put a plugin before Codex checks and
+     * installs it (classify_rel marks these for helpers) */
+    {".codex/plugins/.marketplace-plugin-source-staging/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
+    {".codex/plugins/.remote-plugin-install-staging/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
     {".codex/plugins", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
     {".codex/plugins/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
     {".codex/prompts", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
@@ -1040,7 +1044,11 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
     if (!write) return -1;   /* the write-only set below: reads are fine; the anywhere rules are the caller's */
     for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++)
         if (rule_match(&HOME_W[i], rel, reln)) {
-            c->helpers = under(rel, ".codex/packages");   /* Codex's updater runs sh, mkdir, ... */
+            /* Codex's updater runs sh, mkdir, ...; its plugin installer runs
+             * git and npm, in two staging folders only. */
+            c->helpers = under(rel, ".codex/packages") ||
+                         under(rel, ".codex/plugins/.marketplace-plugin-source-staging") ||
+                         under(rel, ".codex/plugins/.remote-plugin-install-staging");
             return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
         }
     return -1;
@@ -1410,6 +1418,7 @@ static int install_location(const char *lexe, const char *lh) {
         ".local/", ".cargo/bin/", ".foundry/bin/", ".rustup/toolchains/", ".nvm/", ".volta/", ".npm-global/", ".pyenv/", ".rbenv/",
         ".asdf/", ".sdkman/", ".fly/bin/", "google-cloud-sdk/", ".gradle/", ".m2/wrapper/", ".dotnet/", ".bun/",
         ".deno/", "anaconda3/", "miniconda3/", "miniforge3/", ".local/share/mise/", ".jenv/", ".gem/", ".composer/vendor/",
+        "homebrew/", ".homebrew/", ".linuxbrew/",   /* 2.0.1: only where a tool can be; its proof is separate */
     };
     for (size_t i = 0; i < sizeof APPLE / sizeof APPLE[0]; i++)
         if (starts_with(lexe, APPLE[i])) return 2;
@@ -1593,6 +1602,80 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     }
     default: return 0;   /* .env, persistence, shell startup, tool settings, folders: no owner */
     }
+}
+
+/* 2.0.1: signatures that prove a tool: the makers' own teams. A tool signed by
+ * anyone else needs the owner's approval, like an unsigned one. */
+static const struct { const char *names, *team; } TOOL_TEAMS[] = {
+    {"gh", "VEKTX9H2N7"},                                              /* GitHub */
+    {"docker|docker-*|com.docker.*|kubectl", "9BNSXJN65R"},            /* Docker */
+    {"terraform|vault", "D38WU7D763"},                                 /* HashiCorp */
+    {"op", "2BUA8C4S2C"},                                              /* 1Password */
+};
+
+int kai_sw_tool_name(const char *exe) {
+    static const tool_id *const T[] = {&T_SSH, &T_GPG, &T_CLOUD, &T_KUBE, &T_GIT_HOST, &T_PKG, &T_DEPLOY,
+                                       &T_SOLANA, &T_ETHEREUM, &T_BITCOIN, &T_KEYSTORE};
+    if (!exe || !*exe) return 0;
+    char b[256];
+    lower_base(exe, b, sizeof b);
+    for (size_t i = 0; i < sizeof HISTORY_OWNERS / sizeof HISTORY_OWNERS[0]; i++)
+        if (any_glob(HISTORY_OWNERS[i].names, b)) return 1;
+    if (any_glob(INTERPRETERS, b)) return 0;
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (T[i]->names && any_glob(T[i]->names, b)) return 1;
+    return 0;
+}
+
+/* What an interpreter-run tool is called, from its script: ".../bin/aws" is
+ * aws, ".../npm/bin/npm-cli.js" is npm. For the owner's eyes and the grant. */
+static void script_tool_name(const char *script, char *out, size_t n) {
+    static const struct { const char *mark, *name; } M[] = {
+        {"/awscli", "aws"}, {"/aws-cli", "aws"}, {"/google-cloud-sdk/", "gcloud"}, {"azure", "az"}, {"oci", "oci"},
+        {"/node_modules/npm/", "npm"}, {"/node_modules/yarn/", "yarn"}, {"/node_modules/pnpm/", "pnpm"},
+        {"/node_modules/corepack/", "corepack"}, {"twine", "twine"}, {"pip", "pip"}, {"poetry", "poetry"},
+        {"/node_modules/firebase-tools/", "firebase"}, {"/node_modules/vercel/", "vercel"},
+        {"/node_modules/netlify-cli/", "netlify"}, {"/node_modules/wrangler/", "wrangler"},
+        {"/node_modules/supabase/", "supabase"}, {"gradle", "gradle"}, {"maven", "mvn"}, {"plexus-classworlds", "mvn"},
+        {"composer", "composer"}, {"/bin/gem", "gem"}, {"/bin/bundle", "bundle"}, {"rubygems", "gem"},
+    };
+    char l[1024];
+    lower_copy(l, sizeof l, script ? script : "");
+    for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
+        if (strstr(l, M[i].mark)) { kai_strlcpy(out, M[i].name, n); return; }
+    lower_base(l, out, n);
+}
+
+int kai_sw_tool_claim(int category, const char *home, const char *path, const char *exe,
+                      const char *signing_id, const char *team, int cs_valid, int platform,
+                      const char *script, int by_agent, char *name, size_t n) {
+    if (name && n) name[0] = '\0';
+    if (!kai_sw_tool_owner(category, home, path, exe, signing_id, team, cs_valid, platform, script, by_agent))
+        return KAI_TOOL_NONE;
+    /* These are owned by signature already (and the agents' own logins by
+     * kai_sw_login_owner). */
+    if (category == KAI_SW_BROWSER || category == KAI_SW_EDITOR_EXT || category == KAI_SW_KAI_STATE ||
+        category == KAI_SW_AI_LOGIN) return KAI_TOOL_SIGNED;
+    const char *sid = signing_id ? signing_id : "", *tm = team ? team : "";
+    char b[256], nm[64];
+    lower_base(exe, b, sizeof b);
+    int script_run = category != KAI_SW_SHELL_HISTORY && any_glob(INTERPRETERS, b);
+    if (script_run) script_tool_name(script, nm, sizeof nm);
+    else kai_strlcpy(nm, b, sizeof nm);
+    if (name && n) kai_strlcpy(name, nm, n);
+    /* A script runs under an interpreter anyone can start, and loads modules
+     * from outside its folder. The AWS CLI's program does too: AWS_CONFIG_FILE
+     * can name a plugin folder. */
+    if (script_run || !strcmp(b, "aws") || !strcmp(b, "aws_completer")) return KAI_TOOL_SESSION;
+    if (apple_signed(sid, tm, cs_valid, platform)) return KAI_TOOL_SIGNED;
+    if (cs_valid && tm[0]) {
+        for (size_t i = 0; i < sizeof TOOL_TEAMS / sizeof TOOL_TEAMS[0]; i++)
+            if (!strcmp(tm, TOOL_TEAMS[i].team) && any_glob(TOOL_TEAMS[i].names, b)) return KAI_TOOL_SIGNED;
+        if (category == KAI_SW_KUBE && !strcmp(tm, "9BNSXJN65R")) return KAI_TOOL_SIGNED;   /* Docker Desktop's app */
+        if (category == KAI_SW_WALLET && !by_agent)
+            for (size_t i = 0; i < sizeof WALLET_APPS / sizeof WALLET_APPS[0]; i++)
+                if (signed_app_match(&WALLET_APPS[i].app, 1, home, exe, sid, tm, cs_valid)) return KAI_TOOL_SIGNED;
+    }
+    return KAI_TOOL_COPY;
 }
 
 int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
@@ -1832,8 +1915,25 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     /* §3A: the file's owning tool reads (and writes) it, even for an agent. */
     if (c.category != KAI_SW_ANCESTOR && s->exe &&
         kai_sw_tool_owner(c.category, home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->platform,
-                          s->script, by_agent))
-        return owner_allow(d, "owner");
+                          s->script, by_agent)) {
+        /* 2.0.1: its name and folder only say which tool it claims to be. A
+         * person's own command keeps working as before; an agent's, or one Kai
+         * can't trace to a person, needs a signature or the owner's approval. */
+        int claim = kai_sw_tool_claim(c.category, home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->platform,
+                                      s->script, by_agent, d->tool, sizeof d->tool);
+        if (claim == KAI_TOOL_SIGNED || s->tool_approved || s->attribution == KAI_ATTR_VERIFIED) return owner_allow(d, "owner");
+        d->verdict = KAI_SW_DENY;
+        d->notify = 1;
+        d->needs_tool = claim;
+        char who[96];
+        if (by_agent) kai_agent_display_name(s->agent, who, sizeof who);
+        else kai_strlcpy(who, "A program Kai couldn't identify", sizeof who);
+        snprintf(d->text, sizeof d->text, "%s ran %s, which uses your %s. Kai can't confirm it's the real %s, so it stopped it. "
+                 "%s", who, d->tool, c.label, d->tool,
+                 claim == KAI_TOOL_COPY || by_agent ? "You can allow it in Kai." : "Run it from your terminal instead.");
+        kai_strlcpy(d->reason, "tool not confirmed", sizeof d->reason);
+        return d->verdict;
+    }
 
     if (s->attribution != KAI_ATTR_VERIFIED) {
         d->verdict = KAI_SW_DENY;

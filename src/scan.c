@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial */
 #include "internal.h"
 
+#include <glob.h>
+#include <pwd.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1141,6 +1143,58 @@ int kai_new_key_file(const kai_policy *p, const char *path, const char *cwd) {
     return ok;
 }
 
+int kai_key_names_only(const kai_policy *p, const char *path, const char *cwd) {
+    char why[256];
+    if (!p || !path || !kai_path_protected(p, path, cwd, why, sizeof why) || !key_name_rule(why)) return 0;
+    char *np = kai_normalize_path(path, cwd);
+    int ok = np && only_key_name_rules_resolved(p, np);
+    free(np);
+    return ok;
+}
+
+#define FILES_JUDGES_KEYS 56   /* the first Files extension that decides keys by proof */
+
+/* The running Files check guards this person's files (not a test's HOME). */
+static int files_judges_keys(void) {
+    const char *home = getenv("HOME");
+    struct passwd *pw = getpwuid(getuid());
+    return home && pw && pw->pw_dir && !strcmp(home, pw->pw_dir) &&
+           kai_wall_observed_level("storage") == 2 && kai_wall_running_build("storage") >= FILES_JUDGES_KEYS;
+}
+
+int kai_key_left_open(const kai_policy *p, const char *path, const char *cwd) {
+    if (!kai_key_names_only(p, path, cwd)) return 0;
+    if (files_judges_keys()) return 1;
+    /* Without it: what the owner approved. The hook can't read the approval
+     * key, so by location: agents can't write there. */
+    char *np = kai_normalize_path(path, cwd), real[PATH_MAX], id[41] = "";
+    int ok = 0;
+    if (np && realpath(np, real)) {
+        size_t n = 0;
+        struct stat st;
+        char *b = stat(real, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= KEY_FILE_MAX
+                      ? kai_read_file(real, KEY_FILE_MAX, &n) : NULL;
+        if (b && n == (size_t)st.st_size) kai_git_blob_id(b, n, id);
+        free(b);
+        kai_decision_rule *r = NULL;
+        int nr = kai_rules_load(NULL, NULL, 0, &r);
+        for (int i = 0; i < nr && !ok; i++)
+            ok = r[i].op == KAI_OP_KEYS && r[i].kind == KAI_RULE_ALLOW && r[i].authenticated &&
+                 !strcmp(r[i].identity, KAI_KEYS_IDENTITY) && kai_path_in_project(r[i].dest, real);
+        free(r);
+        if (!ok && id[0]) {
+            char dir[PATH_MAX];
+            kai_public_keys k;
+            snprintf(dir, sizeof dir, "%s/public-keys", kai_home());
+            kai_public_keys_load(dir, NULL, 0, &k);
+            ok = kai_public_keys_has(&k, id);
+            kai_public_keys_free(&k);
+        }
+    }
+    free(np);
+    return ok;
+}
+
 int kai_path_protected_as(const kai_policy *p, const char *agent, const char *path,
                           const char *cwd, char *why, size_t whylen) {
     char scratch[256];
@@ -1333,6 +1387,7 @@ static int path_hit(path_scan_t *ps, const char *path) {
     if (!kai_path_protected_as(ps->p, ps->agent, path, ps->cwd, ps->why, ps->whylen)) return 0;
     if (kai_rule_is_kai_program(ps->why)) return 0;   /* judged by kai_command_tampers_kai */
     if (ps->reader && !ps->writes && public_ssh_file(path, ps->cwd)) return 0;
+    if (key_name_rule(ps->why) && kai_key_left_open(ps->p, path, ps->cwd)) return 0;
     return !(ps->skip && ps->skip(ps->why, ps->skip_ud));
 }
 
@@ -1340,10 +1395,33 @@ static int path_char(char c) {
     return isalnum((unsigned char)c) || strchr("._/~+@%-", c);
 }
 
+/* 2.0.1: "certs/*.pem": the word names files, so judge the files. 1 when it
+ * matches at least one and every one of them may be read; then the word itself
+ * isn't a protected path. Only where nothing but *.pem / *.key would stop it. */
+static int glob_all_allowed(path_scan_t *ps, const char *w) {
+    enum { MATCHES_MAX = 4096 };
+    if (!strpbrk(w, "*?[") || !kai_key_names_only(ps->p, w, ps->cwd)) return 0;
+    for (const char *c = w; *c; c++) if (!path_char(*c) && !strchr("*?[]!^", *c)) return 0;
+    char *exp = kai_expand_home(w), full[4400];
+    if (!exp) return 0;
+    int n = exp[0] == '/' ? snprintf(full, sizeof full, "%s", exp)
+                          : snprintf(full, sizeof full, "%s/%s", ps->cwd ? ps->cwd : "", exp);
+    free(exp);
+    if (n <= 0 || (size_t)n >= sizeof full || full[0] != '/') return 0;
+    glob_t g;
+    memset(&g, 0, sizeof g);
+    int ok = glob(full, GLOB_NOSORT, NULL, &g) == 0 && g.gl_pathc > 0 && g.gl_pathc <= MATCHES_MAX;
+    for (size_t i = 0; ok && i < g.gl_pathc; i++) ok = !path_hit(ps, g.gl_pathv[i]);
+    globfree(&g);
+    if (ok && ps->why && ps->whylen) ps->why[0] = '\0';
+    return ok;
+}
+
 /* Check one string: the whole thing as a path, then every path-looking run
  * inside it (so open('/Users/u/.ssh/id_rsa') or --key=~/.aws/creds count). */
 static void scan_string(path_scan_t *ps, const char *w) {
     if (ps->hit || !w || !*w) return;
+    if (glob_all_allowed(ps, w)) return;
     if (w[0] != '-' && (strchr(w, '/') || w[0] == '~' || strchr(w, '.')) && path_hit(ps, w)) {
         ps->hit = 1;
         return;

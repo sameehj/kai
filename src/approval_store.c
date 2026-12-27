@@ -54,6 +54,9 @@ struct kai_approval_store {
     kai_grant *grants;
     _Atomic unsigned char *consumed; /* per-grant one-shot spend flag (parallel) */
     int ngrants;
+    kai_decision_rule *rules;      /* 2.0.1: the owner's approved tools and projects (op TOOL, KEYS) */
+    int nrules;
+    kai_public_keys public_keys;   /* 2.0.1: keys anyone can download */
     unsigned long generation;
 
     int read_only;                 /* B1: an extension's store - the app alone cleans up */
@@ -61,7 +64,7 @@ struct kai_approval_store {
     int nspent, capspent;
     long long last_check;          /* epoch of last reload re-stat */
     long long policy_mtime;
-    long long grants_mtime;
+    long long grants_mtime, rules_mtime, public_mtime;
 
     /* Paths this snapshot doesn't protect (kai_approval_store_protected_open):
      * the exact path, for this snapshot and home only. A protected path is
@@ -106,6 +109,40 @@ static long long grants_dir_mtime(const char *dir) {
 static long long file_mtime(const char *path) {
     struct stat st;
     return (path && *path && stat(path, &st) == 0) ? (long long)st.st_mtime : 0;
+}
+
+/* "<kai home>/<name>", beside the grants folder. */
+static void beside_grants(const kai_approval_store *s, const char *name, char *out, size_t n) {
+    kai_strlcpy(out, s->grants_dir, n);
+    char *slash = strrchr(out, '/');
+    if (slash) kai_strlcpy(slash + 1, name, n - (size_t)(slash + 1 - out));
+    else out[0] = '\0';
+}
+
+static void sibling_mtimes(const kai_approval_store *s, long long *rules, long long *pub) {
+    char d[PATH_MAX];
+    beside_grants(s, "rules", d, sizeof d);
+    *rules = *d ? grants_dir_mtime(d) : 0;
+    beside_grants(s, "public-keys", d, sizeof d);
+    *pub = *d ? grants_dir_mtime(d) : 0;
+}
+
+/* 2.0.1: approved tools, projects and public keys. No key: none of them. */
+static void load_owner_approvals(kai_approval_store *s) {
+    char d[PATH_MAX];
+    free(s->rules);
+    s->rules = NULL;
+    s->nrules = 0;
+    kai_public_keys_free(&s->public_keys);
+    if (!s->keylen) return;
+    beside_grants(s, "rules", d, sizeof d);
+    int n = *d ? kai_rules_load(d, s->key, s->keylen, &s->rules) : 0, k = 0;
+    for (int i = 0; i < n; i++)
+        if ((s->rules[i].op == KAI_OP_TOOL || s->rules[i].op == KAI_OP_KEYS) && s->rules[i].kind == KAI_RULE_ALLOW &&
+            s->rules[i].authenticated) s->rules[k++] = s->rules[i];
+    s->nrules = k;
+    beside_grants(s, "public-keys", d, sizeof d);
+    if (*d) kai_public_keys_load(d, s->key, s->keylen, &s->public_keys);
 }
 
 /* load a fresh policy+grants snapshot into the store (caller holds wrlock) */
@@ -165,6 +202,8 @@ static void load_snapshot(kai_approval_store *s, int first) {
 
     s->policy_mtime = file_mtime(s->policy_path[0] ? s->policy_path : kai_policy_file());
     s->grants_mtime = grants_dir_mtime(s->grants_dir);
+    sibling_mtimes(s, &s->rules_mtime, &s->public_mtime);
+    load_owner_approvals(s);
     s->generation++;
 }
 
@@ -213,6 +252,8 @@ void kai_approval_store_close(kai_approval_store *s) {
     free(s->grants);
     free(s->consumed);
     free(s->spent);
+    free(s->rules);
+    kai_public_keys_free(&s->public_keys);
     pthread_rwlock_destroy(&s->lock);
     pthread_mutex_destroy(&s->clear_mu);
     free(s->clear);
@@ -226,8 +267,9 @@ int kai_approval_store_reload(kai_approval_store *s, int force) {
     if (!force && (now - s->last_check) < s->debounce) { pthread_rwlock_unlock(&s->lock); return 0; }
     s->last_check = now;
     long long pm = file_mtime(s->policy_path[0] ? s->policy_path : kai_policy_file());
-    long long gm = grants_dir_mtime(s->grants_dir);
-    if (!force && pm == s->policy_mtime && gm == s->grants_mtime) {
+    long long gm = grants_dir_mtime(s->grants_dir), rm = 0, km = 0;
+    sibling_mtimes(s, &rm, &km);
+    if (!force && pm == s->policy_mtime && gm == s->grants_mtime && rm == s->rules_mtime && km == s->public_mtime) {
         pthread_rwlock_unlock(&s->lock); return 0;   /* nothing changed */
     }
     load_snapshot(s, 0);
@@ -428,6 +470,14 @@ int kai_approval_store_own_state_exempt(kai_approval_store *s, const char *agent
     return r;
 }
 
+int kai_approval_store_key_names_only(kai_approval_store *s, const char *path) {
+    if (!s) return 0;
+    pthread_rwlock_rdlock(&s->lock);
+    int r = kai_key_names_only(s->policy, path, NULL);
+    pthread_rwlock_unlock(&s->lock);
+    return r;
+}
+
 /* 2.0.1: kai_key_name_cleared / kai_new_key_file over the same snapshot. */
 int kai_approval_store_key_cleared(kai_approval_store *s, const char *path, const char *rule, int write) {
     if (!s) return 0;
@@ -459,4 +509,45 @@ int kai_approval_store_revoke(kai_approval_store *s, const char *id_prefix) {
     if (removed) s->generation++;
     pthread_rwlock_unlock(&s->lock);
     return removed;
+}
+
+/* ---- 2.0.1: the owner's approved tools and project keys ---- */
+
+int kai_approval_store_tool_copy(kai_approval_store *s, const char *name, const char *fingerprint) {
+    if (!s || !name || !*name || !fingerprint || strlen(fingerprint) != 64) return 0;
+    char id[96];
+    snprintf(id, sizeof id, KAI_TOOL_IDENTITY "%s", fingerprint);
+    pthread_rwlock_rdlock(&s->lock);
+    int ok = 0;
+    for (int i = 0; i < s->nrules && !ok; i++)
+        ok = s->rules[i].op == KAI_OP_TOOL && !strcmp(s->rules[i].agent, name) && !strcmp(s->rules[i].identity, id);
+    pthread_rwlock_unlock(&s->lock);
+    return ok;
+}
+
+int kai_approval_store_tool_session(kai_approval_store *s, const char *name, const char *session) {
+    if (!s || !name || !*name || !session || !*session) return 0;
+    char res[96];
+    long long now = (long long)time(NULL);
+    snprintf(res, sizeof res, KAI_TOOL_RESOURCE "%s", name);
+    pthread_rwlock_rdlock(&s->lock);
+    int ok = 0;
+    for (int i = 0; i < s->ngrants && !ok; i++) {
+        const kai_grant *g = &s->grants[i];
+        ok = g->op == KAI_OP_TOOL && g->authenticated && !strcmp(g->resource, res) && !strcmp(g->session_id, session) &&
+             g->expires_utc != 0 && now < g->expires_utc && s->keylen && kai_grant_hmac_ok(g, s->key, s->keylen);
+    }
+    pthread_rwlock_unlock(&s->lock);
+    return ok;
+}
+
+int kai_approval_store_key_open(kai_approval_store *s, const char *path, const char *blob_id) {
+    if (!s) return 0;
+    pthread_rwlock_rdlock(&s->lock);
+    int r = blob_id && *blob_id && kai_public_keys_has(&s->public_keys, blob_id) ? 1 : 0;
+    for (int i = 0; i < s->nrules && !r; i++)
+        if (s->rules[i].op == KAI_OP_KEYS && !strcmp(s->rules[i].identity, KAI_KEYS_IDENTITY) &&
+            kai_path_in_project(s->rules[i].dest, path)) r = 2;
+    pthread_rwlock_unlock(&s->lock);
+    return r;
 }

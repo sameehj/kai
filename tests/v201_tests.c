@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
+ * 2.0.1: login tools by proof, keys anyone can download, one approval per
+ * project, which settings files hold agents' MCP keys.
+ * No key material here: keys are made at run time. */
+#include "../src/internal.h"
+#include "../include/kai.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static int checks, failures;
+#define CHECK(c, name) do { checks++; if (!(c)) { failures++; printf("  FAIL %s\n", name); } else printf("  ok   %s\n", name); } while (0)
+
+static char base[600];
+static const unsigned char KEY[32] = {1, 2, 3, 4, 5, 6, 7, 8};
+static const unsigned char OTHER[32] = {9};
+
+static void put(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(text, f); fclose(f); }
+}
+static const char *at(const char *rel) {
+    static char b[8][900];
+    static int i;
+    i = (i + 1) % 8;
+    snprintf(b[i], sizeof b[i], "%s/%s", base, rel);
+    return b[i];
+}
+
+/* one decision: a tool an agent runs */
+static int decide(int attr, const char *path, const char *exe, const char *sid, const char *team, int valid,
+                  const char *script, int approved, kai_sw_decision *d) {
+    kai_sw_subject s;
+    memset(&s, 0, sizeof s);
+    memset(d, 0, sizeof *d);
+    s.attribution = attr; s.process = "p"; s.agent = attr == KAI_ATTR_AGENT ? "claude" : "";
+    s.exe = exe; s.signing_id = sid; s.team = team; s.cs_valid = valid; s.script = script;
+    s.file_key_material = -1; s.tool_approved = approved;
+    return kai_sw_decide(&s, "/Users/u", path, KAI_SW_OP_READ, 0, d);
+}
+
+static void tools(void) {
+    kai_sw_decision d;
+    const char *gh = "/opt/homebrew/Cellar/gh/2.76.1/bin/gh", *hosts = "/Users/u/.config/gh/hosts.yml";
+    const char *aws = "/Users/u/.aws/credentials", *py = "/opt/homebrew/opt/python@3.13/bin/python3.13";
+    const char *awss = "/opt/homebrew/Cellar/awscli/2.17.0/libexec/bin/aws";
+    printf("tools by proof\n");
+    CHECK(decide(KAI_ATTR_AGENT, hosts, gh, "", "", 0, NULL, 0, &d) == KAI_SW_DENY && d.needs_tool == KAI_TOOL_COPY &&
+          !strcmp(d.tool, "gh"), "an unsigned gh an agent runs: stopped, can be approved");
+    CHECK(decide(KAI_ATTR_AGENT, hosts, "/Users/u/.local/bin/gh", "", "", 0, NULL, 0, &d) == KAI_SW_DENY,
+          "a fake gh in ~/.local/bin: stopped");
+    CHECK(decide(KAI_ATTR_AGENT, hosts, "/opt/homebrew/bin/gh", "gh", "ABCDE12345", 1, NULL, 0, &d) == KAI_SW_DENY,
+          "a gh signed by somebody else: stopped");
+    CHECK(decide(KAI_ATTR_AGENT, hosts, gh, "", "", 0, NULL, 1, &d) == KAI_SW_ALLOW, "the approved copy: open");
+    CHECK(decide(KAI_ATTR_VERIFIED, hosts, gh, "", "", 0, NULL, 0, &d) == KAI_SW_ALLOW, "your own gh: open, no question");
+    CHECK(decide(KAI_ATTR_INDETERMINATE, hosts, gh, "", "", 0, NULL, 0, &d) == KAI_SW_DENY, "a gh Kai can't trace: stopped");
+    CHECK(decide(KAI_ATTR_AGENT, "/Users/u/.ssh/id_ed25519", gh, "", "", 0, NULL, 1, &d) == KAI_SW_DENY,
+          "an approved gh doesn't get other secrets");
+    CHECK(decide(KAI_ATTR_AGENT, aws, py, "", "", 0, awss, 0, &d) == KAI_SW_DENY && d.needs_tool == KAI_TOOL_SESSION &&
+          !strcmp(d.tool, "aws"), "aws: asked per session");
+    CHECK(decide(KAI_ATTR_AGENT, aws, py, "", "", 0, awss, 1, &d) == KAI_SW_ALLOW, "aws allowed for this session: open");
+    CHECK(kai_sw_tool_name(gh) && !kai_sw_tool_name("/bin/ls"), "which programs Kai notes at start");
+}
+
+static void copies(void) {
+    char a[65], b[65], c[65];
+    int files = 0;
+    char cmd[2600];
+    printf("exact copies\n");
+    snprintf(cmd, sizeof cmd, "cd '%s' && mkdir -p bin lib && printf 'int f(void){return 1;}' > f.c && printf 'int f(void);int main(void){return f();}' > m.c"
+             " && cc -dynamiclib -install_name @rpath/libf.dylib -o lib/libf.dylib f.c && cc -o bin/tool m.c -Llib -lf -Wl,-rpath,@executable_path/../lib", base);
+    CHECK(system(cmd) == 0, "build a tool with its own library");
+    const char *exe = at("bin/tool");
+    CHECK(kai_tool_fingerprint(exe, 0, 0, 0, a, &files) && files == 2 && strlen(a) == 64, "the program and its library count");
+    CHECK(kai_tool_fingerprint(exe, 0, 0, 0, b, NULL) && !strcmp(a, b), "the same copy: the same fingerprint");
+    struct timespec ts;
+    usleep(20000);
+    clock_gettime(CLOCK_REALTIME, &ts);
+    long long started = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    CHECK(kai_tool_fingerprint(exe, started, 0, 0, b, NULL) && !strcmp(a, b), "unchanged since it started: counts");
+    usleep(20000);
+    snprintf(cmd, sizeof cmd, "cd '%s' && mv lib/libf.dylib x && mv x lib/libf.dylib", base);
+    CHECK(system(cmd) == 0 && !kai_tool_fingerprint(exe, started, 0, 0, b, NULL), "a library swapped away and back: doesn't count");
+    snprintf(cmd, sizeof cmd, "cd '%s' && printf 'int f(void){return 2;}' > f.c && cc -dynamiclib -install_name @rpath/libf.dylib -o lib/libf.dylib f.c", base);
+    CHECK(system(cmd) == 0 && kai_tool_fingerprint(exe, 0, 0, 0, c, NULL) && strcmp(a, c), "another library: another fingerprint");
+    snprintf(cmd, sizeof cmd, "rm '%s/lib/libf.dylib'", base);
+    CHECK(system(cmd) == 0 && !kai_tool_fingerprint(exe, 0, 0, 0, c, NULL), "a missing library: no fingerprint");
+    put(at("script"), "#!/bin/sh\necho hi\n");
+    CHECK(!kai_tool_fingerprint(at("script"), 0, 0, 0, c, NULL), "a script: no fingerprint");
+    CHECK(kai_env_injects("DYLD_INSERT_LIBRARIES") && !kai_env_injects("PATH"), "a variable that puts code into a program");
+}
+
+static void save(const char *dir, const char *name, char *json) {
+    char p[900];
+    mkdir(at(dir), 0700);
+    snprintf(p, sizeof p, "%s/%s/%s", base, dir, name);
+    if (json) put(p, json);
+    free(json);
+}
+
+static void approvals(void) {
+    char fp[65], fp2[65], id[100], err[256] = "";
+    memset(fp, 'a', 64); fp[64] = 0;
+    memset(fp2, 'b', 64); fp2[64] = 0;
+    long long now = time(NULL);
+    printf("approvals\n");
+    mkdir(at("grants"), 0700);
+    snprintf(id, sizeof id, "%s%s", KAI_TOOL_IDENTITY, fp);
+    save("rules", "a.json", kai_rule_build_json_until("a", KAI_RULE_ALLOW, id, "gh", "/opt/homebrew/bin/gh", KAI_OP_TOOL, now, 0, 1, KEY, 32));
+    snprintf(id, sizeof id, "%s%s", KAI_TOOL_IDENTITY, fp2);
+    save("rules", "b.json", kai_rule_build_json_until("b", KAI_RULE_ALLOW, id, "gh", "/opt/homebrew/bin/gh", KAI_OP_TOOL, now, 0, 1, OTHER, 32));
+    char proj[700];
+    snprintf(proj, sizeof proj, "%s/proj", base);
+    save("rules", "c.json", kai_rule_build_json_until("c", KAI_RULE_ALLOW, KAI_KEYS_IDENTITY, "claude", proj, KAI_OP_KEYS, now, 0, 1, KEY, 32));
+    char blob[41], blob2[41], ids[128];
+    kai_git_blob_id("hello\n", 6, blob);
+    CHECK(!strcmp(blob, "ce013625030ba8dba906f756967f9e9ca394464a"), "Git's own id for a file");
+    kai_git_blob_id("other\n", 6, blob2);
+    snprintf(ids, sizeof ids, "%s\n", blob);
+    save("public-keys", "p.keys", kai_public_keys_build(ids, KEY, 32));
+    snprintf(ids, sizeof ids, "%s\n", blob2);
+    save("public-keys", "forged.keys", kai_public_keys_build(ids, OTHER, 32));
+    kai_approval_store *s = kai_approval_store_open_ro(NULL, at("grants"), KEY, 32, 0);
+    CHECK(s != NULL, "open the store");
+    if (!s) { printf("  %s\n", err); return; }
+    CHECK(kai_approval_store_tool_copy(s, "gh", fp), "the approved copy");
+    CHECK(!kai_approval_store_tool_copy(s, "aws", fp), "...isn't another tool");
+    CHECK(!kai_approval_store_tool_copy(s, "gh", fp2), "an approval signed with another key: refused");
+    CHECK(!kai_approval_store_tool_session(s, "aws", "S1"), "no session approval yet");
+    CHECK(kai_approval_store_key_open(s, at("elsewhere/x"), blob) == 1, "a key anyone can download: open");
+    CHECK(!kai_approval_store_key_open(s, at("elsewhere/x"), blob2), "a list signed with another key: refused");
+    CHECK(kai_approval_store_key_open(s, at("proj/certs/x"), blob2) == 2, "the project the owner allowed: open");
+    CHECK(!kai_approval_store_key_open(s, at("proj2/x"), blob2), "...the folder next to it isn't");
+    kai_approval_store_close(s);
+}
+
+static void projects(void) {
+    char out[900], h[700];
+    printf("projects and settings\n");
+    mkdir(at("home"), 0755); mkdir(at("home/w"), 0755); mkdir(at("home/w/.git"), 0755); mkdir(at("home/w/certs"), 0755);
+    mkdir(at("home/.git"), 0755);
+    snprintf(h, sizeof h, "%s/home", base);
+    CHECK(kai_project_root(h, at("home/w/certs/x"), out, sizeof out) && !strcmp(out, at("home/w")), "the project of a file");
+    CHECK(!kai_project_root(h, at("home/x/y"), out, sizeof out), "the home folder is never a project");
+    CHECK(kai_mcp_agent_settings("/Users/u", "/Users/u/.claude.json") == 1 &&
+          kai_mcp_agent_settings("/Users/u", "/Users/u/p/.mcp.json") == 2, "an agent's MCP settings");
+    CHECK(!kai_mcp_agent_settings("/Users/u", "/Users/u/.config/my-server/mcp.json"), "an MCP server's own settings: its own");
+}
+
+int main(void) {
+    char d[] = "/tmp/kai-v201-XXXXXX";
+    if (!mkdtemp(d) || !realpath(d, base)) return 1;
+    setenv("HOME", base, 1);
+    setenv("KAI_HOME", at("kai"), 1);
+    mkdir(at("kai"), 0700);
+    tools(); copies(); approvals(); projects();
+    char rm[700];
+    snprintf(rm, sizeof rm, "rm -rf '%s'", base);
+    if (system(rm) != 0) printf("  note: couldn't remove %s\n", base);
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

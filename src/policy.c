@@ -946,6 +946,8 @@ int kai_path_is_policy_store(const char *path) {
     if (under_dir(path, dir)) return 1;
     snprintf(dir, sizeof dir, "%s/pending-policy", kai_home());
     if (under_dir(path, dir)) return 1;
+    snprintf(dir, sizeof dir, "%s/public-keys", kai_home());   /* 2.0.1: signed by the app */
+    if (under_dir(path, dir)) return 1;
     return 0;
 }
 

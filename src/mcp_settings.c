@@ -192,3 +192,28 @@ int kai_mcp_settings_hold_key(const char *path, const char *txt) {
     cJSON_Delete(o);
     return hit;
 }
+
+int kai_mcp_agent_settings(const char *home, const char *path) {
+    static const char *const HOME_FILES[] = {
+        ".claude.json", ".cursor/mcp.json", ".codex/config.toml", ".gemini/settings.json", ".qwen/settings.json",
+        ".codeium/windsurf/mcp_config.json", "Library/Application Support/Claude/claude_desktop_config.json",
+        "Library/Application Support/Code/User/mcp.json",
+    };
+    size_t hl = home ? strlen(home) : 0;
+    while (hl > 1 && home[hl - 1] == '/') hl--;
+    if (!path) return 0;
+    if (hl && !strncasecmp(path, home, hl) && path[hl] == '/') {
+        const char *rel = path + hl + 1;
+        for (size_t i = 0; i < sizeof HOME_FILES / sizeof HOME_FILES[0]; i++)
+            if (!strcasecmp(rel, HOME_FILES[i])) return 1;
+        /* Claude Code's own copies of ~/.claude.json */
+        if (!strncasecmp(rel, ".claude.json.", 13) || !strncasecmp(rel, ".claude/backups/.claude.json.", 29)) return 1;
+    }
+    static const char *const ENDS[] = {"/.mcp.json", "/.vscode/mcp.json", "/.cursor/mcp.json"};
+    size_t l = strlen(path);
+    for (size_t i = 0; i < sizeof ENDS / sizeof ENDS[0]; i++) {
+        size_t e = strlen(ENDS[i]);
+        if (l > e && !strcasecmp(path + l - e, ENDS[i])) return 2;
+    }
+    return 0;
+}

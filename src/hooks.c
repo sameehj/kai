@@ -570,6 +570,7 @@ static int file_holds_sensitive(const kai_policy *p, const char *file, const cha
     char *abs = exp ? kai_normalize_path(exp, cwd) : NULL;
     free(exp);
     if (!abs) return 0;
+    if (kai_key_left_open(p, abs, NULL)) { free(abs); return 0; }   /* 2.0.1: a private key the agent may read */
     struct stat st;
     int hit = 0;
     /* preview.4: a .env is judged by its name and never opened here. Only
@@ -740,7 +741,8 @@ static int patch_touches_protected(const kai_policy *p, const char *agent, const
                 while (pl && (path[pl - 1] == '\r' || path[pl - 1] == ' ')) pl--;
                 path[pl] = '\0';
                 if (pl && kai_path_protected_as(p, agent, path, cwd, why, whylen) &&
-                    !(i == 0 && kai_new_key_file(p, path, cwd))) return 1;   /* 2.0.1: a new key file is empty */
+                    !(i == 0 && kai_new_key_file(p, path, cwd)) &&           /* 2.0.1: a new key file is empty */
+                    !kai_key_left_open(p, path, cwd)) return 1;
             }
         }
         line = end ? end + 1 : NULL;
@@ -1667,6 +1669,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             if (fp && kai_path_protected_as(p, source, fp, cwd, why, sizeof why)) {
                 if (is_read_tool && kai_control_read_allowed(why)) continue; /* own config read: allow */
                 if (file_op && !strcmp(file_op, "write") && kai_new_key_file(p, fp, cwd)) continue; /* 2.0.1: nothing in it yet */
+                if (kai_key_left_open(p, fp, cwd)) continue;
                 hit_path = fp;
             }
         }
@@ -2211,7 +2214,7 @@ static int hook_cursor(const char *json) {
         if (fp && kai_cli_grant_allows("read", "cursor", fp, NULL, cwd, (long long)time(NULL))) {
             /* the user's kai allow-file for exactly this file */
         } else if (fp && kai_path_protected_as(p, "cursor", fp, cwd, why, sizeof why) &&
-                   !kai_rule_is_kai_program(why)) {   /* reading Kai's program files is fine */
+                   !kai_key_left_open(p, fp, cwd) && !kai_rule_is_kai_program(why)) {   /* reading Kai's program files is fine */
             deny = 1;
             if (!env_agent_reason("cursor", why, NULL, fp, cwd, reason, sizeof reason))   /* preview.3 */
                 say_protected(reason, sizeof reason, "read", fp, why, "cursor", cwd);
