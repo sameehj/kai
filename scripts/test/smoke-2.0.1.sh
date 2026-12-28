@@ -1,15 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
-# 2.0.1: the short smoke check of the installed candidate. The owner chose it
-# instead of the full live check (owner-checks-2.0.1.sh live). Run it from YOUR
-# OWN Terminal, after installing the candidate, with Kai on:
+# 2.0.1: a short smoke check of the installed package. It wasn't run before the
+# release. Run it from YOUR OWN Terminal, after installing, with Kai on:
 #
 #   sh scripts/test/smoke-2.0.1.sh
 #
 # PASS or FAIL per row, and no row can be skipped. It changes no setting and
 # prints no key. It makes one fake SSH key and one fake .env, and removes them.
-# If every row passes, publish.sh accepts the candidate.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 C="$ROOT/build/candidate"
@@ -18,7 +16,6 @@ KEY="$HOME/.ssh/kai-smoke-fake"
 DIR="$HOME/kai-smoke-test"
 FAIL=0
 [ -f "$C/COMMIT" ] || { echo "No candidate in $C. Run scripts/release/candidate.sh first."; exit 2; }
-rm -f "$C/LIVE-CHECK"
 for f in "$KEY" "$KEY.pub" "$DIR"; do
     [ ! -e "$f" ] || { echo "$f already exists. Move it away, then start again."; exit 2; }
 done
@@ -79,15 +76,14 @@ TXT
 
 # 4. git and sign-ins
 ask "git push works from an agent" <<'TXT'
- Ask an agent to push a test branch in a test repo of yours. Not the Kai repo:
- 2.0.1 isn't public yet.
+ Ask an agent to push a test branch in a test repo of yours.
 TXT
 ask "the agents are still signed in" <<'TXT'
  Are Claude Code and Codex still signed in, without a new login?
 TXT
 
 echo
-if [ "$FAIL" -eq 0 ]; then echo pass > "$C/LIVE-CHECK"; echo "All rows passed." | tee -a "$OUT"
-else echo "$FAIL failed. Don't publish." | tee -a "$OUT"; fi
+if [ "$FAIL" -eq 0 ]; then echo "All rows passed." | tee -a "$OUT"
+else echo "$FAIL failed." | tee -a "$OUT"; fi
 echo "Results: $OUT"
 [ "$FAIL" -eq 0 ]

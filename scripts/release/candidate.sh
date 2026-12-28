@@ -91,6 +91,6 @@ cp "build/release/Kai-$VERSION.pkg" build/release/SHA256SUMS build/release/BUILD
 git rev-parse HEAD > "$OUT/COMMIT"
 cat "$OUT/BUILDINFO.txt"
 echo; echo "SHA-256: $(cut -d' ' -f1 "$OUT/SHA256SUMS")"
-echo; echo "Ready. Restart the Mac once, then install it with:"
+echo; echo "Ready. To install it, restart the Mac once, then:"
 echo; echo "  open \"$OUT/Kai-$VERSION.pkg\""
-echo; echo "Then the smoke check: sh scripts/test/smoke-2.0.1.sh"
+echo; echo "A short check after installing: sh scripts/test/smoke-2.0.1.sh"

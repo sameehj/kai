@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Kai-Commercial
 #
-# Publish the candidate that passed the smoke check: that exact file, not a new
-# build. For the owner's own Terminal, when an agent can't run `gh`:
+# Publish the signed candidate: that exact file, not a new build. The owner
+# decided to release 2.0.1 without a smoke or live check; the notes say so.
+# For the owner's own Terminal, when an agent can't run `gh`:
 #
 #   bash scripts/release/publish.sh pr        # push the branch and open the PR
 #   bash scripts/release/publish.sh merge     # when release-gate is green: merge it
@@ -30,7 +31,6 @@ tested() {
     # after the build only documents may change
     other="$(git diff --name-only "$commit" HEAD -- . ':!docs' ':!*.md' ':!site' | head -n 5)"
     [ -z "$other" ] || die "Code changed after the candidate was built: $other. Build and check a new one."
-    grep -qx pass "$C/LIVE-CHECK" 2>/dev/null || die "The smoke check hasn't passed (scripts/test/smoke-2.0.1.sh)."
 }
 
 case "${1:-}" in
