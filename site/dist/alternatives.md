@@ -10,7 +10,7 @@ permalink: /alternatives/
 
 ## Find your situation
 
-**"I use Claude Code, Codex or Cursor on my Mac, and my keys are in files."**
+**"I use Claude Code, Codex or Grok Build (was Cursor) on my Mac, and my keys are in files."**
 Use **Kai**. This is what it's built for.
 
 **"I let agents run overnight without watching."**

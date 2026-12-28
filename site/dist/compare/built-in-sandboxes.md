@@ -24,7 +24,7 @@ permalink: /compare/built-in-sandboxes/
 | **npm and GitHub CLI logins** | Readable | Readable | Readable | Blocked for agents |
 | **`.env` in the project** | Readable | Readable | Readable by the agent until you add a `.cursorignore`, according to its support team | Usable, values hidden |
 | **Agent's own file tools** | Not in the sandbox | It reads through commands | Not in the sandbox, but the same read setting covers them | Checked |
-| **MCP servers on your Mac** | Not in the sandbox | Separate controls | Not covered by ignore files | Blocked from protected keys when the agent starts them |
+| **MCP servers on your Mac** | Not in the sandbox | Separate controls | Not covered by ignore files | Blocked from protected keys when the agent starts them. A server can read the `.env` in its own folder |
 | **Where commands can write** | Limited to the project and temporary folders | Limited to the project and temporary folders | Limited to the project and temporary folders | **Not limited** |
 | **Where commands can connect** | Asks, or your permission mode decides | Off | Built-in list | **Recorded only** |
 

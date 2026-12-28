@@ -80,7 +80,7 @@ What each tool does **by default**, before you add your own rules.
 
 HOL Guard's macOS sandbox, on by default for Claude Code and Codex since 3.63.0, [contains commands it can't prove safe](https://github.com/hashgraph-online/hol-guard/blob/v3.63.0/docs/guard/contained-entry.md) unless the agent's own sandbox is on, while [the agent's own file tools run outside it](https://github.com/hashgraph-online/hol-guard/blob/v3.63.0/docs/guard/silent-sandbox.md) and are checked by its hooks.
 
-**One setup.** Turn it on once. Claude Code, Codex and Cursor connect by themselves (Codex also asks you to trust Kai's hooks), and Kai recognizes others. [See every agent]({{ '/integrations/' | relative_url }}).
+**One setup.** Turn it on once. Claude Code, Codex and Grok Build (was Cursor) connect by themselves (Codex also asks you to trust Kai's hooks), and Kai recognizes others. [See every agent]({{ '/integrations/' | relative_url }}).
 
 **No account.** Nothing to sign up for, no cloud, no telemetry, and no AI model deciding what to stop.
 

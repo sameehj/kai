@@ -7,14 +7,14 @@ lead: "Install it, connect your agents, and know what it can't do. For Kai 2.0 o
 permalink: /docs/
 ---
 
-[Install](#install) · [Use a `.env`](#use-a-env-without-showing-it) · [When Kai stops something](#when-kai-stops-something) · [Limits](#limits) · [Uninstall](#uninstall)
+[Install](#install) · [Use a `.env`](#use-a-env-without-showing-it) · [When Kai stops something](#when-kai-stops-something) · [Keys and login tools](#certificates-test-keys-and-login-tools) · [Limits](#limits) · [Uninstall](#uninstall)
 
 ## Install
 
 1. [Download Kai](https://github.com/sameehj/kai/releases/latest) and open the `.pkg`.
 2. Open Kai. It connects the agents it finds. Turn on **Files** and **Internet**.
 3. Approve what macOS asks for. It may ask you to restart.
-4. In Codex, run `/hooks` once and trust Kai's.
+4. In Codex, run `/hooks`, trust Kai's, then ask Codex to do anything.
 5. Restart any agent sessions that are already open.
 
 Then see it stop a fake secret:
@@ -59,6 +59,12 @@ kai allow-file ./.env --read --agent claude --for 1h
 
 Kai will sometimes stop something it shouldn't. [Please report it](https://github.com/sameehj/kai/issues).
 
+## Certificates, test keys and login tools
+
+**Certificates** and public keys are open to your agents. A private key in a project is open when anyone can download it with the project, or when you say it's a test key. Kai asks once per project, and again only for new or changed keys. To check whether a project is public, Kai asks the project's own Git host. You can turn that off in **Settings → Advanced → Permissions**.
+
+**Login tools** such as `git` and `ssh` use their own logins. When Kai can't verify the copy an agent runs, the command stops and Kai shows a card. Allow it with Touch ID, and let the agent try again. Kai asks again only if that copy changes. Tools that run as scripts, such as `aws` and `npm`, are asked about once a day.
+
 ## Limits
 
 - **Programs you run can read `.env`,** and could send it somewhere. Use test keys where you can.
@@ -67,7 +73,8 @@ Kai will sometimes stop something it shouldn't. [Please report it](https://githu
 - **An unknown agent that hides itself counts as you.**
 - **Internet connections are recorded, not blocked.**
 - **Kai doesn't stop destructive commands** such as `rm -rf` in your project.
-- **Keys saved in `~/.claude.json` aren't protected.**
+- **MCP keys:** Kai hides the keys in the settings files of the agents it knows, but an MCP server can still use its key however it was written to. Codex doesn't let Kai hide a key in an MCP answer. `git diff` can show a key written in a project's own `.mcp.json`.
+- **Some agents are covered less than others.** [See each agent's level]({{ '/integrations/' | relative_url }}).
 - **The clipboard and the screen** aren't protected from programs an agent writes.
 - **Kai doesn't detect malicious skills.**
 

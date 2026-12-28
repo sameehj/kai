@@ -26,7 +26,7 @@ Kai 2.0 adds Files protection for this. You turn it on when you set Kai up. It u
 
 | | Agents | Main job | Script opens your SSH key | `.env` | Where it runs |
 |---|---|---|---|---|---|
-| **Kai 2.0** | Hooks: Claude Code, Codex, Cursor. macOS blocking: these and [others]({{ '/integrations/' | relative_url }}) | Keys, logins, wallets and `.env` | **Blocked by macOS,** with Files on | Usable, values hidden | macOS |
+| **Kai 2.0** | Hooks: Claude Code, Codex, Grok Build (was Cursor). macOS blocking: these and [others]({{ '/integrations/' | relative_url }}) | Keys, logins, wallets and `.env` | **Blocked by macOS,** with Files on | Usable, values hidden | macOS |
 | **HOL Guard** | 17 agents | Reviews commands, files, packages, MCP tools | On macOS, its sandbox blocks this for commands it can't prove safe. On by default for Claude Code, Codex and Oh My Pi, but not when the agent's own sandbox is on. Elsewhere, sees only what the agent reports | Reviewed when requested. Blocked for sandboxed commands | macOS, Linux, Windows |
 | **omamori** | Claude Code, Codex, Cursor, others in part | Destructive commands | Not its purpose | Not its purpose | macOS |
 | **kiteguard** | Claude Code, Cursor, Gemini CLI | Risky commands, keys, personal data | Sees only what the agent reports | Blocked when requested | macOS, Linux. A Windows build is published |
