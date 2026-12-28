@@ -62,6 +62,6 @@ static void temp_keys(void) {
     snprintf(cmd, sizeof cmd, "cat '%s'", at("t.pem"));
     CHECK(stops(p, cmd), "reading it: stopped as before");
     CHECK(stops(p, "rm -f ~/.ssh/id_rsa"), "rm of a real SSH key: stopped");
-    CHECK(symlink("/Library/Keychains", at("dir")) == 0 && !kai_temp_key_file(p, at("dir/x.pem"), NULL), "a folder link out of it doesn't count");
+    CHECK(symlink("/usr/lib", at("dir")) == 0 && !kai_temp_key_file(p, at("dir/x.pem"), NULL), "a folder link out of it doesn't count");
     kai_policy_free(p);
 }
