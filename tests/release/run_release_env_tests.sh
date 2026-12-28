@@ -10,6 +10,11 @@ fails=0
 pass() { printf '  ok   %s\n' "$1"; }
 fail() { printf '  FAIL %s\n' "$1"; fails=$((fails+1)); }
 
+# A release build follows this Mac's real switch: with Kai Off its hook records nothing.
+if grep -q '"state":"Off"' /tmp/kai-storage-health.json 2>/dev/null; then
+    fail "Kai is Off on this Mac, so a release build records nothing: turn Kai on and run this again"; exit 1
+fi
+
 echo "== release builds ignore KAI_HOME / KAI_POLICY =="
 make -C "$ROOT" kai-release >/dev/null 2>&1 || { fail "make kai-release"; exit 1; }
 REL="$ROOT/build/kai-release"

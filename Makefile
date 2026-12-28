@@ -28,6 +28,10 @@ APP  = src/main.c src/hooks.c src/install.c src/manage.c src/report.c src/health
 OBJ      = $(CORE:.c=.o) $(APP:.c=.o)
 COREOBJ  = $(CORE:.c=.o)
 
+# Tests don't depend on whether Kai is on, off or paused on this Mac (development
+# builds only; a test that needs a state writes its own file).
+export KAI_TEST_HEARTBEAT ?= /var/empty/kai-no-heartbeat
+
 all: check-no-test-seam kai libkai.a
 
 # Step 3 build guard: the policy test seam (KAI_TEST_DIRECT_POLICY, which skips

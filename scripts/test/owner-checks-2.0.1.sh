@@ -25,6 +25,23 @@ run() {   # run <name> <log> <command...>
     n="$1" l="$OUT/$2"; shift 2
     if "$@" > "$l" 2>&1; then row PASS "$n"; else row FAIL "$n (see $l)"; fi
 }
+# The same, four at a time: later <name> <log> <command...>, then together.
+N=0
+later() {
+    N=$((N + 1)); n="$1" l="$OUT/$2"; shift 2
+    printf '%s\n%s\n' "$n" "$l" > "$T/job$N"
+    ( "$@" > "$l" 2>&1; echo $? > "$T/rc$N" ) &
+    [ $((N % 4)) -ne 0 ] || wait
+}
+together() {
+    wait; i=1
+    while [ "$i" -le "$N" ]; do
+        n=$(sed -n 1p "$T/job$i") l=$(sed -n 2p "$T/job$i")
+        if [ "$(cat "$T/rc$i" 2>/dev/null)" = 0 ]; then row PASS "$n"; else row FAIL "$n (see $l)"; fi
+        rm -f "$T/job$i" "$T/rc$i"; i=$((i + 1))
+    done
+    N=0
+}
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT INT TERM
 
@@ -35,6 +52,7 @@ hook() {   # hook <folder> <command>
 }
 
 if [ "${1:-}" != "live" ]; then
+    export KAI_TEST_HEARTBEAT=/var/empty/kai-no-heartbeat   # whether Kai is on here doesn't matter
     echo "== build =="
     run "build kai" make.log make kai kai-mask tests/cli/kai-test
 
@@ -42,7 +60,7 @@ if [ "${1:-}" != "live" ]; then
     # each suite's build line, from the Makefile itself
     unit() {   # unit <name> <log> <program>
         make -n test-gate | grep -E "^(cc|clang|gcc) .*-o $3 " > "$T/build.sh"
-        if [ -s "$T/build.sh" ] && sh "$T/build.sh" > "$OUT/build-$2" 2>&1; then run "$1" "$2" "./$3"
+        if [ -s "$T/build.sh" ] && sh "$T/build.sh" > "$OUT/build-$2" 2>&1; then later "$1" "$2" "./$3"
         else row FAIL "$1: doesn't build (see $OUT/build-$2)"; fi
     }
     unit "unit tests" unit.log tests/run_tests
@@ -51,29 +69,33 @@ if [ "${1:-}" != "live" ]; then
     unit "2.0.1 tests" v201.log tests/v201_tests
     unit "release internet rules" egress.log tests/network/release_egress
     unit "storage tests" storage.log tests/storage/run_storage_tests
-    run "stop notes" stopnote.log sh tests/hooks/run_stop_note_tests.sh ./kai
-    run "hook tests" hooks.log sh tests/hooks/run_hook_tests.sh ./kai
-    run "activity tests" activity.log sh tests/hooks/run_activity_tests.sh ./kai
-    run "masking tests" mask.log make test-mask
-    run "the free check's tests" check.log bash tests/check/run_check_tests.sh "$ROOT/site/dist/check.sh"
-    run "preinstall tests" preinstall.log sh tests/release/run_preinstall_tests.sh
-    run "Kai's scan of its own code" selfscan.log ./kai scan .
+    later "stop notes" stopnote.log sh tests/hooks/run_stop_note_tests.sh ./kai
+    later "hook tests" hooks.log sh tests/hooks/run_hook_tests.sh ./kai
+    later "activity tests" activity.log sh tests/hooks/run_activity_tests.sh ./kai
+    later "masking tests" mask.log make test-mask
+    later "the free check's tests" check.log bash tests/check/run_check_tests.sh "$ROOT/site/dist/check.sh"
+    later "preinstall tests" preinstall.log sh tests/release/run_preinstall_tests.sh
+    later "Kai's scan of its own code" selfscan.log ./kai scan .
+    together
 
     echo "== the app and the release scripts =="
-    run "app tests" app.log sh tests/app/run_app_tests.sh
-    run "release settings" release-env.log sh tests/release/run_release_env_tests.sh
-    run "signing tests" sign.log sh tests/release/run_sign_tests.sh
-    run "release guard" release-guard.log sh tests/release/run_release_guard_tests.sh
+    later "app tests" app.log sh tests/app/run_app_tests.sh
+    later "release settings" release-env.log sh tests/release/run_release_env_tests.sh
+    later "signing tests" sign.log sh tests/release/run_sign_tests.sh
+    later "release guard" release-guard.log sh tests/release/run_release_guard_tests.sh
+    together
 
     echo "== the nightly suites =="
-    run "regression tests" regress.log python3 -I tests/regress/run_regress.py ./kai
-    run "command line tests" cli.log sh tests/cli/run_cli_tests.sh tests/cli/kai-test
-    run "postinstall tests" postinstall.log sh tests/release/run_postinstall_tests.sh
+    later "regression tests" regress.log python3 -I tests/regress/run_regress.py ./kai
+    later "command line tests" cli.log sh tests/cli/run_cli_tests.sh tests/cli/kai-test
+    later "postinstall tests" postinstall.log sh tests/release/run_postinstall_tests.sh
+    later "TLS tests" tls.log sh tests/gateway/run_tls_tests.sh tests/cli/kai-test
+    later "sample files" corpus.log python3 -I tests/corpus/run_corpus.py ./kai
+    later "coverage" coverage.log python3 -I tests/coverage/run_coverage.py ./kai
+    later "what agents can get past" escape.log python3 -I tests/escape/run_escape.py ./kai
+    together
+    # it measures time, so it runs alone
     run "gateway tests" gateway.log sh tests/gateway/run_gateway_tests.sh tests/cli/kai-test
-    run "TLS tests" tls.log sh tests/gateway/run_tls_tests.sh tests/cli/kai-test
-    run "sample files" corpus.log python3 -I tests/corpus/run_corpus.py ./kai
-    run "coverage" coverage.log python3 -I tests/coverage/run_coverage.py ./kai
-    run "what agents can get past" escape.log python3 -I tests/escape/run_escape.py ./kai
 
     echo "== words with a wildcard (no agent run has tested these) =="
     mkdir -p "$T/home/.kai" "$T/p/certs" "$T/p/mixed"
