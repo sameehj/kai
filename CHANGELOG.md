@@ -4,12 +4,20 @@
 
 - **The free check runs on Windows 10 and 11.** One command in PowerShell, nothing to install: https://sameehj.github.io/kai/check.ps1. The same rules as `check.sh` on macOS and Linux, and a test that both give the same answers. It doesn't read llama.cpp's web page in your browsers or look at installed skills, and doesn't have `--env`, `--path` or `--audit`. Kai itself still runs on macOS only.
 
-- **Certificates are open to agents.** Kai judges a `.pem` or `.key` file by what it holds, not by its name. Private keys, and files Kai can't read or recognize, stay protected. Creating a new one isn't stopped.
-- **Short private keys are recognized:** every Ed25519 and X25519 key, and small EC keys.
-- **API keys in MCP settings files** are kept from the model when an agent opens one with its file tool or a command such as `cat`. References such as `${API_KEY}` don't count.
-- **A stopped change says "changing",** not "reading".
-- **Done stays visible** in the details windows, which now scroll, and Esc closes them.
-- **Clearer setup:** the Codex message names every step, and Add agent says which agents need no setup.
+## 2.0.1
+
+Notes: [docs/release/2.0.1.md](docs/release/2.0.1.md). **Includes security fixes: please update.** Files extension build 56, Internet extension build 35.
+
+- **Fewer wrong stops with certificates and test keys.** Kai judges a `.pem` or `.key` file by what it holds, not by its name. Certificates and public keys are open, and so is `cat certs/*.pem` when every file it matches is one. Creating a key isn't stopped, and an agent can use a key its own work made.
+- **Keys anyone can download are open.** For a public Git project, Kai asks the project's own host whether the exact commit is public, without a login. Changed and new keys stay protected. For other projects it asks once: "Are they test keys?" You can turn the check with the host off.
+- **Login tools are approved once.** When Kai can't verify a copy of a tool such as GitHub CLI, it asks you with Touch ID, for all agents, until that copy changes. Tools that run as scripts, such as `aws` and `npm`, are asked about once a day, and only when there is a login to protect.
+- **More agents are recognized by themselves:** Grok Build (was Cursor) under its new name and in Terminal, llama.cpp's server when its tools are on, Copilot CLI, Cline, Qwen Code, Kilo, Droid, OpenHands, OpenClaw, Roo Code and Pi. [What is covered for each](docs/COVERAGE.md).
+- **MCP settings show their servers, not their keys.** An agent that reads them sees the values hidden, and so do MCP answers in Claude Code and Grok Build. The app and its servers get the real ones. An MCP server can read the `.env` in its own folder.
+- **An agent's own updates and plugins work,** without a stop. Commands the AI runs still can't change an agent's settings or hooks.
+- **Pause is confirmed by every part of Kai.** Waiting cards go away, and Kai says which part hasn't confirmed instead of saying Paused too early.
+- **Codex's setup message goes away by itself** once Codex really calls Kai, and Kai no longer rewrites hooks that are already right.
+- **A name isn't an open:** a protected file mentioned in a comment, a commit message or a text no longer stops the command.
+- **Clearer stops:** the right word (read, changed, moved, deleted), the file's real name, one row per cause with a count, and what to do next. One details window for all of them, with Copy, close and Done always visible.
 
 ## 2.0.0
 
