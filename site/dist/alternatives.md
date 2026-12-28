@@ -32,7 +32,7 @@ Use **Fence**, **nono** with site filtering turned on, or your agent's sandbox, 
 Use **1Password**, **Doppler** or **Infisical**. Kai can protect whatever is left.
 
 **"I'm responsible for 200 laptops."**
-Look at products for security teams, such as **Qpoint**. Kai has no central management today.
+Look at products for security teams, such as **Qpoint**, or [tell us what you need]({{ '/teams/' | relative_url }}). Kai has no central management today.
 
 **"I'm not sure I have a problem."**
 [Run the free check]({{ '/check/' | relative_url }}). It tells you how many keys are already in your saved chats.

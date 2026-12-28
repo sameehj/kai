@@ -31,8 +31,9 @@ This is a common dual-licensing model.
 
 - Ship Kai's code inside a closed-source product you distribute.
 
-To discuss a commercial license, contact **licensing@<domain>** (placeholder —
-set this before launch).
+To discuss a commercial license, write to us through
+[Kai for teams](https://sameehj.github.io/kai/teams/) and choose
+"Commercial license".
 
 Because every contribution is covered by the [CLA](CLA.md), the project holds the
 rights needed to offer these commercial terms.

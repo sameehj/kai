@@ -10,16 +10,14 @@ permalink: /pricing/
 
 | | Price | What you get |
 |---|---|---|
-| **Kai for Mac** | Free | Everything in the app: key and login blocking, hidden `.env` values, activity, all agents |
+| **Kai for Mac** | Free | Everything in the app: key and login blocking, hidden `.env` values, activity, in every agent Kai covers |
 | **Free check** | Free | Finds keys in saved chats, on Mac, Linux and Windows |
-| **Commercial license** | By agreement | For companies that build Kai's code into a closed-source product |
+| **Commercial license** | By agreement · <a class="nowrap" href="{{ '/teams/' | relative_url }}">Ask us</a> | For companies that build Kai's code into a closed-source product |
 
 ## Can I use it at work?
 
 Yes. You can run Kai on your company's Macs for free. You need a commercial license only if you ship Kai's code inside a closed-source product. [The details](https://github.com/sameehj/kai/blob/master/COMMERCIAL.md).
 
-## Will there be a paid version?
+## For teams
 
-We may offer paid features for teams later, such as managing Kai on many Macs. The code we've already released stays open source under GPLv3.
-
-Would your team pay for something Kai doesn't do yet? [Tell us what it is](https://github.com/sameehj/kai/issues).
+Kai is free for one person. If your team needs more, such as Kai on many Macs, shared rules or help with setup, [talk to us]({{ '/teams/' | relative_url }}).
