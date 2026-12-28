@@ -4,6 +4,7 @@
  * No key material here: keys are made at run time. */
 #include "../src/internal.h"
 #include "../include/kai.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,10 +12,18 @@
 #include <time.h>
 #include <unistd.h>
 
-static int checks, failures;
+static int checks, failures, skipped;
 #define CHECK(c, name) do { checks++; if (!(c)) { failures++; printf("  FAIL %s\n", name); } else printf("  ok   %s\n", name); } while (0)
+/* Something that exists only on macOS (its libraries, its process list). On
+ * Linux it's reported as SKIP with the reason, never silently passed. */
+#define SKIP(name, why) do { skipped++; printf("  SKIP %s (macOS only: %s)\n", name, why); } while (0)
+#ifdef __APPLE__
+#define MACOS_ONLY(c, name, why) CHECK(c, name)
+#else
+#define MACOS_ONLY(c, name, why) do { (void)(c); SKIP(name, why); } while (0)
+#endif
 
-static char base[600];
+static char base[PATH_MAX];   /* realpath() needs all of it: glibc stops the program otherwise */
 static const unsigned char KEY[32] = {1, 2, 3, 4, 5, 6, 7, 8};
 static const unsigned char OTHER[32] = {9};
 
@@ -164,9 +173,10 @@ static void upkeep(void) {
 
 static void copies(void) {
     char a[65], b[65], c[65];
-    int files = 0;
-    char cmd[2600];
     printf("exact copies\n");
+#ifdef __APPLE__
+    int files = 0;
+    char cmd[3 * PATH_MAX];
     snprintf(cmd, sizeof cmd, "cd '%s' && mkdir -p bin lib && printf 'int f(void){return 1;}' > f.c && printf 'int f(void);int main(void){return f();}' > m.c"
              " && cc -dynamiclib -install_name @rpath/libf.dylib -o lib/libf.dylib f.c && cc -o bin/tool m.c -Llib -lf -Wl,-rpath,@executable_path/../lib", base);
     CHECK(system(cmd) == 0, "build a tool with its own library");
@@ -185,6 +195,9 @@ static void copies(void) {
     CHECK(system(cmd) == 0 && kai_tool_fingerprint(exe, 0, 0, 0, c, NULL) && strcmp(a, c), "another library: another fingerprint");
     snprintf(cmd, sizeof cmd, "rm '%s/lib/libf.dylib'", base);
     CHECK(system(cmd) == 0 && !kai_tool_fingerprint(exe, 0, 0, 0, c, NULL), "a missing library: no fingerprint");
+#else
+    SKIP("a program and its library: 7 checks", "they build a Mac program");
+#endif
     put(at("script"), "#!/bin/sh\necho hi\n");
     CHECK(!kai_tool_fingerprint(at("script"), 0, 0, 0, c, NULL), "a script: no fingerprint");
     CHECK(kai_env_injects("DYLD_INSERT_LIBRARIES") && !kai_env_injects("PATH"), "a variable that puts code into a program");
@@ -305,6 +318,6 @@ int main(int argc, char **argv) {
     char rm[700];
     snprintf(rm, sizeof rm, "rm -rf '%s'", base);
     if (system(rm) != 0) printf("  note: couldn't remove %s\n", base);
-    printf("%d checks, %d failures\n", checks, failures);
+    printf("%d checks, %d failures, %d skipped\n", checks, failures, skipped);
     return failures ? 1 : 0;
 }

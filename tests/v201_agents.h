@@ -204,7 +204,7 @@ static void model_server(const char *self) {
     snprintf(cmd, sizeof cmd, "cp '%s' '%s'", self, exe);
     if (system(cmd) != 0) { CHECK(0, "a copy to run"); return; }
     kai_policy *p = kai_policy_load(NULL, err, sizeof err);
-    CHECK(server_listed(p, exe, "--tools", "all"), "with tools: the app hears of it");
+    MACOS_ONLY(server_listed(p, exe, "--tools", "all"), "with tools: the app hears of it", "the list of running programs");
     CHECK(!server_listed(p, exe, "--port", "8099"), "without: it doesn't");
     kai_policy_free(p);
     kai_strlcpy(pol, at("policy-na"), sizeof pol);
