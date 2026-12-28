@@ -43,7 +43,7 @@ final class StorageWall: NSObject, ObservableObject {
         FileManager.default.fileExists(atPath: Bundle.main.bundlePath
             + "/Contents/Library/SystemExtensions/\(extensionID).systemextension")
     }
-    @Published private(set) var state: State = .off
+    @Published private(set) var state: State = .off { didSet { PartsOn.files = state == .on } }
     private var turningOff = false
 
     var isOn: Bool { state == .on }

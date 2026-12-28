@@ -17,6 +17,9 @@ import SwiftUI
 import AppKit
 import KaiCore
 
+/// Which parts are on, for the pause: each has to confirm it. On until known.
+enum PartsOn { static var files = true, internet = true }
+
 /// The approval key: 32 random bytes at ~/.kai/approval.key (0600), created on
 /// first use. Both the app (to sign) and the storage extension (to verify) read
 /// it; the storage wall keeps it out of an agent's reach.
@@ -401,7 +404,8 @@ final class GrantManager: ObservableObject {
             .sorted { $0.created < $1.created }
         // The app is the rules folder's only writer: drop ended 1-hour allows.
         for r in rules where r.hasEnded {
-            kai_grant_audit("expired", r.id, r.agent, r.dest, 2, "expire", "1-hour allow ended")
+            kai_grant_audit("expired", r.id, r.agent, r.dest, Int32(r.op ?? 2), "expire",
+                            (r.op ?? 2) > 2 ? "tool approval ended" : "1-hour allow ended")
             try? FileManager.default.removeItem(atPath: rulesDir + "/" + r.id + ".json")
         }
         rules.removeAll { $0.hasEnded || ($0.op ?? 2) > 2 }
@@ -973,7 +977,7 @@ final class GrantManager: ObservableObject {
         guard kai_wall_paused("storage", now) != 0 else { return Int32(KAI_PAUSE_NONE) }
         return pauseWaiting == 0 ? Int32(KAI_PAUSE_ACTIVE) : Int32(KAI_PAUSE_PENDING)
     }
-    private var pauseWaiting: Int32 { kai_pause_waiting(StorageWall.shared.isOn ? 1 : 0, NetworkWall.shared.isOn ? 1 : 0) }
+    private var pauseWaiting: Int32 { kai_pause_waiting(PartsOn.files ? 1 : 0, PartsOn.internet ? 1 : 0) }
     /// "Files protection hasn't confirmed the pause yet." once 10 s have gone by.
     func pauseProblem() -> String? {
         let w = pauseWaiting
