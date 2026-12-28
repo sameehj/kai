@@ -20,16 +20,16 @@ description: Kai helps you see and control what AI coding agents can access and 
   <div class="wrap example">
     <div><div class="eyebrow">Free check · no install</div><h2>What secrets are sitting in your AI agents' chats?</h2><p>Claude Code, Codex, Grok Build (was Cursor), Pi, OpenCode, Gemini CLI, Goose, Ollama, LM Studio and llama.cpp's web page. One command, no install, on Mac, Linux and now Windows. It only reads, nothing leaves your computer, and it shows counts only.</p><p>It finds only secret formats that are hard to mistake, so a clean result doesn't mean there are none.</p><a class="btn btn-secondary" href="{{ '/check/' | relative_url }}">Check it with your AI first →</a><p class="source-note">Read the script first: <a href="https://github.com/sameehj/kai/blob/master/site/dist/check.sh" style="text-decoration:underline">Mac and Linux</a> · <a href="https://github.com/sameehj/kai/blob/master/site/dist/check.ps1" style="text-decoration:underline">Windows</a></p></div>
     <div class="terminal"><div class="term-top"><i></i><i></i><i></i></div><pre><span class="term-muted"># Mac or Linux, in Terminal</span>
-<span class="term-lime">curl</span> -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh &amp;&amp; <span class="term-lime">sh</span> kai-check.sh
+<span class="term-teal">curl</span> -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh &amp;&amp; <span class="term-teal">sh</span> kai-check.sh
 
 <span class="term-muted"># Windows 10 or 11, in PowerShell</span>
-<span class="term-lime">curl.exe</span> -fsSL https://sameehj.github.io/kai/check.ps1 -o kai-check.ps1; <span class="term-lime">powershell</span> -ExecutionPolicy Bypass -File kai-check.ps1
+<span class="term-teal">curl.exe</span> -fsSL https://sameehj.github.io/kai/check.ps1 -o kai-check.ps1; <span class="term-teal">powershell</span> -ExecutionPolicy Bypass -File kai-check.ps1
 
 <span class="term-muted"># Which ones, and in which chats (just for you):
 # add --details to the end</span>
 
 <span class="term-muted"># On a Mac, don't take our word for it: have macOS block the network</span>
-<span class="term-lime">sandbox-exec</span> -p '(version 1)(allow default)(deny network*)' sh kai-check.sh</pre></div>
+<span class="term-teal">sandbox-exec</span> -p '(version 1)(allow default)(deny network*)' sh kai-check.sh</pre></div>
   </div>
 </section>
 <section class="section" id="features">
@@ -46,9 +46,9 @@ description: Kai helps you see and control what AI coding agents can access and 
   <div class="wrap example">
     <div><div class="eyebrow">A decision you can understand</div><h2>“Why was that blocked?”</h2><p>Kai records the rule and reason for a decision. Current development builds can also keep a redacted excerpt of the attempted action so false positives are easier to spot.</p><a class="btn btn-secondary" href="{{ '/blog/reading-an-agent-block/' | relative_url }}">See how activity works →</a></div>
     <div class="terminal" role="img" aria-label="Illustrative Kai decision: an agent attempted to read a protected file and Kai blocked it"><div class="term-top"><i></i><i></i><i></i></div><pre><span class="term-muted"># Illustrative example</span>
-<span class="term-lime">Agent</span>     Claude Code
-<span class="term-lime">Action</span>    Read private config
-<span class="term-lime">Policy</span>    Protected path
+<span class="term-teal">Agent</span>     Claude Code
+<span class="term-teal">Action</span>    Read private config
+<span class="term-teal">Policy</span>    Protected path
 <span class="term-red">Verdict</span>   Blocked by Kai
 <span class="term-muted">Reason    File is protected</span></pre></div>
   </div>
@@ -60,9 +60,9 @@ description: Kai helps you see and control what AI coding agents can access and 
       <div class="feature"><div class="feature-icon">◇</div><div><h3>Files protection</h3><p>A macOS Endpoint Security extension stops agents opening your keys, logins and <code>.env</code> files. Your agents' commands get the real <code>.env</code> values through <code>kai-mask</code>, which hides them in what the agent sees.</p><span class="status">Working</span></div></div>
       <div class="feature"><div class="feature-icon">✓</div><div><h3>Agent checks</h3><p>Claude Code, Codex and Grok Build (was Cursor) hooks check tool calls. In any other agent, <code>kai run</code> and <code>kai show</code> use <code>.env</code> with the values hidden.</p><span class="status">Working</span></div></div>
       <div class="feature"><div class="feature-icon">◎</div><div><h3>Activity</h3><p>What Kai hid and stopped, with the reason. Never a value.</p><span class="status">Working</span></div></div>
-      <div class="feature"><div class="feature-icon">↗</div><div><h3>Internet</h3><p>Connections are recorded, not blocked.</p><span class="status preview">Recording</span></div></div>
+      <div class="feature"><div class="feature-icon">↗</div><div><h3>Internet</h3><p>Connections are recorded, not blocked.</p><span class="status">Recording</span></div></div>
     </div>
-    <p class="disclosure" style="margin-top:24px"><strong>Security boundaries matter.</strong> Hook checks only cover actions an agent exposes to its hooks. Scripts that build paths at runtime can still bypass them. Read the <a href="https://github.com/sameehj/kai/blob/master/docs/ESCAPES.md" style="color:var(--lime);text-decoration:underline">escape suite</a> for measured results.</p>
+    <p class="disclosure" style="margin-top:24px"><strong>Security boundaries matter.</strong> Hook checks only cover actions an agent exposes to its hooks. Scripts that build paths at runtime can still bypass them. Read the <a href="https://github.com/sameehj/kai/blob/master/docs/ESCAPES.md" style="color:var(--teal);text-decoration:underline">escape suite</a> for measured results.</p>
   </div>
 </section>
 <section class="section">
