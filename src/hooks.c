@@ -246,7 +246,7 @@ static int capture_stopped(const char *what, const char *app, const char *note, 
         return 0;
     }
     const char *title = !strcmp(agent, "claude") ? "Claude Code" : !strcmp(agent, "codex") ? "Codex"
-                      : !strcmp(agent, "cursor") ? "Cursor" : agent;
+                      : !strcmp(agent, "cursor") || !strcmp(agent, "grok") ? "Grok Build" : agent;
     char shown[80];
     if (strchr(app, ' ')) snprintf(shown, sizeof shown, "'%s'", app);
     else kai_strlcpy(shown, app, sizeof shown);
@@ -303,7 +303,7 @@ static void add_ask_user(char *msg, size_t n) {
  * "(redact)". The prompt itself is never quoted (A5). */
 static void prompt_reason(const char *agent, const char *what, int blocked, char *out, size_t n) {
     const char *name = !strcmp(agent, "claude") ? "Claude Code" : !strcmp(agent, "codex") ? "Codex"
-                     : !strcmp(agent, "cursor") ? "Cursor" : "This agent";
+                     : !strcmp(agent, "cursor") || !strcmp(agent, "grok") ? "Grok Build" : "This agent";
     if (blocked == 2)   /* only a generic key=value guess: warn, never block */
         snprintf(out, n, "Prompt sent with a warning: it may contain %s. Kai blocks a prompt only for a "
                  "known token format or a private key; check that you meant to share it.", what);
@@ -561,12 +561,16 @@ static void check_terminal_control(char **argv, int argc, void *ud) {
  * (ticket links, ...). Text files up to max_scan_bytes; binaries skipped.
  * Returns 0 (nothing), 1 (sensitive: on_file_secret decides) or 2 (one of
  * your own terms or rules says block: always blocked, never just asked). */
+
+#define MCP_SETTINGS_MAX (32u * 1024 * 1024) /* ~/.claude.json can outgrow max_scan_bytes */
+
 static int file_holds_sensitive(const kai_policy *p, const char *file, const char *cwd,
                                 char *why, size_t whylen) {
     char *exp = kai_expand_home(file);
     char *abs = exp ? kai_normalize_path(exp, cwd) : NULL;
     free(exp);
     if (!abs) return 0;
+    if (kai_key_left_open(p, abs, NULL)) { free(abs); return 0; }   /* 2.0.1: a private key the agent may read */
     struct stat st;
     int hit = 0;
     /* preview.4: a .env is judged by its name and never opened here. Only
@@ -579,6 +583,17 @@ static int file_holds_sensitive(const kai_policy *p, const char *file, const cha
         }
         free(abs);
         return hit;
+    }
+    if (stat(abs, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size <= MCP_SETTINGS_MAX &&
+        (kai_mcp_settings_file(abs) || (realpath(abs, real) && kai_mcp_settings_file(real)))) {
+        size_t n = 0;
+        char *txt = kai_read_file(abs, MCP_SETTINGS_MAX, &n);
+        if (txt && n && kai_mcp_settings_hold_key(kai_mcp_settings_file(abs) ? abs : real, txt)) {
+            hit = 1;
+            kai_strlcpy(why, "an API key or token for an MCP server", whylen);
+        }
+        free(txt);
+        if (hit) { free(abs); return hit; }
     }
     if (stat(abs, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size <= p->max_scan) {
         size_t n = 0;
@@ -725,7 +740,9 @@ static int patch_touches_protected(const kai_policy *p, const char *agent, const
                 memcpy(path, line + ml, pl);
                 while (pl && (path[pl - 1] == '\r' || path[pl - 1] == ' ')) pl--;
                 path[pl] = '\0';
-                if (pl && kai_path_protected_as(p, agent, path, cwd, why, whylen)) return 1;
+                if (pl && kai_path_protected_as(p, agent, path, cwd, why, whylen) &&
+                    !(i == 0 && kai_new_key_file(p, path, cwd)) &&           /* 2.0.1: a new key file is empty */
+                    !kai_key_left_open(p, path, cwd)) return 1;
             }
         }
         line = end ? end + 1 : NULL;
@@ -970,10 +987,18 @@ static int skip_exempt_or_envmask(const char *rule, void *ud) {
     return skip_exempt(rule, ud);
 }
 
+/* 2.0.1: MCP settings stopped for the keys in them: how to see the rest. */
+static void mcp_way(const char *path, char *reason, size_t n) {
+    if (!path || !kai_mcp_settings_file(path)) return;
+    size_t l = strlen(reason);
+    snprintf(reason + l, n - l, " To see it with its keys hidden: `kai show %s`. That is the intended way and needs "
+             "no permission.", path);
+}
+
 /* preview.3: Codex and Cursor stopped on a .env: say how to use it instead. */
 static int env_agent_reason(const char *source, const char *rule, const char *cmd, const char *path,
                             const char *cwd, char *reason, size_t n) {
-    if (!source || (strcmp(source, "codex") && strcmp(source, "cursor"))) return 0;
+    if (!source || (strcmp(source, "codex") && strcmp(source, "cursor") && strcmp(source, "grok"))) return 0;
     if (rule && !kai_envmask_is_env_rule(rule) && !(path && kai_mask_is_env_file(path))) return 0;
     char tok[1024] = "";
     if (!path && cmd && kai_envmask_env_token(cmd, tok, sizeof tok)) path = tok;
@@ -1086,7 +1111,10 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
         cJSON *o = cJSON_Parse(line);
         if (!o) continue;
         const char *ts = cjstr(o, "ts"), *who = cjstr(o, "event"), *det = cjstr(o, "detail"),
-                   *tgt = cjstr(o, "target"), *op = cjstr(o, "tool"), *s = cjstr(o, "session");
+                   *tgt = cjstr(o, "target"), *op = cjstr(o, "tool"), *s = cjstr(o, "session"),
+                   *mat = cjstr(o, "match");
+        /* 2.0.1: the target is the file; its kind ("agent-settings:...") is in match */
+        const char *kind = mat && strchr(mat, ':') && !strchr(mat, '/') ? mat : tgt ? tgt : "";
         struct tm tmv;
         memset(&tmv, 0, sizeof tmv);
         int recent = ts && strptime(ts, "%Y-%m-%dT%H:%M:%SZ", &tmv) && (long long)timegm(&tmv) >= since;
@@ -1099,7 +1127,10 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
             char what[600], name[96];
             if (!strncmp(det, "agent ", 6)) {   /* the path rules' record: name the file */
                 kai_agent_display_name(agent, name, sizeof name);
-                snprintf(what, sizeof what, "%s tried to %s %s", name, op && *op ? op : "open", tgt);
+                const char *v = !op || !*op ? "open" : !strcmp(op, "unlink") ? "delete" : !strcmp(op, "rename") ? "move"
+                              : !strcmp(op, "write-open") || !strcmp(op, "truncate") ? "change"
+                              : !strcmp(op, "clone") || !strcmp(op, "copyfile") ? "copy" : op;
+                snprintf(what, sizeof what, "%s tried to %s %s", name, v, tgt);
             } else kai_strlcpy(what, !strncmp(det, "Kai stopped ", 12) ? det + 12 : det, sizeof what);
             static const char *const TAIL[] = {" (recorded)", " Kai stopped it."};
             for (size_t i = 0; i < 2; i++) {
@@ -1109,8 +1140,13 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n) {
             size_t wl = strlen(what);
             while (wl && what[wl - 1] == '.') what[--wl] = '\0';
             size_t l = strlen(out);
-            snprintf(out + l, n > l ? n - l : 0, "%sKai stopped this: %s. Retrying won't help. %s", told ? " " : "",
-                     what, stop_advice(tgt));
+            char *ap = strstr(what, ". Approve it in the Kai app");
+            if (ap) {   /* the user can say yes: say so, and that a retry then works */
+                *ap = '\0';
+                snprintf(out + l, n > l ? n - l : 0, "%sKai blocked this: %s. Ask the user to approve it in the Kai app, then try again.",
+                         told ? " " : "", what);
+            } else snprintf(out + l, n > l ? n - l : 0, "%sKai stopped this: %s. Retrying won't help. %s", told ? " " : "",
+                     what, stop_advice(kind));
             told++;
         }
         cJSON_Delete(o);
@@ -1614,7 +1650,9 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
         kai_report rep;
         char *cleaned = kai_scan_text(p, prompt ? prompt : "", &rep);
         free(cleaned);
-        if (rep.worst >= KAI_ACT_REDACT) {
+        /* 2.0.1: 2.0 made generic guesses warn-only, below "redact", and this
+         * check then skipped the warning a named password should show. */
+        if (rep.worst >= KAI_ACT_REDACT || kai_report_password_guess(&rep)) {
             kai_action a = kai_policy_prompt_action(p);
             int sure = kai_report_high_confidence(&rep);
             decision = a >= KAI_ACT_REDACT && sure ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1651,6 +1689,8 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             if (fp && !first_path) first_path = fp;
             if (fp && kai_path_protected_as(p, source, fp, cwd, why, sizeof why)) {
                 if (is_read_tool && kai_control_read_allowed(why)) continue; /* own config read: allow */
+                if (file_op && !strcmp(file_op, "write") && kai_new_key_file(p, fp, cwd)) continue; /* 2.0.1: nothing in it yet */
+                if (kai_key_left_open(p, fp, cwd)) continue;
                 hit_path = fp;
             }
         }
@@ -1800,6 +1840,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             kai_strlcpy(rule, "file_contents", sizeof rule);
             snprintf(reason, sizeof reason, "Kai stopped sending `%s` to the model: it holds %s.",
                      first_path, why);
+            mcp_way(first_path, reason, sizeof reason);
             subject = strdup(first_path);
         } else if (cmd && !is_patch) {
             if (command_controls_kai(cmd)) {
@@ -1845,6 +1886,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             } else if ((strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match, why, sizeof why)) &&
                        !(kai_envmask_active(source) && kai_mask_is_env_file(match)) &&
                        !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
+                       !kai_envmask_shows_mcp(source, cmd, match, cwd) &&
                        !skip_exempt("file_contents", &ex)) {
                 decision = strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK
                                ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1853,6 +1895,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 snprintf(reason, sizeof reason,
                          "Kai stopped sending `%s` to the model: it holds %s. Ask the user to share only the "
                          "part you need.", match, why);
+                mcp_way(match, reason, sizeof reason);
                 if (kai_mask_is_env_file(match)) {   /* preview.3: Codex: the way that works */
                     decision = KAI_ACT_BLOCK; ask = 0;
                     env_agent_reason(source, NULL, cmd, match, cwd, reason, sizeof reason);
@@ -2004,11 +2047,12 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
     if (!(ev && strcmp(ev, "PreToolUse") == 0)) ask = 0;
     /* Item 4: hooks honour pause. A paused session (or a paused storage wall)
      * skips SOFT blocks - the action proceeds and is logged as would-block.
-     * Never-tier (Kai's own control store) and asks are unaffected. */
+     * Never-tier (Kai's own control store) is unaffected. */
     int would_block = 0;
-    if (decision >= KAI_ACT_BLOCK && !ask && kai_rule_is_builtin(rule) == 0) {
+    if ((decision >= KAI_ACT_BLOCK || ask) && kai_rule_is_builtin(rule) == 0) {
         if (kai_session_paused_here((long long)time(NULL))) {
             would_block = 1;
+            ask = 0;                   /* 2.0.1: paused means no questions either */
             decision = KAI_ACT_WARN;   /* not a block: let the action proceed */
         }
     }
@@ -2195,7 +2239,7 @@ static int hook_cursor(const char *json) {
         if (fp && kai_cli_grant_allows("read", "cursor", fp, NULL, cwd, (long long)time(NULL))) {
             /* the user's kai allow-file for exactly this file */
         } else if (fp && kai_path_protected_as(p, "cursor", fp, cwd, why, sizeof why) &&
-                   !kai_rule_is_kai_program(why)) {   /* reading Kai's program files is fine */
+                   !kai_key_left_open(p, fp, cwd) && !kai_rule_is_kai_program(why)) {   /* reading Kai's program files is fine */
             deny = 1;
             if (!env_agent_reason("cursor", why, NULL, fp, cwd, reason, sizeof reason))   /* preview.3 */
                 say_protected(reason, sizeof reason, "read", fp, why, "cursor", cwd);
@@ -2206,6 +2250,7 @@ static int hook_cursor(const char *json) {
             deny = 1;
             kai_strlcpy(why, "file_contents", sizeof why);
             snprintf(reason, sizeof reason, "Kai stopped sending `%s` to the model: it holds %s.", fp, held);
+            mcp_way(fp, reason, sizeof reason);
         }
     } else if (ev && strcmp(ev, "beforeShellExecution") == 0) {
         tool = "Shell";
@@ -2253,6 +2298,7 @@ static int hook_cursor(const char *json) {
         } else if (cmd && (strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match,
                                                               held, sizeof held)) &&
                    !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
+                   !kai_envmask_shows_mcp("cursor", cmd, match, cwd) &&
                    (strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK) &&
                    !skip_exempt("file_contents", &ex)) {
             deny = 1;
@@ -2260,6 +2306,7 @@ static int hook_cursor(const char *json) {
             kai_strlcpy(why, "file_contents", sizeof why);
             snprintf(reason, sizeof reason, "Kai stopped sending `%s` to the model: it holds %s. "
                      "Ask the user to share only the part you need.", match, held);
+            mcp_way(match, reason, sizeof reason);
         } else if (cmd && kai_upload_match(p, cmd, why, sizeof why, match, sizeof match,
                                            skip_exempt, &ex) &&
                    1) {
@@ -2291,7 +2338,7 @@ static int hook_cursor(const char *json) {
         subject = prompt;
         kai_report rep;
         char *c = kai_scan_text(p, prompt ? prompt : "", &rep); free(c);
-        if (rep.worst >= KAI_ACT_REDACT && !kai_report_high_confidence(&rep)) {
+        if ((rep.worst >= KAI_ACT_REDACT || kai_report_password_guess(&rep)) && !kai_report_high_confidence(&rep)) {
             /* only a generic key=value guess: the prompt goes through, logged as a warning */
             char sm[512], what[300], ctx[KAI_AUDIT_TARGET_MAX];
             kai_report_plain(&rep, what, sizeof what);
@@ -2333,7 +2380,8 @@ static int hook_cursor(const char *json) {
     }
     char ctx[KAI_AUDIT_TARGET_MAX] = "", mctx[160] = "";
     if (deny || ex.exempted[0]) log_context(p, subject, match, ctx, sizeof ctx, mctx, sizeof mctx);
-    if (deny && cursor_ask) {
+    int paused = deny && kai_rule_is_builtin(why) == 0 && kai_session_paused_here((long long)time(NULL));
+    if (deny && cursor_ask && !paused) {
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "permission", "ask");
         char msg[600];
@@ -2349,7 +2397,7 @@ static int hook_cursor(const char *json) {
         kai_audit_entry e = {"cursor", ev ? ev : "unknown", "ask", why, reason,
                              tool, ctx, mctx, session, cwd, NULL, adid};
         kai_audit_write(&e);
-    } else if (deny && kai_rule_is_builtin(why) == 0 && kai_session_paused_here((long long)time(NULL))) {
+    } else if (paused) {
         /* paused: soft blocks go through, logged; Kai's own files still hold */
         kai_audit_entry e = {"cursor", ev ? ev : "unknown", "would-block", why, reason,
                              tool, ctx, mctx, session, cwd, NULL};
@@ -2385,6 +2433,67 @@ static int hook_cursor(const char *json) {
     return 0;
 }
 
+/* ---------- Grok Build in Terminal ----------
+ * The same events, fields and answers as Claude Code (it sends both spellings),
+ * with its own tool names. Checked against its public source, 1.0.116. */
+static char *grok_normalize(const char *json) {
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return NULL;
+    static const struct { const char *from, *to; } TOOLS[] = {
+        {"run_terminal_command", "Bash"}, {"read_file", "Read"}, {"search_replace", "Edit"}, {"write_file", "Write"},
+        {"list_dir", "LS"}, {"grep", "Grep"}, {"web_search", "WebSearch"}, {"web_fetch", "WebFetch"},
+    };
+    cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+    if (cJSON_IsString(t)) {
+        const char *to = NULL;
+        for (size_t i = 0; !to && i < sizeof TOOLS / sizeof TOOLS[0]; i++)
+            if (!strcmp(t->valuestring, TOOLS[i].from)) to = TOOLS[i].to;
+        char mcp[200];
+        const char *sep = strstr(t->valuestring, "__");
+        if (!to && sep && sep != t->valuestring && strncmp(t->valuestring, "mcp__", 5)) {   /* server__tool */
+            snprintf(mcp, sizeof mcp, "mcp__%s", t->valuestring);
+            to = mcp;
+        }
+        if (to) cJSON_ReplaceItemInObjectCaseSensitive(root, "tool_name", cJSON_CreateString(to));
+    }
+    cJSON *ti = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
+    static const char *const PATHS[] = {"target_file", "target_directory", "dir_path"};
+    for (size_t i = 0; cJSON_IsObject(ti) && i < sizeof PATHS / sizeof PATHS[0]; i++) {
+        const char *v = cjstr(ti, PATHS[i]);
+        const char *key = i == 0 ? "file_path" : "path";
+        if (v && !cjstr(ti, key)) cJSON_AddStringToObject(ti, key, v);
+    }
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return out;
+}
+
+static int file_names(const char *rel, const char *needle) {
+    char *p = kai_expand_home(rel);
+    size_t n;
+    char *s = p ? kai_read_file(p, 4 * 1024 * 1024, &n) : NULL;
+    int hit = s && strstr(s, needle);
+    free(s); free(p);
+    return hit;
+}
+
+/* 2.0.1: Grok Build also runs the hooks of Claude Code (both its programs) and
+ * of ~/.cursor (the one in Terminal). One action, one check, one record: when
+ * its own Kai hook is there, this call says nothing; when it isn't, this call is
+ * the check, in Grok Build's name. Returns the agent to act as, NULL = nothing. */
+static const char *hook_caller(const char *agent, const char *json) {
+    const char *ge = getenv("GROK_HOOK_EVENT");
+    if (strcmp(agent, "grok") && ge && *ge)
+        return file_names(KAI_GROK_HOOKS, " hook grok") ? NULL : "grok";
+    if (!strcmp(agent, "claude") && strstr(json, "\"cursor_version\"")) {
+        cJSON *root = cJSON_Parse(json);   /* the app's own field, not text in a command */
+        int app = cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "cursor_version"));
+        cJSON_Delete(root);
+        if (app) return file_names("~/.cursor/hooks.json", " hook cursor") ? NULL : "cursor-claude";
+    }
+    return agent;
+}
+
 int kai_cmd_hook(int argc, char **argv) {
     const char *agent = argc > 0 ? argv[0] : "";
     size_t len = 0;
@@ -2394,6 +2503,11 @@ int kai_cmd_hook(int argc, char **argv) {
      * record nothing. The hook runs in the agent's tree, so it learns Off from
      * the storage extension's verified heartbeat (which checks the app's signed
      * marker), never by opening the approval key. */
+    if (strstr(json, "\"kai_health_probe\"")) {   /* Kai's own test request: never an agent's call */
+        cJSON *r = cJSON_Parse(json);
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "kai_health_probe"))) kai_audit_suppress(1);
+        cJSON_Delete(r);
+    }
     if (kai_state_observed() == KAI_STATE_OFF) {
         if (strcmp(agent, "cursor") == 0) printf("{}\n");   /* no opinion */
         kai_hook_seen(agent);
@@ -2401,10 +2515,30 @@ int kai_cmd_hook(int argc, char **argv) {
         return 0;
     }
     int rc;
+    const char *as = hook_caller(agent, json);
+    if (!as) {   /* Grok Build's own Kai hook checks and records this one */
+        if (strcmp(agent, "cursor") == 0) printf("{}\n");
+        free(json);
+        return 0;
+    }
+    if (!strcmp(as, "grok")) {
+        char *g = grok_normalize(json);
+        rc = hook_claude(g ? g : json, NULL, "grok");
+        free(g);
+        kai_hook_seen("grok");
+        free(json);
+        return rc;
+    }
+    if (!strcmp(as, "cursor-claude")) {   /* the app, in Claude Code's format */
+        rc = hook_claude(json, NULL, "cursor");
+        kai_hook_seen("cursor");
+        free(json);
+        return rc;
+    }
     if (strcmp(agent, "claude") == 0) rc = hook_claude(json, NULL, "claude");
     else if (strcmp(agent, "codex") == 0) rc = hook_claude(json, NULL, "codex");
     else if (strcmp(agent, "cursor") == 0) rc = hook_cursor(json);
-    else { fprintf(stderr, "kai hook: expected 'claude', 'codex' or 'cursor'\n"); rc = 1; }
+    else { fprintf(stderr, "kai hook: expected 'claude', 'codex', 'cursor' or 'grok'\n"); rc = 1; }
     kai_hook_seen(agent);   /* skipped for health probes (audit suppressed) */
     free(json);
     return rc;

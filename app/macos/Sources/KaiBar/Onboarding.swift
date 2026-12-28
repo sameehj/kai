@@ -140,7 +140,7 @@ enum SetupSteps {
         let s = ProtectionSummary.make(i)
         let connected = i.agents.filter(\.connected)
         let agents = Step(id: "agents", title: "Agents",
-                          detail: i.kaiProblem.map { $0 + "." } ?? (connected.isEmpty ? "Kai didn't find a supported agent yet. Kai connects Claude Code, Cursor and Codex by itself."
+                          detail: i.kaiProblem.map { $0 + "." } ?? (connected.isEmpty ? "Kai didn't find a supported agent yet. Kai connects Claude Code, Grok Build and Codex by itself."
                                                     : "Kai connected \(s.agentsLine)."),
                           done: !connected.isEmpty && i.kaiProblem == nil, attention: i.kaiProblem != nil,
                           action: connected.isEmpty ? .agents : nil)
@@ -166,7 +166,7 @@ enum SetupSteps {
         case .off, .failed, .running: return files ? .turnOnFiles : .turnOnInternet
         case .needsApproval: return files ? .approveFiles : .approveInternet
         case .needsFullDiskAccess: return .fullDiskAccess
-        case .allowFilter, .starting, .notIncluded, .updating, .restartToUpdate, .oldBuild, .limited: return nil
+        case .allowFilter, .starting, .notIncluded, .updating, .restartToUpdate, .oldBuild: return nil
         }
     }
 }

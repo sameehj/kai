@@ -96,6 +96,12 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
         let codes: Set<String> = ["protected_resource", "unattributed_process", ""]
         return !codes.contains(r) && !r.contains("/") && !r.contains(" ") && r.allSatisfy({ $0.isLetter || $0 == "-" }) ? r : nil
     }
+    /// 2.0.1: one cause, one row: the same agent doing the same thing to the
+    /// same kind of file (300 plugin files, one update), whatever the names.
+    var causeKey: String {
+        let folder = ((target ?? "") as NSString).deletingLastPathComponent
+        return [agentName, session ?? "", storageCategory ?? "\(match ?? rule)|\(folder)", tool ?? "", decision].joined(separator: "|")
+    }
     var isPrompt: Bool { event == "UserPromptSubmit" || event == "beforeSubmitPrompt" }
 
     /// Network, gateway and storage records name the agent in `event`; hook
@@ -110,7 +116,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
         }
         switch who {
         case "claude": return "Claude Code"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         case "codex": return "Codex"
         case "anthropic", "openai", "openrouter": return "AI gateway (\(who))"
         default: return who.capitalized
@@ -179,7 +185,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
         switch key {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         case "": return "An agent"
         default: return key.prefix(1).uppercased() + key.dropFirst()
         }
@@ -220,6 +226,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             return "\(who) tried to reach \(t). \(outcome)"
         }
         if let s = stopSentence { return s }
+        if isStorage && rule == "own-plugins" { return detail }   // 2.0.1: "Codex updated its plugins."
         if isStorage {
             // A fingerprint ("ssh-key:3f2a…") is never shown as a file name.
             let name = storageCategory != nil ? "" : (t as NSString).lastPathComponent
@@ -440,7 +447,7 @@ enum PlainDetail {
         let runs = run.matches(in: raw, range: NSRange(location: 0, length: ns.length))
         guard !runs.isEmpty else { return raw }
         if isPrompt && decision == "block", runs.count == 1, runs[0].range.length == ns.length {
-            let agent = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"][source] ?? "This agent"
+            let agent = ["claude": "Claude Code", "codex": "Codex", "cursor": "Grok Build"][source] ?? "This agent"
             return "Prompt blocked: it contained \(findings(raw)). \(agent) can't redact prompts, so Kai blocked it."
         }
         var out = raw

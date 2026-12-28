@@ -208,7 +208,7 @@ struct UninstallPage: View {
             Card {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("What happens").font(.system(size: 13, weight: .semibold))
-                    ForEach(["1. Remove Kai's hooks from Claude Code, Cursor and Codex, then check the files.",
+                    ForEach(["1. Remove Kai's hooks from Claude Code, Grok Build and Codex, then check the files.",
                              "2. Turn the Internet filter off and remove its configuration.",
                              "3. Ask macOS to remove Kai's Internet and Files extensions, and wait for each answer.",
                              "4. Remove Kai's program and hook launcher (one admin prompt).",

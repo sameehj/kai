@@ -67,6 +67,28 @@ MainActor.assumeIsolated {
     let h = NSHostingView(rootView: v.frame(width: 900))
     h.frame = NSRect(x: 0, y: 0, width: 900, height: 60); h.layoutSubtreeIfNeeded()
     check(!row.isEmpty && row.allSatisfy { $0.given == $0.ideal }, "Activity width: one row, every label whole")
+    // 2.0.1: the details window on the smallest main window, with a long path
+    print("details window: the buttons never leave the screen")
+    let long = "/Users/u/" + (0..<60).map { "a-very-long-folder-name-\($0)" }.joined(separator: "/") + "/file.txt"
+    for (w, max) in [(CGFloat(540), CGFloat(560)), (360, 400)] {
+        func sheet(_ rows: Int) -> NSSize {
+            let v = DetailsSheet(title: "Kai stopped reading \(long)", width: w, copy: "x", maxHeight: max, close: {}) {
+                VStack(alignment: .leading) { ForEach(0..<rows, id: \.self) { _ in Text(rows == 1 ? "x" : long).fixedSize(horizontal: false, vertical: true) } }
+            } buttons: { Button("Not right") {} }
+            let h = NSHostingView(rootView: v)
+            if rows == 20 {
+                h.frame = NSRect(origin: .zero, size: h.fittingSize); h.layoutSubtreeIfNeeded()
+                if let rep = h.bitmapImageRepForCachingDisplay(in: h.bounds) {
+                    h.cacheDisplay(in: h.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: outDir + "/details-\(Int(w)).png"))
+                }
+            }
+            return h.fittingSize
+        }
+        let big = sheet(20), small = sheet(1)
+        check(big.height <= max + 1 && big.width <= w + 1, "\(Int(w)) wide: \(Int(big.height)) of \(Int(max)) points, long path wraps")
+        check(small.height < big.height, "\(Int(w)) wide: no empty space for short details")
+    }
     check(!RowOrStack.fitsRow([150, 120, 120, 90, 40], spacing: 8, in: cardInner), "popover width: these labels stack")
     check(RowOrStack.fitsRow([100, 100], spacing: 8, in: 208), "exact fit stays on one row")
 }

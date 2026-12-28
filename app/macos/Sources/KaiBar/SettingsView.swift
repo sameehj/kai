@@ -229,7 +229,7 @@ private struct GeneralPage: View {
         CapsLabel("Agents")
         if let note = model.connectedNote { ConnectedNote(text: note) }
         CodexTrustRow()
-        ForEach(Agent.allCases) { AgentCard(agent: $0) }
+        ForEach(Agent.allCases.filter { $0 != .grok || model.agentInfo($0).detected }) { AgentCard(agent: $0) }
         Text("Kai connects every agent it finds on this Mac. On adds Kai's checks to the agent's settings file (its "
              + "hooks) and keeps a backup; Off removes them, and Kai won't connect that agent again on its own. "
              + "Restart open agent sessions to pick up a change.")
@@ -313,7 +313,7 @@ struct ProtectionPage: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("What the checks built into Claude Code, Cursor and Codex do when they find something sensitive in a tool call or prompt. Files and Internet protection cover everything else.")
+            Text("What the checks built into Claude Code, Grok Build and Codex do when they find something sensitive in a tool call or prompt. Files and Internet protection cover everything else.")
                 .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
             SwitchRow(key: "secrets", title: "Secrets found in text",
                       help: "API keys, tokens, private keys, passwords and database URLs.",
@@ -324,12 +324,12 @@ struct ProtectionPage: View {
                       options: [("block", "Block", "Prompt never sent"), ("warn", "Warn", "Log only")])
             SwitchRow(key: "on_file_secret", title: "Agent reads a file with secrets or customer data",
                       help: "Secrets, and your blocked terms and rules, in files that aren't on the protected list. "
-                          + "Ask: Claude Code asks you each time; Cursor asks for shell commands; otherwise it's blocked.",
+                          + "Ask: Claude Code asks you each time; Grok Build asks for shell commands; otherwise it's blocked.",
                       options: [("ask", "Ask me", "You decide each time"), ("block", "Block", "Read denied"),
                                 ("warn", "Warn", "Log only")])
             SwitchRow(key: "on_upload", title: "Command that looks like a data upload",
                       help: "For example curl -d @file, piping downloads into a shell, nc, scp. "
-                          + "Ask: Claude Code and Cursor ask you; Codex blocks.",
+                          + "Ask: Claude Code and Grok Build ask you; Codex blocks.",
                       options: [("block", "Block", "Command denied"), ("ask", "Ask me", "You decide each time"),
                                 ("warn", "Warn", "Log only")])
             SwitchRow(key: "injection", title: "Prompt injection in tool results",
@@ -412,7 +412,7 @@ private struct NetworkPage: View {
     static let telemetryHosts: [String: [String]] = [
         "Claude Code": ["statsig.com", "statsigapi.net", "datadoghq.com", "sentry.io"],
         "Codex": ["statsig.com", "statsigapi.net"],
-        "Cursor": ["metrics.cursor.sh"],
+        "Grok Build": ["metrics.cursor.sh"],
     ]
 
     private var listBlocks: Bool { InternetMode.current == .blocklist }
@@ -444,11 +444,11 @@ private struct NetworkPage: View {
                         .help("Sets analytics.enabled = false in Codex's config.toml (a backup is kept).")
                 }
             }
-            telemetryRow("Cursor", sends: "crash and usage counters (metrics.cursor.sh)") {
-                if blockedByList("Cursor") {
+            telemetryRow("Grok Build", sends: "crash and usage counters (metrics.cursor.sh)") {
+                if blockedByList("Grok Build") {
                     TelemetryState(text: "Blocked by Kai (your list)")
                 } else {
-                    Text("Cursor has no off switch. Privacy Mode reduces it.").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    Text("Grok Build has no off switch. Privacy Mode reduces it.").font(.system(size: 12)).foregroundStyle(Theme.muted)
                         .help("Cursor Settings → General → Privacy Mode. Add metrics.cursor.sh to Blocked sites to refuse it.")
                 }
             }
@@ -908,7 +908,7 @@ private struct ProfileHostsList: View {
             ForEach(rows, id: \.host) { r in
                 HStack(spacing: 8) {
                     Text(r.host).font(Theme.mono)
-                    Text(r.agent == "cursor" ? "Cursor" : r.agent).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    Text(r.agent == "cursor" ? "Grok Build" : r.agent).font(.system(size: 12)).foregroundStyle(Theme.muted)
                     if !r.documented {
                         Text("observed, not documented").font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Theme.amber)
@@ -1038,6 +1038,7 @@ private struct PermissionsPage: View {
                     }
                 }
             }
+            ToolRulesSection()
             rulesSection
             CapsLabel("Recent history").padding(.top, 4)
             Picker("", selection: $filter) {
@@ -1229,7 +1230,7 @@ struct WallPill: View {
     private var color: Color {
         switch word {
         case "blocking": return Theme.lime
-        case "watching", "starting", "old version", "limited", "updating": return Theme.amber
+        case "watching", "starting", "old version", "updating": return Theme.amber
         case "unhealthy": return Theme.coral
         default: return Theme.muted
         }
@@ -1268,7 +1269,7 @@ enum Diagnostics {
         ]
         var agents: [(String, String)] = []
         if let st {
-            for (name, a) in [("Claude Code", Optional(st.claude)), ("Cursor", Optional(st.cursor)), ("Codex", st.codex)] {
+            for (name, a) in [("Claude Code", Optional(st.claude)), ("Grok Build", Optional(st.cursor)), ("Codex", st.codex)] {
                 guard let a else { agents.append((name, "unknown")); continue }
                 let state = !a.detected ? "not found" : !a.installed ? "not connected"
                     : a.working == true ? "connected, hook answered" : a.working == false ? "connected, hook failing" : "connected, not checked"

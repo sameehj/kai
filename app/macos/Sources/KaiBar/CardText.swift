@@ -60,7 +60,7 @@ enum PolicyWords {
             return String(p[..<i]).trimmingCharacters(in: .whitespaces)
         }
         guard let first = names.first else { return "Unknown requester" }
-        let agents: [(String, String)] = [("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor")]
+        let agents: [(String, String)] = [("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Grok Build")]
         let agent = names.dropFirst().lazy.compactMap { n in agents.first { n.lowercased().hasPrefix($0.0) }?.1 }.first
         if first == "Kai" && agent == nil { return "You, in the Kai app" }
         if first == "kai" {
@@ -170,7 +170,7 @@ enum CardText {
 
 /// 0.5.3 §1.1: the plain text every Copy button and ⌘C put on the clipboard.
 /// Kai version, ISO time, agent, session, a project-relative path (or
-/// "outside project"), action, decision, reason, rule id, evidence label and
+/// one outside it says so), action, decision, reason, rule id, evidence label and
 /// event id. Never a value, a command line, a prompt or file contents: the
 /// same redaction the UI uses, and any line holding a redaction marker or a
 /// canary is dropped.
@@ -182,12 +182,13 @@ enum CopyText {
     private static let isoF: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
     static func iso(_ ts: Double) -> String { isoF.string(from: Date(timeIntervalSince1970: ts)) }
 
-    /// "src/app.ts" inside the project, else "outside project".
+    /// "src/app.ts" inside the project, else the real path; "outside project"
+    /// only when the project is known.
     static func path(_ p: String, project: String?) -> String {
-        guard let w = project, !w.isEmpty, w != "/" else { return p.hasPrefix("/") ? "outside project" : p }
+        guard let w = project, !w.isEmpty, w != "/" else { return PathWords.homeShort(p) }
         if p == w { return (w as NSString).lastPathComponent }
         if p.hasPrefix(w + "/") { return String(p.dropFirst(w.count + 1)) }
-        return p.hasPrefix("/") || p.hasPrefix("~") ? "outside project" : p
+        return p.hasPrefix("/") || p.hasPrefix("~") ? PathWords.homeShort(p) + " (outside project)" : p
     }
 
     /// "Confirmed", "Reported" or "Incomplete" from a longer evidence text.

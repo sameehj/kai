@@ -804,6 +804,21 @@ static kai_sw_decision SUBJ(int attribution, const char *exe, const char *sid, c
 #define DENIED(d) ((d).verdict == KAI_SW_DENY)
 #define ALLOWED(d) ((d).verdict == KAI_SW_ALLOW)
 
+/* 2.0.1: a tool is itself by its maker's signature or by the owner's approval,
+ * never by its name or folder. The same unsigned tool, approved: */
+static kai_sw_decision approved_tool(int attr, const char *exe, const char *script, const char *path, int op) {
+    kai_sw_subject s;
+    kai_sw_decision d;
+    memset(&s, 0, sizeof s);
+    memset(&d, 0, sizeof d);
+    s.attribution = attr; s.process = "tool"; s.agent = attr == AG ? "claude" : "";
+    s.exe = exe; s.signing_id = ""; s.team = ""; s.script = script;
+    s.file_key_material = -1; s.tool_approved = 1;
+    kai_sw_decide(&s, SWHOME, path, op, 0, &d);
+    return d;
+}
+#define UNPROVEN(d, how) (DENIED(d) && (d).needs_tool == (how) && !strcmp((d).reason, "tool not confirmed"))
+
 static void test_sw_groups_3a(void) {
     printf("storage wall 2.0: §3A read-protected groups, owners, never-protect\n");
     kai_sw_decision d;
@@ -813,9 +828,13 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(AG, "/usr/bin/ssh", "com.apple.ssh", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", RD, 0, -1);
     CHECK(ALLOWED(d) && !strcmp(d.reason, "platform ssh"), "ssh: Apple ssh reads the key");
     d = BREW(AG, "/opt/homebrew/bin/ssh-add", SWHOME "/.ssh/id_rsa", RD);
-    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: Homebrew ssh-add owns the key");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "ssh: Homebrew ssh-add owns the key: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/ssh-add", NULL, SWHOME "/.ssh/id_rsa", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: Homebrew ssh-add owns the key, once you approved it");
     d = BREW(AG, "/usr/local/bin/ssh-keygen", SWHOME "/.ssh/id_new", WR);
-    CHECK(ALLOWED(d), "ssh: ssh-keygen writes a new key");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "ssh: ssh-keygen writes a new key: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/ssh-keygen", NULL, SWHOME "/.ssh/id_new", WR);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "ssh: ssh-keygen writes a new key, once you approved it");
     d = BREW(AG, "/usr/local/bin/ssh-keygen", SWHOME "/.ssh/config", WR);
     CHECK(DENIED(d), "ssh: no tool owns ~/.ssh/config writes");
     d = BREW(AG, "/tmp/ssh", SWHOME "/.ssh/id_rsa", RD);
@@ -830,7 +849,9 @@ static void test_sw_groups_3a(void) {
     d = RAWR(IND, SWHOME "/.gnupg/secring.gpg", RD);
     CHECK(DENIED(d) && !strcmp(d.reason, "unattributed"), "gpg: secring denied (unattributed)");
     d = BREW(AG, "/opt/homebrew/bin/gpg-agent", SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
-    CHECK(ALLOWED(d), "gpg: gpg-agent owns it");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "gpg: gpg-agent owns it: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/gpg-agent", NULL, SWHOME "/.gnupg/private-keys-v1.d/ABCDEF.key", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "gpg: gpg-agent owns it, once you approved it");
     d = RAWR(AG, SWHOME "/.gnupg/pubring.kbx", RD);
     CHECK(ALLOWED(d) && !d.category, "gpg: public keyring not protected");
     /* Cloud */
@@ -839,20 +860,30 @@ static void test_sw_groups_3a(void) {
           "cloud: raw reader denied, text");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0,
              "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD, 0, -1);
-    CHECK(ALLOWED(d), "cloud: Homebrew aws (python + its script) owns it");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: Homebrew aws (python + its script) owns it: not by name or folder");
+    d = approved_tool(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "/usr/local/Cellar/awscli/2.25.7/bin/aws", SWHOME "/.aws/credentials", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: Homebrew aws (python + its script) owns it, once you approved it");
     d = SUBJ(AG, "/usr/local/Cellar/awscli/2.25.7/libexec/bin/python", "", "", 0, 0, NULL,
              SWHOME "/.aws/credentials", RD, 0, -1);
     CHECK(DENIED(d), "cloud: aws's own python with -c (no script) is a raw reader");
     d = BREW(AG, "/usr/local/aws-cli/aws", SWHOME "/.aws/sso/cache/abc.json", RD);
-    CHECK(ALLOWED(d), "cloud: pkg-installed aws owns the sso cache");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: pkg-installed aws owns the sso cache: not by name or folder");
+    d = approved_tool(AG, "/usr/local/aws-cli/aws", NULL, SWHOME "/.aws/sso/cache/abc.json", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: pkg-installed aws owns the sso cache, once you approved it");
     d = BREW(AG, "/opt/homebrew/bin/terraform", SWHOME "/.aws/credentials", RD);
-    CHECK(ALLOWED(d), "cloud: terraform reads AWS credentials");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "cloud: terraform reads AWS credentials: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/terraform", NULL, SWHOME "/.aws/credentials", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: terraform reads AWS credentials, once you approved it");
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, SWHOME "/google-cloud-sdk/lib/gcloud.py",
              SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
-    CHECK(ALLOWED(d), "cloud: gcloud (python + google-cloud-sdk) owns its credentials");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: gcloud (python + google-cloud-sdk) owns its credentials: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/python3", SWHOME "/google-cloud-sdk/lib/gcloud.py", SWHOME "/.config/gcloud/credentials.db", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: gcloud (python + google-cloud-sdk) owns its credentials, once you approved it");
     d = SUBJ(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "", "", 0, 0, "azure.cli",
              SWHOME "/.azure/msal_token_cache.json", RD, 0, -1);
-    CHECK(ALLOWED(d), "cloud: python -m azure.cli owns ~/.azure");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "cloud: python -m azure.cli owns ~/.azure: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/Cellar/azure-cli/2.60.0/libexec/bin/python", "azure.cli", SWHOME "/.azure/msal_token_cache.json", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "cloud: python -m azure.cli owns ~/.azure, once you approved it");
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, "/work/evil/gcloud.py",
              SWHOME "/.config/gcloud/credentials.db", RD, 0, -1);
     CHECK(DENIED(d), "cloud: a project script named like the tool is not the owner");
@@ -868,7 +899,9 @@ static void test_sw_groups_3a(void) {
     CHECK(CAT(SWHOME "/.kube/clusters/prod-config", 0) == KAI_SW_KUBE, "kube: nested *config*");
     CHECK(CAT(SWHOME "/.kube/cache/discovery/x.json", 0) == 0, "kube: cache not protected");
     d = BREW(AG, "/opt/homebrew/bin/kubectl", SWHOME "/.kube/config", RD);
-    CHECK(ALLOWED(d), "kube: kubectl owns it");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "kube: kubectl owns it: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/kubectl", NULL, SWHOME "/.kube/config", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "kube: kubectl owns it, once you approved it");
     d = SUBJ(AG, "/Applications/Docker.app/Contents/MacOS/com.docker.backend", "com.docker.backend", "9BNSXJN65R",
              1, 0, NULL, SWHOME "/.docker/config.json", RD, 0, -1);
     CHECK(ALLOWED(d), "kube: Docker Desktop owns ~/.docker/config.json");
@@ -878,9 +911,13 @@ static void test_sw_groups_3a(void) {
     d = RAWR(AG, SWHOME "/.git-credentials", RD);
     CHECK(DENIED(d) && d.category == KAI_SW_GIT_HOST, "git-host: raw reader denied");
     d = BREW(AG, "/usr/local/bin/gh", SWHOME "/.config/gh/hosts.yml", RD);
-    CHECK(ALLOWED(d), "git-host: gh owns hosts.yml");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "git-host: gh owns hosts.yml: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/gh", NULL, SWHOME "/.config/gh/hosts.yml", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "git-host: gh owns hosts.yml, once you approved it");
     d = BREW(AG, "/usr/local/bin/gh", SWHOME "/.config/gh/hosts.yml", WR);
-    CHECK(ALLOWED(d), "git-host: gh auth login writes hosts.yml");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "git-host: gh auth login writes hosts.yml: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/gh", NULL, SWHOME "/.config/gh/hosts.yml", WR);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "git-host: gh auth login writes hosts.yml, once you approved it");
     d = SUBJ(AG, "/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "59GAB85EFG", 1, 0, NULL,
              SWHOME "/.git-credentials", RD, 0, -1);
     CHECK(ALLOWED(d), "git-host: Apple's git (Command Line Tools) owns git-credentials");
@@ -903,14 +940,22 @@ static void test_sw_groups_3a(void) {
     CHECK(DENIED(d) && d.category == KAI_SW_PKG_REGISTRY, "pkg: node -e reading .npmrc denied");
     d = SUBJ(AG, "/usr/local/bin/node", "", "", 0, 0, "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
              SWHOME "/.npmrc", RD, 0, -1);
-    CHECK(ALLOWED(d), "pkg: npm owns .npmrc");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "pkg: npm owns .npmrc: not by name or folder");
+    d = approved_tool(AG, "/usr/local/bin/node", "/usr/local/lib/node_modules/npm/bin/npm-cli.js", SWHOME "/.npmrc", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: npm owns .npmrc, once you approved it");
     d = BREW(AG, SWHOME "/.cargo/bin/cargo", SWHOME "/.cargo/credentials.toml", RD);
-    CHECK(ALLOWED(d), "pkg: cargo owns its credentials");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "pkg: cargo owns its credentials: not by name or folder");
+    d = approved_tool(AG, SWHOME "/.cargo/bin/cargo", NULL, SWHOME "/.cargo/credentials.toml", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: cargo owns its credentials, once you approved it");
     d = SUBJ(AG, "/opt/anaconda3/bin/python", "", "", 0, 0, "pip", SWHOME "/.pypirc", RD, 0, -1);
-    CHECK(ALLOWED(d), "pkg: python -m pip owns .pypirc");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "pkg: python -m pip owns .pypirc: not by name or folder");
+    d = approved_tool(AG, "/opt/anaconda3/bin/python", "pip", SWHOME "/.pypirc", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: python -m pip owns .pypirc, once you approved it");
     d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
              "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
-    CHECK(ALLOWED(d), "pkg: the gradle wrapper reads gradle.properties");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "pkg: the gradle wrapper reads gradle.properties: not by name or folder");
+    d = approved_tool(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "/work/app/gradle/wrapper/gradle-wrapper.jar", SWHOME "/.gradle/gradle.properties", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "pkg: the gradle wrapper reads gradle.properties, once you approved it");
     d = SUBJ(AG, "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home/bin/java", "", "", 0, 0,
              "/work/app/evil.jar", SWHOME "/.gradle/gradle.properties", RD, 0, -1);
     CHECK(DENIED(d), "pkg: another jar is a raw reader");
@@ -923,10 +968,14 @@ static void test_sw_groups_3a(void) {
     d = RAWR(AG, SWHOME "/.vault-token", RD);
     CHECK(DENIED(d) && d.category == KAI_SW_DEPLOY, "deploy: raw reader denied");
     d = BREW(AG, "/opt/homebrew/bin/vault", SWHOME "/.vault-token", RD);
-    CHECK(ALLOWED(d), "deploy: vault owns its token");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "deploy: vault owns its token: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/vault", NULL, SWHOME "/.vault-token", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "deploy: vault owns its token, once you approved it");
     d = SUBJ(AG, "/opt/homebrew/bin/node", "", "", 0, 0, "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js",
              SWHOME "/.config/configstore/firebase-tools.json", RD, 0, -1);
-    CHECK(ALLOWED(d), "deploy: firebase-tools owns its login");
+    CHECK(UNPROVEN(d, KAI_TOOL_DAILY), "deploy: firebase-tools owns its login: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/node", "/opt/homebrew/lib/node_modules/firebase-tools/lib/bin/firebase.js", SWHOME "/.config/configstore/firebase-tools.json", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "deploy: firebase-tools owns its login, once you approved it");
     CHECK(CAT(SWHOME "/Library/Application Support/com.vercel.cli/auth.json", 0) == KAI_SW_DEPLOY &&
           CAT(SWHOME "/Library/Preferences/netlify/config.json", 0) == KAI_SW_DEPLOY &&
           CAT(SWHOME "/Library/Preferences/.wrangler/config/default.toml", 0) == KAI_SW_DEPLOY &&
@@ -971,7 +1020,9 @@ static void test_sw_groups_3a(void) {
     d = SUBJ(AG, "/usr/local/bin/python3", "", "", 0, 0, NULL, "/work/app/server.key", RD, 0, 1);
     CHECK(DENIED(d), "keystore: .key holding a private key is protected");
     d = BREW(IND, "/opt/homebrew/bin/openssl", "/work/app/release.p12", RD);
-    CHECK(ALLOWED(d), "keystore: openssl run by a non-agent");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "keystore: openssl run by a non-agent: not by name or folder");
+    d = approved_tool(IND, "/opt/homebrew/bin/openssl", NULL, "/work/app/release.p12", RD);
+    CHECK(ALLOWED(d) && !strcmp(d.reason, "owner"), "keystore: openssl run by a non-agent, once you approved it");
     d = BREW(AG, "/opt/homebrew/bin/openssl", "/work/app/release.p12", RD);
     CHECK(DENIED(d), "keystore: openssl in an agent's lineage is not an owner");
     d = SUBJ(IND, "/usr/bin/security", "com.apple.security", "", 1, 1, NULL, "/work/app/release.p12", RD, 0, -1);
@@ -1186,7 +1237,9 @@ static void test_sw_groups_3b(void) {
           CAT(SWHOME "/.Config/GH/Hosts.YML", 0) == KAI_SW_GIT_HOST && CAT("/w/Release.P12", 0) == KAI_SW_KEYSTORE &&
           CAT("/w/.MCP.json", 1) == KAI_SW_MCP, "G4: letter case variants");
     d = BREW(AG, "/opt/homebrew/bin/KUBECTL", SWHOME "/.kube/config", RD);
-    CHECK(ALLOWED(d), "G4: tool names without case");
+    CHECK(UNPROVEN(d, KAI_TOOL_COPY), "G4: tool names without case: not by name or folder");
+    d = approved_tool(AG, "/opt/homebrew/bin/KUBECTL", NULL, SWHOME "/.kube/config", RD);
+    CHECK(ALLOWED(d), "G4: tool names without case, once you approved it");
     /* ancestor renames (G14) */
     kai_sw_class c;
     CHECK(kai_sw_rename_source_protected(SWHOME, SWHOME "/.gnupg", 0, &c) && c.category == KAI_SW_ANCESTOR, "rename ~/.gnupg");
@@ -1255,8 +1308,8 @@ static void test_sw_wallets(void) {
     CHECK(DENIED(APP(IND, "/tmp/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: a copy elsewhere is not it");
     CHECK(DENIED(APP(IND, "/Applications/Electrum.app/Contents/MacOS/x", "e", "TEAMID1234", W[0])), "wallet: another wallet's app is not it");
     CHECK(DENIED(APP(AG, "/Applications/Exodus.app/Contents/MacOS/Exodus", "exodus", "TEAMID1234", W[0])), "wallet: its app, run by an agent");
-    CHECK(ALLOWED(BREW(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", W[11], RD)) &&
-          ALLOWED(BREW(AG, SWHOME "/.foundry/bin/cast", W[10], RD)), "wallet: solana and cast use their own keys");
+    CHECK(UNPROVEN(BREW(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", W[11], RD), KAI_TOOL_SESSION) && UNPROVEN(BREW(AG, SWHOME "/.foundry/bin/cast", W[10], RD), KAI_TOOL_SESSION), "wallet: solana and cast: not by name or folder");
+    CHECK(ALLOWED(approved_tool(AG, SWHOME "/.local/share/solana/install/active_release/bin/solana", NULL, W[11], RD)) && ALLOWED(approved_tool(AG, SWHOME "/.foundry/bin/cast", NULL, W[10], RD)), "wallet: solana and cast use their own keys, once you approved them for this session");
     CHECK(DENIED(BREW(AG, "/work/app/solana", W[11], RD)), "wallet: a program named solana in a project is not it");
     CHECK(kai_sw_group_from_key("wallet") == KAI_SWG_WALLET && kai_sw_group_of(KAI_SW_WALLET) == KAI_SWG_WALLET &&
           kai_valve_critical(KAI_SW_WALLET), "wallet: its own group, blocked on a busy Mac too");
@@ -1615,8 +1668,10 @@ static void test_sw_token_print(void) {
               "check 12: an agent's cat of an SSH key: denied");
         CHECK(ALLOWED(SUBJ(AG, "/usr/bin/ssh", "com.apple.ssh", "", 1, 1, NULL, SWHOME "/.ssh/id_ed25519", KAI_SW_OP_READ, 0, 1)),
               "check 12: ssh uses the key");
-        CHECK(ALLOWED(SUBJ(AG, "/opt/homebrew/bin/gh", "", "", 0, 0, NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ, 0, -1)),
-              "check 12: gh reads its own login");
+        kai_sw_decision g = SUBJ(AG, "/opt/homebrew/bin/gh", "", "", 0, 0, NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ, 0, -1);
+        CHECK(UNPROVEN(g, KAI_TOOL_COPY), "check 12: gh reads its own login: not by name or folder");
+        CHECK(ALLOWED(approved_tool(AG, "/opt/homebrew/bin/gh", NULL, SWHOME "/.config/gh/hosts.yml", KAI_SW_OP_READ)),
+              "check 12: gh reads its own login, once you approved it");
         const char *tok[] = {"gh", "auth", "token"};
         char l12[64];
         CHECK(kai_sw_token_print("/opt/homebrew/bin/gh", tok, 3, l12, sizeof l12) == 1, "check 12: gh auth token is a token print (denied)");
@@ -1865,6 +1920,140 @@ static void test_pem_validator(void) {
     kai_policy_free(p);
 }
 
+/* 2.0.1: one PEM block around der, made at run time (never committed). */
+static void pem_of(char *out, size_t n, const char *label, const unsigned char *der, size_t len, const char *headers) {
+    static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char b64[1024];
+    size_t j = 0;
+    for (size_t i = 0; i < len && j + 5 < sizeof b64; i += 3) {
+        unsigned v = (unsigned)der[i] << 16 | (i + 1 < len ? (unsigned)der[i + 1] << 8 : 0) | (i + 2 < len ? der[i + 2] : 0);
+        b64[j++] = A[v >> 18];
+        b64[j++] = A[v >> 12 & 63];
+        b64[j++] = i + 1 < len ? A[v >> 6 & 63] : '=';
+        b64[j++] = i + 2 < len ? A[v & 63] : '=';
+    }
+    b64[j] = '\0';
+    snprintf(out, n, "-----BEGIN %s-----\n%s%s\n-----END %s-----\n", label, headers, b64, label);
+}
+
+static int write_text(const char *path, const char *text) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    fputs(text, f);
+    return fclose(f) == 0;
+}
+
+static void test_mcp_settings(void) {
+    printf("2.0.1: API keys in MCP settings\n");
+    CHECK(kai_mcp_settings_file("/w/.mcp.json") && kai_mcp_settings_file("/h/.codex/config.toml") &&
+          kai_mcp_settings_file("/h/.gemini/settings.json") && kai_mcp_settings_file("/h/.claude.json"), "MCP settings files, by name");
+    CHECK(!kai_mcp_settings_file("/w/config.toml") && !kai_mcp_settings_file("/w/package.json"), "...not other settings");
+#define V "9f2c71aa" "04be66d1"
+#define TOML(t) kai_mcp_settings_hold_key("/h/.codex/config.toml", t)
+#define JSON(t) kai_mcp_settings_hold_key("/h/x.json", t)
+    CHECK(TOML("[mcp_servers.x]\nenv = { A = \"b\", FOO_API_KEY = \"" V "\" }\n"), "TOML: a key in an inline table");
+    CHECK(TOML("[mcp_servers.x.env]\nFOO_API_KEY = \"" V "\"\n"), "TOML: a key in an env table");
+    CHECK(TOML("[mcp_servers.x]\nargs = [\n  \"--api-key\",\n  \"" V "\",\n]\n"), "TOML: a key as an argument, over lines");
+    CHECK(TOML("[mcp_servers.\"x\".http_headers]\n\"Authorization\" = \"Bearer " V "\"\n"), "TOML: a quoted header name");
+    CHECK(!TOML("api_key = \"" V "\"\n[mcp_servers.x]\ncommand = \"npx\"\n[other]\ntoken = \"" V "\"\n"), "TOML: only the server tables");
+    CHECK(!TOML("[mcp_servers.x]\nbearer_token_env_var = \"FOO_TOKEN\"\n# token = \"" V "\"\n"), "TOML: a variable's name, a comment");
+    CHECK(JSON("{\"projects\":{\"/p\":{\"mcpServers\":{\"x\":{\"env\":{\"FOO_API_KEY\":\"" V "\"}}}}}}"), "JSON: a project's servers");
+    CHECK(JSON("{\"mcpServers\":{\"x\":{\"args\":[\"mcp-remote\",\"--header\",\"Authorization: Bearer " V "\"]}}}"), "JSON: a header as an argument");
+    CHECK(JSON("{\"mcpServers\":{\"x\":{\"url\":\"https://u:" V "@m.example.org/mcp\"}}}"), "JSON: a password in a URL");
+    CHECK(!JSON("{\"mcpServers\":{\"x\":{\"env\":{\"FOO_API_KEY\":\"${FOO_API_KEY}\"},\"url\":\"https://m.example.org/mcp?v=2\"}}}"), "JSON: a reference");
+    CHECK(!JSON("{\"mcpServers\":{}}") && !JSON("{") && !JSON(""), "JSON: empty or broken");
+#undef JSON
+#undef TOML
+#undef V
+}
+
+/* 2.0.1: short keys, and *.pem / *.key judged by what the file holds. */
+static void test_key_files(void) {
+    printf("2.0.1: short keys; .pem and .key files by content\n");
+    static const char PK[] = "PRIVATE " "KEY", EC[] = "EC PRIVATE " "KEY", ED[] = "ED25519 PRIVATE " "KEY";
+    unsigned char k[64] = {0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20};
+    for (int i = 16; i < 48; i++) k[i] = (unsigned char)(i * 37 + 11);
+    char b[2048], key[2048], cert[2048];
+    pem_of(key, sizeof key, PK, k, 48, "");
+    CHECK(pem(key), "an Ed25519 key (64 base64 characters) is a key");
+    k[11] = 0x6e;
+    pem_of(b, sizeof b, PK, k, 48, "");
+    CHECK(pem(b), "an X25519 key is a key");
+    pem_of(b, sizeof b, ED, k, 48, "");
+    CHECK(pem(b), "...under its own label too");
+    pem_of(b, sizeof b, PK, k, 45, "");
+    CHECK(!pem(b), "a short body that is cut off is not a key");
+    k[2] = 0x04;
+    pem_of(b, sizeof b, PK, k, 48, "");
+    CHECK(!pem(b), "a short body without a version is not a key");
+    k[2] = 0x02;
+    unsigned char s[64] = {0x30, 0x2c, 0x02, 0x01, 0x01, 0x04, 0x18};   /* SEC1, 192-bit */
+    pem_of(b, sizeof b, EC, s, 46, "");
+    CHECK(pem(b), "a small EC key is a key");
+    pem_of(b, sizeof b, EC, k + 16, 32, "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n");
+    CHECK(pem(b), "a short encrypted key (whole cipher blocks) is a key");
+    pem_of(b, sizeof b, PK, (const unsigned char *)"example text", 12, "");
+    CHECK(!pem(b), "a short made-up body is not a key");
+
+#define VERDICT(t) kai_key_file_verdict((t), strlen(t))
+    pem_of(cert, sizeof cert, "CERTIFICATE", k, 48, "");
+    CHECK(VERDICT(cert) == 0, "a certificate is not a key");
+    pem_of(b, sizeof b, "PUBLIC KEY", k, 48, "");
+    CHECK(VERDICT(b) == 0, "a public key is not a key");
+    CHECK(VERDICT("") == 0, "an empty file is not a key");
+    snprintf(b, sizeof b, "%s%s", cert, key);
+    CHECK(VERDICT(b) == 1, "a certificate and its key together are a key");
+    CHECK(VERDICT("0123456789abcdef0123456789abcdef\n") == -1, "a bare token (master.key, WireGuard): can't tell");
+    CHECK(kai_key_file_verdict((const char *)k, 48) == -1, "binary DER: can't tell");
+    snprintf(b, sizeof b, "%s-----BEGIN %s-----\n???\n", cert, PK);
+    CHECK(VERDICT(b) == -1, "a private-key header Kai can't read: can't tell");
+#undef VERDICT
+
+    char dir[] = "/tmp/kai-keyfiles-XXXXXX", f[1200], l[1200], why[256];
+    kai_policy *p = P(kai_default_policy());
+    if (!p || !mkdtemp(dir)) { CHECK(0, "key files: setup"); kai_policy_free(p); return; }
+#define AT(name) (snprintf(f, sizeof f, "%s/%s", dir, name), f)
+#define STOPS(path) kai_path_protected_as(p, "claude", path, NULL, why, sizeof why)
+    CHECK(kai_new_key_file(p, AT("new.key"), NULL) && kai_new_key_file(p, AT("new.pem"), NULL), "a new .key or .pem: nothing in it yet");
+    CHECK(kai_new_key_file(p, "new.pem", dir), "...by a relative path too");
+    CHECK(kai_new_key_file(p, AT("venv/certifi/cacert.pem"), NULL), "a new cacert.pem in a project");
+    CHECK(!kai_new_key_file(p, "/etc/ssl/new/cacert.pem", NULL) &&
+          !kai_new_key_file(p, "/opt/homebrew/etc/ca-certificates/new/cacert.pem", NULL), "...never in the Mac's own trust folders");
+    CHECK(!kai_new_key_file(p, "~/.ssh/kai-test-new.pem", NULL), "...nor in ~/.ssh");
+    CHECK(!kai_new_key_file(p, AT(".env"), NULL) && !kai_new_key_file(p, AT("id_rsa"), NULL), "...only .pem and .key names");
+    CHECK(STOPS(AT("absent.pem")), "reading a .pem Kai can't open stays protected");
+    int live = 0;   /* an installed Kai may refuse this test's own files */
+    if (!write_text(AT("ca.pem"), cert) || !write_text(AT("srv.key"), key) || !write_text(AT("token.key"), "0123456789abcdef\n")) live = 1;
+    char *back = live ? NULL : slurp(AT("ca.pem"));
+    if (!back) live = 1;
+    free(back);
+    if (live) printf("  SKIP file checks: the installed Kai stops this test's own .pem files (they run in CI)\n");
+    else {
+        CHECK(!STOPS(AT("ca.pem")), "a certificate in a .pem is open");
+        CHECK(STOPS(AT("srv.key")), "a private key in a .key is protected");
+        CHECK(STOPS(AT("token.key")), "a bare token in a .key is protected");
+        CHECK(!kai_new_key_file(p, AT("srv.key"), NULL), "overwriting a key isn't creating one");
+        CHECK(!kai_command_touches_protected(p, "cat ca.pem", dir, why, sizeof why), "cat of a certificate is open");
+        CHECK(kai_command_touches_protected(p, "cat ca.pem srv.key", dir, why, sizeof why), "...not together with a key");
+        CHECK(!kai_command_touches_protected(p, "openssl req -x509 -newkey rsa -keyout a.key -out a.pem", dir, why, sizeof why),
+              "openssl may create a key and a certificate");
+        CHECK(kai_command_touches_protected(p, "openssl genrsa -out a.key && cat a.key", dir, why, sizeof why),
+              "...printing the new key is still stopped");
+        CHECK(kai_command_touches_protected(p, "openssl rsa -in srv.key -out a.pem", dir, why, sizeof why),
+              "...and so is reading an existing one");
+        snprintf(l, sizeof l, "%s/link.pem", dir);
+        if (symlink("srv.key", l) == 0) CHECK(STOPS(l), "a .pem link to a key is protected");
+        kai_policy *q = P("protect *.pem\nprotect ca.pem\n");
+        CHECK(q && kai_path_protected_as(q, "claude", AT("ca.pem"), NULL, why, sizeof why), "a rule naming the file still protects it");
+        kai_policy_free(q);
+    }
+#undef STOPS
+#undef AT
+    kai_policy_free(p);
+    snprintf(f, sizeof f, "rm -rf '%s'", dir);
+    if (system(f)) {}
+}
+
 /* 0.5.3 §1.3: one agent process, many conversations. The card starts with the
  * conversation the hooks name, not the process. */
 static void test_agent_session_id(void) {
@@ -2085,7 +2274,7 @@ static void test_preview3_recognition(void) {
                                    "VDXQ22DGB9", 0, "cursor")};
     cur[1].ishell = 1;
     kai_lineage_ide_fix(cur, 4);
-    CHECK(kai_attribute(cur, 4, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Cursor"),
+    CHECK(kai_attribute(cur, 4, 1, &r) == KAI_ATTR_VERIFIED && !strcmp(r.anchor, "Grok Build"),
           "a terminal inside Cursor: you (verified), not the Cursor agent");
     /* Cursor's agent running a command (zsh -c): still the agent */
     kai_lineage_node cag[] = {NODE(900, 800, "/bin/cat", "", "", 1, NULL),
@@ -2181,6 +2370,8 @@ int main(void) {
     test_sw_token_print();
     test_sw_failsafe_and_health();
     test_pem_validator();
+    test_key_files();
+    test_mcp_settings();
     test_agent_session_id();
     test_lifecycle_state();
     test_safety_valve();

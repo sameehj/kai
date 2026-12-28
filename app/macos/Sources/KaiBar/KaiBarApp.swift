@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UNUserNotificationCenter.current().delegate = self
             Notifier.registerCategories()
             Notifier.requestPermission()   // Nov 2: ask on first launch (macOS asks once, then remembers)
+            _ = ToolApprovals.shared  // 2.0.1: asks about login tools, checks public keys
             _ = GrantManager.shared   // cards notify from launch, popover opened or not
         }
         if Snapshot.requestedDir == nil && Bundle.main.bundleIdentifier != nil {

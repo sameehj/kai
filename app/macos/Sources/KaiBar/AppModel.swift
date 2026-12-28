@@ -7,13 +7,14 @@ import UserNotifications
 import KaiCore
 
 enum Agent: String, CaseIterable, Identifiable {
-    case claude, cursor, codex
+    case claude, cursor, codex, grok
     var id: String { rawValue }
     var title: String {
         switch self {
         case .claude: return "Claude Code"
-        case .cursor: return "Cursor"
+        case .cursor: return "Grok Build"
         case .codex: return "Codex"
+        case .grok: return "Grok Build in Terminal"
         }
     }
 }
@@ -192,6 +193,7 @@ final class AppModel: ObservableObject {
         case .claude: return s.claude
         case .cursor: return s.cursor
         case .codex: return s.codex ?? none // older kai CLIs don't report Codex
+        case .grok: return s.grok ?? none
         }
     }
 
@@ -323,9 +325,10 @@ final class AppModel: ObservableObject {
     var codexNeedsTrust: Bool { AutoConnect.codexNeedsTrust(agentStates.first { $0.key == "codex" }) }
 
     /// Codex "Done": check again whether Codex has called Kai's hook.
+    @Published var codexAnswer: String?
     func recheckCodex() async {
         if let updated = await KaiCLI.decode(KaiStatus.self, ["status", "--json"]) { status = updated }
-        if codexNeedsTrust { notice = "Kai hasn't seen Codex use its hook yet. Run /hooks in Codex, then any command." }
+        codexAnswer = AutoConnect.codexDone(trust: status?.codex?.trust, lastHook: status?.codex?.lastHook)
     }
 
     /// After Kai is updated, re-run setup for every agent that's turned on, so
@@ -562,6 +565,15 @@ final class AppModel: ObservableObject {
     /// leaving it in a pending card they may never see, confirm it right away
     /// with Touch ID / the login password and apply it; cancelling rejects it,
     /// so the control snaps back. The engine still decides what loosens.
+    /// 2.0.1: a model server the owner says isn't an agent (asks for Touch ID).
+    /// True when the policy has it.
+    func markNotAgent(_ exe: String) async -> Bool {
+        await performPolicyChange(["policy", "add", "not_agent", exe])
+        guard let p = kai_policy_load(nil, nil, 0) else { return false }
+        defer { kai_policy_free(p) }
+        return kai_policy_not_agent(p, exe) == 1
+    }
+
     private func performPolicyChange(_ args: [String]) async {
         let before = Set(PendingPolicyStore.load().map(\.id))
         await perform(args)

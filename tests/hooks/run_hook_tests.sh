@@ -57,6 +57,44 @@ refute "claude allows kai scan" claude \
   '{"hook_event_name":"PreToolUse","cwd":"/home/u","tool_name":"Bash","tool_input":{"command":"kai scan README.md"}}' \
   'deny'
 
+echo "== Grok Build in Terminal =="
+GX='"hook_event_name":"PreToolUse","hookEventName":"pre_tool_use","sessionId":"g1","session_id":"g1","cwd":"/home/u"'
+expect "grok: a protected file read" grok "{$GX,\"tool_name\":\"read_file\",\"tool_input\":{\"target_file\":\"/home/u/.ssh/id_rsa\"}}" '"permissionDecision":"deny"'
+expect "grok: a protected file in a command" grok "{$GX,\"tool_name\":\"run_terminal_command\",\"tool_input\":{\"command\":\"cat ~/.ssh/id_rsa\"}}" 'deny'
+expect "grok: an edit of its own hooks" grok "{$GX,\"tool_name\":\"search_replace\",\"tool_input\":{\"file_path\":\"/home/u/.grok/hooks/kai.json\",\"old_string\":\"a\",\"new_string\":\"b\"}}" 'deny'
+refute "grok: normal work" grok "{$GX,\"tool_name\":\"run_terminal_command\",\"tool_input\":{\"command\":\"make -j4\"}}" 'deny'
+refute "grok: reading its settings" grok "{$GX,\"tool_name\":\"read_file\",\"tool_input\":{\"target_file\":\"/home/u/.grok/config.toml\"}}" 'deny'
+# It also runs Claude Code's hooks and those of ~/.cursor: one check, one record.
+GH="$TMP/gh"; mkdir -p "$GH/.grok/hooks" "$GH/kai"
+printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"x hook grok"}]}]}}' > "$GH/.grok/hooks/kai.json"
+GJ="{$GX,\"tool_name\":\"read_file\",\"tool_input\":{\"target_file\":\"$GH/.ssh/id_rsa\"}}"
+for a in grok claude cursor; do printf '%s' "$GJ" | HOME="$GH" KAI_HOME="$GH/kai" GROK_HOOK_EVENT=pre_tool_use "$KAI" hook $a > "$TMP/g-$a" 2>/dev/null; done
+n=$(grep -c '"decision":"block"' "$GH/kai/audit.log" 2>/dev/null)
+if [ "$n" = 1 ] && grep -q deny "$TMP/g-grok" && ! grep -q deny "$TMP/g-claude" "$TMP/g-cursor"; then pass "grok: one check and one record for one action"
+else fail "grok: one check and one record for one action ($n records)"; fi
+rm -f "$GH/.grok/hooks/kai.json" "$GH/kai/audit.log"
+printf '%s' "$GJ" | HOME="$GH" KAI_HOME="$GH/kai" GROK_HOOK_EVENT=pre_tool_use "$KAI" hook claude > "$TMP/g-c2" 2>/dev/null
+if grep -q deny "$TMP/g-c2" && grep -q '"source":"grok"' "$GH/kai/audit.log"; then pass "grok: without its own hook, Claude Code's checks it, in its name"
+else fail "grok: without its own hook, Claude Code's checks it, in its name"; fi
+
+echo "== Codex: hooks and trust stay put =="
+CXH="$TMP/cx"; mkdir -p "$CXH/home" "$CXH/kai"
+printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/x/mine"}]}]}}' > "$CXH/home/hooks.json"
+cxk() { HOME="$CXH" CODEX_HOME="$CXH/home" KAI_HOME="$CXH/kai" KAI_TEST_ALLOW_DEV_HOOK=1 "$KAI" "$@"; }
+cxk install codex > /dev/null 2>&1
+printf '{"hook_event_name":"PreToolUse","cwd":"/","tool_name":"Bash","tool_input":{"command":"ls"}}' | cxk hook codex > /dev/null 2>&1
+if [ -s "$CXH/kai/hookseen/codex" ]; then pass "a real call is noted"; else fail "a real call is noted"; fi
+# a hook of the user's own added after Kai's
+python3 -I - "$CXH/home/hooks.json" <<'P'
+import json,sys
+d=json.load(open(sys.argv[1])); d["hooks"]["PreToolUse"].append({"hooks":[{"type":"command","command":"/x/later"}]}); json.dump(d,open(sys.argv[1],"w"))
+P
+a=$(cksum < "$CXH/home/hooks.json"); cxk install codex > /dev/null 2>&1; b=$(cksum < "$CXH/home/hooks.json")
+if [ "$a" = "$b" ] && [ -s "$CXH/kai/hookseen/codex" ]; then pass "correct hooks aren't written again or moved"; else fail "correct hooks aren't written again or moved"; fi
+rm -f "$CXH/kai/hookseen/codex"
+printf '{"kai_health_probe":true,"hook_event_name":"PreToolUse","cwd":"/","tool_name":"Bash","tool_input":{"command":"ls"}}' | cxk hook codex > /dev/null 2>&1
+if [ ! -e "$CXH/kai/hookseen/codex" ]; then pass "Kai's own test isn't a call from Codex"; else fail "Kai's own test isn't a call from Codex"; fi
+
 echo "== shell reading: evasions caught =="
 bash_cmd() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1"; }
 # L1/L-3: a tool call asking security for an AI agent's login item (hook side)
@@ -295,6 +333,11 @@ P_GEN='{"hook_event_name":"UserPromptSubmit","session_id":"C5","prompt":"use api
 # or warned about; only known token formats and private keys block a prompt.
 refute "claude prompt with only a password-like value: no warning (recorded only)" claude "$P_GEN" 'Prompt sent with a warning'
 refute "...not blocked" claude "$P_GEN" '"decision":"block"'
+# 2.0.1: a field named as a password does show the warning (lost in 2.0.0).
+P_PW='{"hook_event_name":"UserPromptSubmit","session_id":"C5","prompt":"log in with '"passw""ord"'=KAIFAKE7xQ2z"}'
+expect "claude prompt with a named password: sent with a warning" claude "$P_PW" 'Prompt sent with a warning: it may contain a password.'
+refute "...and not blocked" claude "$P_PW" '"decision":"block"'
+refute "codex prompt with a named password: not blocked" codex "$P_PW" '"decision":"block"'
 refute "claude prompt warning has no rule id" claude "$P_GEN" 'generic_secret_assign'
 refute "claude prompt warning has no (redact)" claude "$P_GEN" '(redact)'
 refute "codex prompt with only a password-like value: not blocked" codex "$P_GEN" '"decision":"block"'
@@ -305,7 +348,7 @@ refute "claude prompt block message isn't prefixed twice" claude "$P_GH" 'Kai st
 expect "codex prompt block names Codex" codex "$P_GH" 'Codex can'"'"'t redact prompts'
 expect "cursor prompt block in plain words" cursor \
   '{"hook_event_name":"beforeSubmitPrompt","prompt":"use ghp_KAIFAKEabcdefghijklmnopqrstuvwx01 for this"}' \
-  'Prompt blocked: it contained a GitHub token. Cursor can'"'"'t redact prompts'
+  'Prompt blocked: it contained a GitHub token. Grok Build can'"'"'t redact prompts'
 refute "claude MCP arguments with a generic guess: not stopped (2.0: recorded only)" claude \
   '{"hook_event_name":"PreToolUse","cwd":"/tmp/proj","tool_name":"mcp__srv__send","tool_input":{"text":"api_key=KAIFAKEK7pLr4"}}' \
   '"permissionDecision":"deny"'
@@ -478,6 +521,62 @@ if command -v openssl >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; 
 else
   fail "S7 key tests need openssl and ssh-keygen"
 fi
+
+echo "== MCP settings (2.0.1) =="
+unset CLAUDE_CODE_SHELL_PREFIX   # not this session's: the plain way first
+M="$TMP/mcp"; mkdir -p "$M/.codex" "$M/.gemini"
+python3 -I - "$M" 2>/dev/null <<'PY'
+import json, secrets, sys
+d = sys.argv[1]
+k = lambda: secrets.token_hex(16)
+def srv(**x): return {"mcpServers": {"x": {"command": "npx", "args": ["-y", "srv"], **x}}}
+def w(name, o): open(d + "/" + name, "w").write(o if isinstance(o, str) else json.dumps(o, indent=1))
+import os
+for name, o in {
+    "env": srv(env={"FOO_API_KEY": k()}), "header": srv(url="https://m.example.org", headers={"Authorization": "Bearer " + k()}),
+    "arg": srv(args=["srv", "--api-key", k()]), "argeq": srv(args=["srv", "--token=" + k()]),
+    "docker": srv(args=["run", "-e", "GITHUB_TOKEN=" + k()]), "url": srv(url="https://m.example.org/mcp?api_key=" + k()),
+    "comments": "{\n // mine\n \"servers\": {\"x\": {\"env\": {\"A_TOKEN\": \"" + k() + "\"}}}\n}\n",
+    "ref": srv(env={"FOO_API_KEY": "${FOO_API_KEY}", "B_TOKEN": "op://vault/item/token"}, headers={"Authorization": "Bearer ${T}"}),
+    "fake": srv(env={"FOO_API_KEY": "your-api-key-here", "KEY_FILE": "/Users/u/key.json"}),
+    "plain": srv(env={"LOG_LEVEL": "debug-everything", "BASE_URL": "https://m.example.org/v1"}),
+}.items():
+    os.mkdir(d + "/" + name); w(name + "/.mcp.json", o)
+os.mkdir(d + "/home2"); w("home2/.claude.json", {"projects": {"/p": srv(env={"FOO_API_KEY": k()})}})
+# last: an installed Kai may stop an agent's run of these tests from writing them
+w(".codex/config.toml", 'model = "gpt"\n[mcp_servers.x]\nargs = ["-y", "srv"]\nenv = { FOO_API_KEY = "' + k() + '" }\n')
+w(".gemini/settings.json", srv(env={"FOO_API_KEY": k()}))
+os.mkdir(d + "/toml2"); os.mkdir(d + "/toml2/.codex")
+w("toml2/.codex/config.toml", 'api_token = "not-in-a-server-table-1"\n[mcp_servers.x]\nbearer_token_env_var = "FOO_TOKEN"\nargs = [\n "a",\n]\n')
+PY
+mread() { printf '{"hook_event_name":"PreToolUse","cwd":"%s","tool_name":"%s","tool_input":{"file_path":"%s","path":"%s","pattern":"x"}}' "$M" "$1" "$2" "$2"; }
+for c in env header arg argeq docker url comments; do
+  expect "MCP settings with a key ($c): Read asks" claude "$(mread Read "$M/$c/.mcp.json")" 'an API key or token for an MCP server'
+done
+expect "...Grep too" claude "$(mread Grep "$M/env/.mcp.json")" 'an API key or token for an MCP server'
+expect "...cat too" claude "$(ccmd2() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[2],"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" "$2"; }; ccmd2 'cat .mcp.json' "$M/env")" 'an API key or token for an MCP server'
+if [ -s "$M/.codex/config.toml" ]; then expect "...Codex's config.toml" claude "$(mread Read "$M/.codex/config.toml")" 'an API key or token for an MCP server'; else echo "  skip .codex/config.toml (the installed Kai stops writing it)"; fi
+if [ -s "$M/.gemini/settings.json" ]; then expect "...Gemini's settings.json" claude "$(mread Read "$M/.gemini/settings.json")" 'an API key or token for an MCP server'; else echo "  skip .gemini/settings.json (the installed Kai stops writing it)"; fi
+expect "...a project's servers in .claude.json" claude "$(mread Read "$M/home2/.claude.json")" 'an API key or token for an MCP server'
+expect "...Cursor: denied" cursor "$(printf '{"hook_event_name":"beforeReadFile","workspace_roots":["%s"],"file_path":"%s/env/.mcp.json"}' "$M" "$M")" '"deny"'
+expect "...and says how to see it with the keys hidden" cursor "$(printf '{"hook_event_name":"beforeReadFile","workspace_roots":["%s"],"file_path":"%s/env/.mcp.json"}' "$M" "$M")" 'kai show'
+# through kai-shell: kai-mask hides the keys, so the command runs
+mcat() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[2],"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" "$2"; }
+CLAUDE_CODE_SHELL_PREFIX="$PWD/scripts/release/kai-shell"; export CLAUDE_CODE_SHELL_PREFIX
+refute "cat of the project's MCP settings through kai-shell: runs, keys hidden" claude "$(mcat 'cat .mcp.json' "$M/env")" 'permissionDecision'
+expect "...another project's: stopped" claude "$(mcat "cat $M/header/.mcp.json" "$M/env")" 'an API key or token for an MCP server'
+expect "...after a cd: stopped" claude "$(mcat 'cd ../header && cat .mcp.json' "$M/env")" 'an API key or token for an MCP server'
+unset CLAUDE_CODE_SHELL_PREFIX
+for c in ref fake plain; do
+  refute "MCP settings without a key ($c): open" claude "$(mread Read "$M/$c/.mcp.json")" 'permissionDecision'
+done
+if [ -s "$M/toml2/.codex/config.toml" ]; then refute "Codex config.toml without a key: open" claude "$(mread Read "$M/toml2/.codex/config.toml")" 'permissionDecision'; else echo "  skip toml2/.codex/config.toml (the installed Kai stops writing it)"; fi
+
+echo "== new key files (2.0.1) =="
+expect "Read of a .pem that can't be opened: stopped" claude "$(mread Read "$M/none.pem")" '"deny"'
+refute "Write of a new certificate: open" claude "$(mread Write "$M/new.pem")" '"deny"'
+expect "Write of a new .env: still stopped" claude "$(mread Write "$M/.env")" '"deny"'
+expect "Write into ~/.ssh: still stopped" claude "$(mread Write "~/.ssh/new.pem")" '"deny"'
 
 echo "== audit log =="
 if [ -f "$KAI_HOME/audit.log" ]; then

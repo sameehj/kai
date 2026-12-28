@@ -67,7 +67,17 @@ enum AutoConnect {
         guard let c = codex, c.detected, c.installed else { return false }
         return (c.lastHook ?? 0) <= 0
     }
-    static let codexTrustLine = "Codex: open Codex and run /hooks once to trust Kai."
+    static let codexTrustLine = "In Codex, run /hooks, trust Kai, then ask Codex to do anything."
+    /// What **Done** answers, from a new check: "Codex trusts Kai", or
+    /// "Not yet" and the step that's missing.
+    static func codexDone(trust: String?, lastHook: Double?) -> String {
+        if (lastHook ?? 0) > 0 || trust == "trusted" { return "Codex trusts Kai" }
+        switch trust {
+        case "no-hooks": return "Not yet: Kai isn't in Codex's hooks. Turn Codex off and on in Kai's Settings, Agents."
+        case "waiting": return "Not yet: Kai is trusted. Now ask Codex to do anything, such as list the files here."
+        default: return "Not yet: run /hooks in Codex and trust Kai."
+        }
+    }
 
     /// The popover's agent list: "Looking for agents…" for at most `grace`
     /// seconds after launch, then the real state.

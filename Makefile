@@ -22,11 +22,15 @@ CFLAGS  += -D_GNU_SOURCE
 endif
 
 CORE = src/util.c src/policy.c src/scan.c src/sha256.c src/audit.c \
-       src/net.c src/storage.c src/storage_prof.c src/storage_wall.c src/grant.c src/approval_store.c src/proc.c src/shell.c src/gateway.c src/session.c src/agent_rules.c src/envmask.c third_party/cjson/cJSON.c
+       src/net.c src/storage.c src/storage_prof.c src/storage_wall.c src/grant.c src/approval_store.c src/proc.c src/shell.c src/gateway.c src/session.c src/agent_rules.c src/envmask.c src/mcp_settings.c src/tool_identity.c third_party/cjson/cJSON.c
 APP  = src/main.c src/hooks.c src/install.c src/manage.c src/report.c src/health.c src/storaged.c src/grant_cli.c src/status.c src/demo.c src/stats.c src/activity.c src/hooks_envmask.c
 
 OBJ      = $(CORE:.c=.o) $(APP:.c=.o)
 COREOBJ  = $(CORE:.c=.o)
+
+# Tests don't depend on whether Kai is on, off or paused on this Mac (development
+# builds only; a test that needs a state writes its own file).
+export KAI_TEST_HEARTBEAT ?= /var/empty/kai-no-heartbeat
 
 all: check-no-test-seam kai libkai.a
 
@@ -105,6 +109,8 @@ test-gate: kai tests/cli/kai-test
 	./tests/preview4_tests
 	$(CC) $(CFLAGS) -o tests/preview5_tests tests/preview5_tests.c $(CORE) $(LDLIBS)
 	./tests/preview5_tests
+	$(CC) $(CFLAGS) -o tests/v201_tests tests/v201_tests.c $(CORE) $(LDLIBS)
+	./tests/v201_tests
 	sh tests/hooks/run_stop_note_tests.sh ./kai
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests
@@ -130,6 +136,8 @@ test: kai tests/cli/kai-test
 	./tests/preview4_tests
 	$(CC) $(CFLAGS) -o tests/preview5_tests tests/preview5_tests.c $(CORE) $(LDLIBS)
 	./tests/preview5_tests
+	$(CC) $(CFLAGS) -o tests/v201_tests tests/v201_tests.c $(CORE) $(LDLIBS)
+	./tests/v201_tests
 	sh tests/hooks/run_stop_note_tests.sh ./kai
 	$(CC) $(CFLAGS) -o tests/run_tests tests/run_tests.c $(CORE) $(LDLIBS)
 	./tests/run_tests

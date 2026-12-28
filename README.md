@@ -20,7 +20,7 @@
 
   <img src="app/macos/Sources/Assets.xcassets/AgentClaude.imageset/claude-spark@2x.png" height="18" alt="" /> Claude Code &nbsp;&nbsp;
   <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentOpenAI.imageset/openai-blossom-white@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentOpenAI.imageset/openai-blossom-black@2x.png" height="32" alt="" /></picture> Codex &nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-dark@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-light@2x.png" height="18" alt="" /></picture> Cursor &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-dark@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-light@2x.png" height="18" alt="" /></picture> Grok Build (was Cursor) &nbsp;&nbsp;
   [and others](#which-agents)
 
   **[Check your chats](#are-your-keys-already-in-your-chats) · [Install Kai](#install) · [Limits](#what-kai-cant-do)**
@@ -48,7 +48,7 @@ curl -fsSL https://sameehj.github.io/kai/check.sh -o kai-check.sh && sh kai-chec
 curl.exe -fsSL https://sameehj.github.io/kai/check.ps1 -o kai-check.ps1; powershell -ExecutionPolicy Bypass -File kai-check.ps1
 ```
 
-It looks through the chats that Claude Code, Codex, Cursor and [other agents](https://sameehj.github.io/kai/blog/check-ai-chats-for-api-keys-windows-mac/#what-it-looks-through) saved on your computer. It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
+It looks through the chats that Claude Code, Codex, Grok Build (was Cursor) and [other agents](https://sameehj.github.io/kai/blog/check-ai-chats-for-api-keys-windows-mac/#what-it-looks-through) saved on your computer. It only reads, sends nothing, and never prints a whole key. With made-up keys, it looks like this:
 
 ```text
 2 potential secrets in your AI agents' saved chats
@@ -130,8 +130,8 @@ To remove Kai, use **Settings → Uninstall**. [More in the guide](docs/GUIDE.md
 |---|---|---|
 | **Claude Code** | Automatically | Automatically |
 | **Codex** | Automatically, then trust it once with `/hooks` | With `kai run -- <command>` |
-| **Cursor** | Automatically | With `kai run -- <command>` |
-| Gemini CLI, OpenCode, Goose, Aider, Windsurf, Antigravity, Zed, Kiro | No, but Kai recognizes them and blocks their access to your keys, logins and wallets | With `kai run -- <command>` |
+| **Grok Build** (was Cursor), also in Terminal | Automatically | With `kai run -- <command>` |
+| Gemini CLI, Copilot CLI, OpenCode, Goose, Aider, Windsurf, Antigravity, Zed, Kiro, Cline, Qwen Code, Kilo, Droid, OpenHands, OpenClaw, Roo Code, Pi, and llama.cpp with its tools on | No, but Kai recognizes them and blocks their access to your keys, logins and wallets | With `kai run -- <command>` |
 
 Kai tells Claude Code, Codex, Gemini CLI, OpenCode and Goose about `kai run`, so you usually don't have to. In the last row, we've checked only Gemini CLI against a real installed copy. Agents that run inside an editor extension, such as Copilot and Cline, are covered only for the programs they start. [Exactly what's checked for each agent](docs/COVERAGE.md).
 
@@ -179,4 +179,4 @@ If the check found something, tell a friend who uses AI agents. They probably ha
 
 Kai is free and open source under [GPL-3.0](LICENSE). A [commercial license](COMMERCIAL.md) is also available. "Kai" and its logo are [trademarks](TRADEMARKS.md).
 
-Claude is a trademark of Anthropic, Codex and OpenAI of OpenAI, and Cursor of Anysphere. Kai isn't affiliated with or endorsed by them.
+Claude is a trademark of Anthropic, Codex and OpenAI of OpenAI, Cursor of Anysphere, and Grok of xAI. Kai isn't affiliated with or endorsed by them.

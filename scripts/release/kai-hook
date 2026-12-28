@@ -20,10 +20,10 @@ KH="${KAI_HOME:-$HOME/.kai}"
 if [ "${1:-}" = --status ]; then
     if [ -x "$K" ]; then echo "Kai's program: $K ($("$K" version 2>/dev/null | head -1))"
     else echo "Kai's program: missing ($K). Kai's checks are off and its settings aren't protected."; fi
-    for f in "$HOME/.claude/settings.json" "${CODEX_HOME:-$HOME/.codex}/hooks.json" "$HOME/.cursor/hooks.json"; do
+    for f in "$HOME/.claude/settings.json" "${CODEX_HOME:-$HOME/.codex}/hooks.json" "$HOME/.cursor/hooks.json" "$HOME/.grok/hooks/kai.json"; do
         [ -f "$f" ] || continue
         if grep -q 'kai-hook' "$f" 2>/dev/null; then echo "Hooks in $f: run this launcher"
-        elif grep -q ' hook \(claude\|codex\|cursor\)' "$f" 2>/dev/null; then echo "Hooks in $f: run another Kai program"
+        elif grep -q ' hook \(claude\|codex\|cursor\|grok\)' "$f" 2>/dev/null; then echo "Hooks in $f: run another Kai program"
         fi
     done
     [ -x "$K" ] || echo "To repair: open Kai and click Repair, or reinstall the Kai package."
@@ -59,11 +59,11 @@ if [ -f "$mark" ] && [ -n "$(find "$mark" -mmin -10 2>/dev/null)" ]; then say=0;
 
 case "$agent:$event" in
     cursor:prompt) printf '{"continue":true}\n' ;;
-    cursor:cursor_read) printf '{}\n' ;;   # no opinion: Cursor's own flow
+    cursor:cursor_read) printf '{}\n' ;;   # no opinion: Grok Build's own flow
     cursor:cursor_tool)
-        # Cursor's own approval decides: "ask" never grants more than the user does.
+        # Grok Build's own approval decides: "ask" never grants more than the user does.
         printf '{"permission":"ask","user_message":"%s","agent_message":"%s"}\n' "$MSG" "$MSG" ;;
-    codex:*) [ $say -eq 1 ] && printf '%s\n' "$MSG" >&2 ;;   # no decision: Codex's own approvals apply
+    codex:*|grok:*) [ $say -eq 1 ] && printf '%s\n' "$MSG" >&2 ;;   # no decision: Codex's own approvals apply
     *)  # Claude Code: no decision, so its own permission rules apply
         [ $say -eq 1 ] && printf '{"systemMessage":"%s"}\n' "$MSG" ;;
 esac

@@ -21,7 +21,7 @@ let sessions = snap("""
  {"id":"scan-100","agent":"claude","project":"/w/acme-web","tty":"ttys002","started_utc":\(t - 2220),"last_active_utc":\(t - 10),"activity":"working","kind":"session","state":"active","activity_keys":["pid-100"]},
  {"id":"scan-200","agent":"claude","project":"/w/api-server","tty":"ttys000","started_utc":\(t - 1500),"last_active_utc":\(t - 30),"activity":"working","kind":"session","state":"active","activity_keys":["pid-200"]},
  {"id":"scan-201","agent":"claude","project":"/w/api-server","tty":"","started_utc":\(t - 1400),"last_active_utc":\(t - 30),"activity":"working","kind":"nested","state":"active","activity_keys":["pid-201"]},
- {"id":"scan-300","agent":"cursor","host_app":"Cursor","started_utc":\(t - 4000),"last_active_utc":\(t - 720),"activity":"idle","kind":"session","state":"active","workspaces":[{"path":"/w/docs-site","last_active_utc":\(t - 720),"activity":"idle"}],"activity_keys":["pid-300"]},
+ {"id":"scan-300","agent":"cursor","host_app":"Grok Build","started_utc":\(t - 4000),"last_active_utc":\(t - 720),"activity":"idle","kind":"session","state":"active","workspaces":[{"path":"/w/docs-site","last_active_utc":\(t - 720),"activity":"idle"}],"activity_keys":["pid-300"]},
  {"id":"scan-400","agent":"codex","project":"/w/api-server","started_utc":\(t - 900),"last_active_utc":\(t - 900),"activity":"idle","kind":"background service","state":"active","activity_keys":["pid-400"]},
  {"id":"es-9","agent":"claude","project":"/w/acme-web","started_utc":\(t - 9000),"ended_utc":\(t - 8000),"activity":"ended","kind":"session","state":"ended"}
 ],"agents":[]}
@@ -53,7 +53,7 @@ let api = claude.cards.first { $0.project == "api-server" }!
 check(api.children.map(\.id) == ["scan-201"], "the nested session sits under its parent")
 check(!secs.flatMap(\.cards).contains { $0.id == "scan-201" || $0.id == "scan-400" }, "nested and background rows are never cards")
 check(!secs.flatMap(\.cards).contains { $0.id == "es-9" }, "an ended session isn't a live card")
-check(NowBuilder.endedToday(sessions, now: Date()).map(\.id) == ["es-9"], "ended today collapses into Earlier today")
+check(NowBuilder.endedToday(sessions, now: Date(timeIntervalSince1970: TimeInterval(t - 8000))).map(\.id) == ["es-9"], "ended today collapses into Earlier today")
 
 print("now: last action, counts, not reported")
 let acme = claude.cards.first { $0.project == "acme-web" }!
@@ -64,7 +64,7 @@ let cursor = secs[1].cards[0]
 check(cursor.statePill(now: Date()) == "Working", "0.5.3: a hook event 12 min ago is still Working (idle after 30) (\(cursor.statePill(now: Date())))")
 check(cursor.lastLine(now: Date()) == "Read package.json · 12 min ago", "past tense with age (\(cursor.lastLine(now: Date()) ?? ""))")
 let ce = cursor.counts.first { $0.kind == .edits }!
-check(ce.value == nil && ce.text == "edits: not reported by Cursor", "Cursor edits: not reported, never 0 (\(ce.text))")
+check(ce.value == nil && ce.text == "edits: not reported by Grok Build", "Grok Build edits: not reported, never 0 (\(ce.text))")
 var codexCard = NowCard(session: sessions[4])
 codexCard.session.kind = "session"
 check(codexCard.counts.filter { $0.notReportedBy == "Codex" }.map(\.kind) == [.reads, .edits], "Codex files: not reported")
@@ -128,7 +128,7 @@ check(ModelChip.consentLine.contains("SHA-256") && ModelChip.consentLine.contain
       "the consent line")
 
 print("icon resolver")
-check(AgentIconSource.resolve("cursor", installed: { _ in nil }) == .bundled("AgentCursor"), "no app installed: bundled Cursor mark")
+check(AgentIconSource.resolve("cursor", installed: { _ in nil }) == .bundled("AgentCursor"), "no app installed: bundled Grok Build mark")
 check(AgentIconSource.resolve("codex", installed: { _ in nil }) == .bundled("AgentOpenAI"), "Codex falls back to the OpenAI mark")
 check(AgentIconSource.resolve("claude", installed: { _ in nil }) == .bundled("AgentClaude"), "Claude falls back to the Claude mark")
 let chat = URL(fileURLWithPath: "/Applications/ChatGPT.app")
@@ -143,16 +143,16 @@ var ctx = AskContext(workspace: nil, recording: true, internetWatching: false, i
                      agents: [AskAgent(key: "cursor", connected: true, running: true, working: 0)])
 let a = AskEngine.answer("which files did cursor read", ctx)
 check(!a.text.contains("editor's writes"), "the limit isn't in the text a model rewords")
-check(a.footer.contains("Cursor doesn't report its editor's writes.") && a.footer.last?.hasPrefix("Based on: ") == true,
+check(a.footer.contains("Grok Build doesn't report its editor's writes.") && a.footer.last?.hasPrefix("Based on: ") == true,
       "the limit and Based on are in Kai's footer (\(a.footer))")
 // a model's rewording that drops the limitation: the message still carries it
 var msgLimits = a.limits
-let phrased = "Cursor read nothing today."
-check(!phrased.contains("editor") && msgLimits.contains("Cursor doesn't report its editor's writes."),
+let phrased = "Grok Build read nothing today."
+check(!phrased.contains("editor") && msgLimits.contains("Grok Build doesn't report its editor's writes."),
       "a phrased answer that omits a limitation still renders it in the footer")
 msgLimits.removeAll()
 let ag = AskEngine.answer("is cursor connected", ctx)
-check(ag.footer.contains("Edits: not reported by Cursor.") && !ag.text.contains("integration only"), "agent answer: limits in the footer")
+check(ag.footer.contains("Edits: not reported by Grok Build.") && !ag.text.contains("integration only"), "agent answer: limits in the footer")
 ctx.session = NowCard(session: sessions[0], activity: (records.sessions ?? [])[0]).focus(now: Date(), recording: true)
 let about = AskEngine.answer("Explain this", ctx)
 check(about.display.hasPrefix("Claude Code in acme-web (Terminal tab 3): working") && about.display.contains("12 reads"),

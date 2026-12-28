@@ -153,7 +153,7 @@ enum SettingCheck {
 
 enum AskEngine {
     static let suggestions = ["Which agents are working right now?", "What did agents change today?",
-                              "Why did Kai stop something?", "Is Cursor connected?"]
+                              "Why did Kai stop something?", "Is Grok Build connected?"]
 
     static let canAnswer = "Kai can answer: whether Kai is on and recording, what happened today, which files "
         + "agents read or changed, what Kai stopped and why, whether an agent is connected, whether Internet "
@@ -161,7 +161,7 @@ enum AskEngine {
         + "where a setting is."
 
     static let agentNames: [(String, [String])] = [
-        ("claude", ["claude", "claude code"]), ("cursor", ["cursor"]), ("codex", ["codex"]),
+        ("claude", ["claude", "claude code"]), ("cursor", ["cursor", "grok build", "grok"]), ("codex", ["codex"]),
     ]
 
     // MARK: normalising and matching
@@ -232,7 +232,7 @@ enum AskEngine {
                                     "how do i", "how can i", "how to", "stop recording", "stop watching", "opt out"]
         static let settingsTopics = ["recording", "record", "activity", "internet", "network", "watching", "agent",
                                      "agents", "hooks", "notification*", "sound*", "model", "apple intelligence",
-                                     "llama", "kai", "check*", "protect*", "uninstall", "pause", "claude", "cursor",
+                                     "llama", "kai", "check*", "protect*", "uninstall", "pause", "claude", "cursor", "grok",
                                      "codex", "language", "theme", "secrets", "files"]
         static let version = ["version", "which kai", "what kai is this", "kai version", "build", "release",
                               "what's new", "whats new", "up to date", "update"]
@@ -368,7 +368,7 @@ enum AskEngine {
             ("Is Internet watching on?", Synonyms.internet + ["internet", "network"]),
             ("Which destinations were contacted?", Synonyms.destinations),
             ("What can't Kai see?", Synonyms.blind),
-            ("Is Cursor connected?", Synonyms.connected),
+            ("Is Grok Build connected?", Synonyms.connected),
         ]
         let words = t.split(separator: " ").map(String.init).filter { $0.count >= 3 }
         func score(_ keys: [String]) -> Int {
@@ -432,7 +432,7 @@ enum AskEngine {
             lines.append("Kai is on: it checks " + AutoConnectWords.joined(checked.map { ActivityFeed.agentTitle($0.key) }) + ".")
         }
         if let u = c.agents.first(where: { $0.untrusted }) {
-            lines.append("\(ActivityFeed.agentTitle(u.key)) is connected but not checked until you run /hooks in Codex once.")
+            lines.append("\(ActivityFeed.agentTitle(u.key)) is connected but not checked until you run /hooks in Codex and then any command.")
         }
         let off = c.agents.filter { !$0.connected }.map { ActivityFeed.agentTitle($0.key) }
         if !off.isEmpty { lines.append("Not connected: " + AutoConnectWords.joined(off) + ".") }
@@ -561,7 +561,7 @@ enum AskEngine {
     static func fileLimits(_ c: AskContext, agent: String?) -> [String] {
         let keys = agent.map { [$0] } ?? (c.agents.isEmpty ? ["cursor", "codex"] : c.agents.map(\.key))
         var out: [String] = []
-        if keys.contains("cursor") { out.append("Cursor doesn't report its editor's writes.") }
+        if keys.contains("cursor") { out.append("Grok Build doesn't report its editor's writes.") }
         if keys.contains("codex") { out.append("Codex reports no file events.") }
         return out
     }
@@ -596,7 +596,7 @@ enum AskEngine {
     static func agentWords(_ a: AskAgent) -> String {
         let name = ActivityFeed.agentTitle(a.key)
         if a.connected && a.untrusted {
-            return "\(name) is connected, but Kai hasn't seen it use Kai's hook: not checked until you run /hooks in Codex once."
+            return "\(name) is connected, but Kai hasn't seen it use Kai's hook: not checked until you run /hooks in Codex and then any command."
         }
         if a.connected {
             return "\(name) is connected" + (a.working > 0 ? " · \(a.working) working" : "") + "."
@@ -631,7 +631,7 @@ enum AskEngine {
         s.append("Kai's checks run inside each agent (hooks): a script or program the agent starts can read or "
                  + "change files Kai doesn't see.")
         if agent == nil {
-            s.append("Claude Code reports reads, edits and writes; Cursor reports reads but not its editor's writes; "
+            s.append("Claude Code reports reads, edits and writes; Grok Build reports reads but not its editor's writes; "
                      + "Codex reports commands and MCP calls but no file events.")
         }
         s.append(InternetMode.current == .blocklist

@@ -1716,8 +1716,8 @@ static void test_session_model(void) {
     kai_session_end("sm-ended", now - 60);
     kai_session_record("sm-dele", "claude (delegated)", "", (int)rd, 0, "/", "", now - 10);
     kai_session_activity_touch("sm-dele", "/", now - 5);
-    kai_session_record("sm-cur", "cursor", "", (int)rc1, 0, "/w/wolf", "", now);
-    kai_session_activity_touch("sm-cur", "/w/wolf/engine/src", now - 30);
+    kai_session_record("sm-cur", "cursor", "", (int)rc1, 0, "/w/demo", "", now);
+    kai_session_activity_touch("sm-cur", "/w/demo/engine/src", now - 30);
     kai_session_activity_touch("sm-cur", "/w/curl", now - 4000);
 
     CHECK(sessions_json_run("sys.exit(0 if not any(\"delegated\" in x[\"agent\"] for x in d) else 1)") == 0,
@@ -1736,7 +1736,7 @@ static void test_session_model(void) {
           "Cursor is ONE row");
     CHECK(sessions_json_run("r=[x for x in d if x[\"agent\"]==\"cursor\"][0]; w=r[\"workspaces\"]; "
                             "a={x[\"path\"]:x[\"activity\"] for x in w}; "
-                            "sys.exit(0 if a.get(\"/w/wolf\")==\"working\" and r[\"activity\"]==\"working\" else 1)") == 0,
+                            "sys.exit(0 if a.get(\"/w/demo\")==\"working\" and r[\"activity\"]==\"working\" else 1)") == 0,
           "an IDE workspace with a command in the last 15 min is working, and so is its row");
     CHECK(kai_sessions_working_count() >= 2, "working count includes the working terminal + IDE rows");
     /* fix 4: one call for Agent Control - sessions and agents together */
@@ -1851,6 +1851,17 @@ static void test_pause_state(void) {
     f = fopen(hb, "w");
     if (f) { fputs("{\"wall\":\"storage\",\"mode\":\"block\",\"paused\":true,\"paused_sessions\":[]}", f); fclose(f); }
     CHECK(kai_pause_state_at(hb, me, NULL, now) == KAI_PAUSE_ACTIVE, "global marker + wall paused: paused");
+    /* 2.0.1: "Paused" needs every part that is on */
+    char nb[300]; snprintf(nb, sizeof nb, "%s/network-health.json", dir);
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 0) == 0, "Files confirmed, Internet off: paused");
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 1) == KAI_PAUSE_WAIT_INTERNET, "Internet on and silent: named, not paused");
+    f = fopen(nb, "w");
+    if (f) { fputs("{\"wall\":\"network\",\"mode\":\"log\",\"paused\":true}", f); fclose(f); }
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 1) == 0, "both confirmed: paused");
+    f = fopen(hb, "w");
+    if (f) { fputs("{\"wall\":\"storage\",\"mode\":\"block\",\"paused\":false}", f); fclose(f); }
+    CHECK(kai_pause_waiting_at(hb, nb, me, 1, 1) == KAI_PAUSE_WAIT_FILES, "Files not paused: named");
+    unlink(nb);
     kai_wall_pause_write("storage", 0);
     unlink(hb); rmdir(dir);
 }

@@ -500,6 +500,26 @@ int kai_pause_state_at(const char *heartbeat, uid_t owner, const char *sid, long
     return applied ? KAI_PAUSE_ACTIVE : KAI_PAUSE_PENDING;
 }
 
+static int heartbeat_paused(const char *path, const char *wall, uid_t owner) {
+    if (kai_heartbeat_level(path, wall, owner) < 0) return 0;
+    size_t len = 0;
+    char *txt = kai_read_file(path, 1 << 16, &len);
+    cJSON *o = txt ? cJSON_Parse(txt) : NULL;
+    free(txt);
+    int on = o && cJSON_IsTrue(cJSON_GetObjectItem(o, "paused"));
+    cJSON_Delete(o);
+    return on;
+}
+
+int kai_pause_waiting_at(const char *files_hb, const char *net_hb, uid_t owner, int files_on, int internet_on) {
+    return (files_on && !heartbeat_paused(files_hb, "storage", owner) ? KAI_PAUSE_WAIT_FILES : 0) |
+           (internet_on && !heartbeat_paused(net_hb, "network", owner) ? KAI_PAUSE_WAIT_INTERNET : 0);
+}
+
+int kai_pause_waiting(int files_on, int internet_on) {
+    return kai_pause_waiting_at("/tmp/kai-storage-health.json", kai_network_heartbeat_path(), 0, files_on, internet_on);
+}
+
 /* Is anything paused right now (Kai as a whole, or any session)? For the
  * menu-bar icon. Reads the pause markers (registry/pause-session-<id>). */
 int kai_any_pause_active(long long now) {

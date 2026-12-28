@@ -15,6 +15,7 @@ W="$(mktemp -d /tmp/kai-maskw.XXXXXX)"
 # heartbeat; these tests use their own (none = On), not this Mac's.
 export KAI_TEST_HEARTBEAT="$W/hb.json"
 hb() { printf '{"wall":"storage","mode":"block","paused":%s,"state":"%s"}' "$1" "$2" > "$W/hb.json"; chmod 644 "$W/hb.json"; }
+export HOME="$W"     # never this Mac's own MCP settings
 export KAI_TEST_ENV_NAME=kai-test.env      # dev builds only: the installed Kai blocks .env for agents
 V1="fake$(printf '_mask')_value_$(printf 'a1b2c3d4e5')"   # built, not a literal
 printf 'APP_SECRET=%s\nDEBUG=true\n' "$V1" > "$W/kai-test.env"
@@ -37,6 +38,15 @@ o="$(FOO_VISIBLE=bar "$M" 'echo $FOO_VISIBLE')"; [ "$o" = "bar" ] && pass "envir
 real="$(printf '%s' "$V1" | h)"
 seen="$("$M" 'printf %s "$(grep APP_SECRET kai-test.env | cut -d= -f2)" | shasum -a 256 | cut -c1-16')"
 [ "$seen" = "$real" ] && pass "a program gets the real value (hash match)" || fail "program value hash"
+# 2.0.1: API keys in MCP settings (a fake one, made now)
+mkdir -p "$W/mp"; MK="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
+printf '{"mcpServers": {"notes": {"command": "npx", "env": {"FOO_API_KEY": "%s", "LOG_LEVEL": "debug-everything"}}}}\n' "$MK" > "$W/mp/.mcp.json"
+hid() { case "$1" in *"$MK"*) fail "$2: LEAKED";; *notes*FOO_API_KEY*debug-everything*) pass "$2";; *) fail "$2: not shown";; esac; }
+hid "$(cd "$W/mp" && "$M" 'cat .mcp.json')" "cat of MCP settings: servers shown, the key hidden"
+hid "$("$M" --view "$W/mp/.mcp.json")" "kai show of MCP settings: the same"
+o="$(cd "$W/mp" && printf 'notes says FOO_API_KEY=%s debug-everything' "$MK" | "$M" --filter)"; hid "$o" "an MCP answer with the key in it: hidden"
+seen="$(cd "$W/mp" && "$M" 'python3 -I -c "import json,hashlib; print(hashlib.sha256(json.load(open(\".mcp.json\"))[\"mcpServers\"][\"notes\"][\"env\"][\"FOO_API_KEY\"].encode()).hexdigest()[:16])"')"
+[ "$seen" = "$(printf '%s' "$MK" | h)" ] && pass "...and a program gets the real key (hash match)" || fail "MCP key hash"
 # partial lines: a prompt without a newline arrives
 o="$("$M" 'printf "Password: "; sleep 0.4; echo done')"; [ "$o" = "Password: done" ] && pass "a partial line is flushed" || fail "partial line"
 # 50 MB through the wrapper

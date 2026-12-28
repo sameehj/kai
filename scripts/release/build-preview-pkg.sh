@@ -19,8 +19,12 @@
 # (xcrun notarytool store-credentials kai-notary ...) it REFUSES to make a
 # release. `--test` makes an unsigned package for local install tests only,
 # named *-UNSIGNED-TEST.pkg so it can't be mistaken for a release.
+# `--candidate` (scripts/release/candidate.sh) makes the same signed, notarized
+# package from a clean commit that isn't tagged or pushed yet. After its live
+# check, publish.sh publishes that exact file, once its commit is on master
+# with release-gate green.
 set -eu
-VERSION="${1:?usage: build-preview-pkg.sh <version> [--test]}"
+VERSION="${1:?usage: build-preview-pkg.sh <version> [--test|--candidate]}"
 MODE="${2:-release}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/build/release"
@@ -32,6 +36,10 @@ if [ "$MODE" != "--test" ]; then
         eval "[ -n \"\${$v:-}\" ]" || { echo "release needs $v (see the top of this script), or --test"; exit 2; }
     done
     [ -z "$(git status --porcelain)" ] || { echo "release needs a clean tree (one tagged commit)"; exit 2; }
+fi
+if [ "$MODE" = "--candidate" ]; then
+    echo "candidate: $(git rev-parse HEAD), not tagged, not pushed by this script"
+elif [ "$MODE" != "--test" ]; then
     tag="v$VERSION"
     [ "$(git describe --exact-match --tags 2>/dev/null || true)" = "$tag" ] || {
         echo "HEAD must be tagged $tag"; exit 2; }
@@ -238,5 +246,5 @@ else
 fi
 ( cd "$OUT" && shasum -a 256 "$(basename "$PKG")" > "$(basename "$PKG").sha256" && cp "$(basename "$PKG").sha256" SHA256SUMS )
 cat "$OUT/$(basename "$PKG").sha256"
-[ "$MODE" = "--test" ] || \
+[ "$MODE" != "release" ] || \
     echo "next: gh release create v$VERSION $(case "$VERSION" in *-*) echo --prerelease;; *) echo --latest;; esac) \"$PKG\" \"$OUT/SHA256SUMS\""

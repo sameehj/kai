@@ -62,8 +62,8 @@ let stoppedEv = SessionActivity.Event(ts: Date().timeIntervalSince1970, op: "rea
 check(LastAction.line(stoppedEv, now: Date(), agent: "Claude Code") == "Kai stopped Claude Code reading .env · now",
       "a card's live stop line")
 for k: StopWords.Kind in [.read, .change, .command, .connection, .prompt, .mcp, .request] {
-    let l = StopWords.line(agent: "Cursor", kind: k, object: "x")
-    check(l.hasPrefix("Kai stopped ") && !l.contains("Cursor stopped"), "Kai is the subject (\(l))")
+    let l = StopWords.line(agent: "Grok Build", kind: k, object: "x")
+    check(l.hasPrefix("Kai stopped ") && !l.contains("Grok Build stopped"), "Kai is the subject (\(l))")
 }
 
 print("card counts = Activity counts, same session and range")
@@ -171,8 +171,9 @@ let assets = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
 let appSource = (try? String(contentsOfFile: assets + "/../KaiBar/AppModel.swift")) ?? ""
 let enumLine = appSource.components(separatedBy: "\n").first { $0.contains("case claude, cursor") } ?? ""
 let agents = enumLine.replacingOccurrences(of: "case", with: "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-check(agents == ["claude", "cursor", "codex"], "Agent cases read from AppModel.swift (\(agents))")
-for a in agents {
+check(agents == ["claude", "cursor", "codex", "grok"], "Agent cases read from AppModel.swift (\(agents))")
+check(AgentIconSource.resolve("grok") { _ in nil } == .neutral, "grok: the plain terminal icon (Kai ships no mark for it)")
+for a in agents where a != "grok" {
     let fallback = AgentIconSource.resolve(a) { _ in nil }
     guard case .bundled(let name) = fallback else { check(false, "\(a): falls back to a bundled mark"); continue }
     check(name != "KaiLogo", "\(a): its own mark, never Kai's logo or a text tile (\(name))")

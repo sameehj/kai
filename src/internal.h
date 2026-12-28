@@ -76,7 +76,8 @@ typedef struct {
  * (quotes resolved, $(), ``, sh -c and eval included) and on_text for
  * heredoc bodies that don't feed a shell. Nothing is executed. */
 typedef void (*kai_shell_cmd_fn)(char **argv, int argc, void *ud);
-typedef void (*kai_shell_text_fn)(const char *text, void *ud);
+/* prog: the program that reads the text (python3), "" when the shell expands it first. */
+typedef void (*kai_shell_text_fn)(const char *text, const char *prog, void *ud);
 void kai_shell_walk(const char *cmd, kai_shell_cmd_fn on_cmd, kai_shell_text_fn on_text, void *ud);
 /* Index of the command actually run, past VAR=value and sudo/env/nohup/...
  * wrappers; argc if there is none. */
@@ -168,6 +169,8 @@ struct kai_policy {
         char *pattern;
     } agents[KAI_MAX_LIST];
     int nagents;
+    char *not_agent[16];   /* not_agent <program>: model servers only */
+    int nnot_agent;
     /* MCP tool policy: server + tool ("*" = any tool on that server) -> action.
      * Matched most-specific first; no match = ask (a decision card). */
     struct {
@@ -227,6 +230,7 @@ int kai_stop_note(const char *agent, long long since, char *out, size_t n);   /*
 int kai_cmd_stop_note(int argc, char **argv);   /* kai-mask, after a `kai run` that Kai stopped something in */
 int kai_cmd_mask_record(int argc, char **argv);   /* preview.3: kai-mask's record of what it hid */
 int kai_envmask_kai_command(const char *cmd);  /* kai run / show / env add: Kai's own way to .env */
+int kai_envmask_shows_mcp(const char *source, const char *cmd, const char *match, const char *cwd);
 int kai_envmask_is_env_rule(const char *rule);
 int kai_envmask_env_token(const char *cmd, char *out, size_t n);
 void kai_envmask_agent_deny(const char *path, const char *cwd, char *out, size_t n);

@@ -17,6 +17,9 @@ import SwiftUI
 import AppKit
 import KaiCore
 
+/// Which parts are on, for the pause: each has to confirm it. On until known.
+enum PartsOn { static var files = true, internet = true }
+
 /// The approval key: 32 random bytes at ~/.kai/approval.key (0600), created on
 /// first use. Both the app (to sign) and the storage extension (to verify) read
 /// it; the storage wall keeps it out of an agent's reach.
@@ -86,7 +89,7 @@ struct PendingRequest: Decodable, Identifiable {
         switch agent {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         default: return agent.prefix(1).uppercased() + agent.dropFirst()
         }
     }
@@ -184,7 +187,7 @@ struct ActiveGrant: Decodable, Identifiable {
     var created_utc: String? = nil
     var confirmed: Int? = 0
     var authenticated: Int? = 0
-    var opLabel: String { op == 1 ? "write" : op == 2 ? "connect" : "read" }
+    var opLabel: String { op == 1 ? "write" : op == 2 ? "connect" : op == 3 ? "use" : "read" }
     /// B2 grant authority: who approved it, how, and when.
     var authorityLabel: String {
         let how = (authenticated ?? 0) == 1 ? "with Touch ID or your password"
@@ -246,6 +249,7 @@ struct GrantGroup: Identifiable {
     /// What the row says: the resource in plain words (a host, or a file's
     /// name), so no permission row is without its resource.
     var resourceLabel: String {
+        if resource.hasPrefix(KAI_TOOL_RESOURCE) { return String(resource.dropFirst(KAI_TOOL_RESOURCE.count)) }
         if resource.hasPrefix("mcp:") { return "MCP " + resource.dropFirst(4) }
         if resource.contains("/") { return (resource as NSString).lastPathComponent }
         return resource
@@ -290,6 +294,7 @@ final class GrantManager: ObservableObject {
     @Published private(set) var telemetryHints: [String] = []
     /// Phase A item 5: when the global pause ends (nil = not paused).
     @Published private(set) var pausedUntil: Date?
+    private var pauseAsked: Date?
 
     private var home: String { ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory() }
     private var pendingDir: String { home + "/.kai/pending" }
@@ -333,7 +338,7 @@ final class GrantManager: ObservableObject {
         // Item 5: auto-dismiss a request 10 minutes after its last attempt, or
         // once the requesting process has exited (nothing left to approve for).
         let now = Int(Date().timeIntervalSince1970)
-        let live = pending.filter { r in
+        var live = pending.filter { r in
             if now - r.ts > 600 { return false }
             // A request bound to a session stays while that session lives: a
             // short-lived process (curl, git) exits before you can click, and
@@ -354,6 +359,16 @@ final class GrantManager: ObservableObject {
                                 now - r.ts > 600 ? "no answer in 10 minutes; it stays blocked"
                                                  : "the program that asked has ended; it stays blocked")
             }
+        }
+        // 2.0.1: paused means paused: a stop from before the pause doesn't wait
+        // on screen, where it looks like a new one.
+        if pausedUntil != nil {
+            for r in live {
+                if (try? FileManager.default.removeItem(atPath: pendingDir + "/" + r.id + ".json")) != nil {
+                    kai_grant_audit("unanswered", r.id, r.agent, r.resource, opCode(r), "note", "Kai was paused; the stop is from before the pause")
+                }
+            }
+            live = []
         }
         // 0.3: the Internet wall only watches in this release, so per-host
         // connection cards are never shown or notified (a developer build in
@@ -389,10 +404,11 @@ final class GrantManager: ObservableObject {
             .sorted { $0.created < $1.created }
         // The app is the rules folder's only writer: drop ended 1-hour allows.
         for r in rules where r.hasEnded {
-            kai_grant_audit("expired", r.id, r.agent, r.dest, 2, "expire", "1-hour allow ended")
+            kai_grant_audit("expired", r.id, r.agent, r.dest, Int32(r.op ?? 2), "expire",
+                            (r.op ?? 2) > 2 ? "tool approval ended" : "1-hour allow ended")
             try? FileManager.default.removeItem(atPath: rulesDir + "/" + r.id + ".json")
         }
-        rules.removeAll(where: \.hasEnded)
+        rules.removeAll { $0.hasEnded || ($0.op ?? 2) > 2 }
         telemetryHints = ((try? FileManager.default.contentsOfDirectory(atPath: hintsDir)) ?? [])
             .filter { $0.hasPrefix("telemetry-") }.map { String($0.dropFirst(10)) }.sorted()
         pendingPolicy = loadJSON(dir: pendingPolicyDir)
@@ -944,7 +960,8 @@ final class GrantManager: ObservableObject {
         for w in ["storage", "network"] { _ = w.withCString { kai_wall_pause_write($0, Int64(minutes)) } }
         kai_audit("pause", "pause", minutes > 0 ? "paused" : "resumed", "",
                   minutes > 0 ? "Kai paused \(minutes)m by user" : "Kai resumed by user")
-        if minutes > 0 { Notifier.say("Kai paused for \(minutes) minutes", PauseText.global) }
+        pauseAsked = minutes > 0 ? Date() : nil
+        if minutes > 0 { Notifier.say("Pausing Kai for \(minutes) minutes", PauseText.global) }
         refresh()
     }
 
@@ -956,7 +973,16 @@ final class GrantManager: ObservableObject {
         #endif
         let now = Int64(Date().timeIntervalSince1970)
         if let sid { return sid.withCString { kai_pause_state($0, now) } }
-        return kai_pause_state(nil, now)
+        // Kai as a whole: every part that is on has to confirm it.
+        guard kai_wall_paused("storage", now) != 0 else { return Int32(KAI_PAUSE_NONE) }
+        return pauseWaiting == 0 ? Int32(KAI_PAUSE_ACTIVE) : Int32(KAI_PAUSE_PENDING)
+    }
+    private var pauseWaiting: Int32 { kai_pause_waiting(PartsOn.files ? 1 : 0, PartsOn.internet ? 1 : 0) }
+    /// "Files protection hasn't confirmed the pause yet." once 10 s have gone by.
+    func pauseProblem() -> String? {
+        let w = pauseWaiting
+        guard w != 0, Date().timeIntervalSince(pauseAsked ?? .distantPast) > 10 else { return nil }
+        return PauseText.waiting(files: w & Int32(KAI_PAUSE_WAIT_FILES) != 0, internet: w & Int32(KAI_PAUSE_WAIT_INTERNET) != 0)
     }
     func pauseEnds(_ sid: String?) -> Date? {
         guard let sid else { return pausedUntil }
@@ -1045,6 +1071,11 @@ struct ApprovalCard: View {
     @State private var reported = false
 
     private var tier: Int { req.tier ?? 1 }
+    /// When it happened: an old card never looks like a new stop.
+    static func time(_ ts: Int) -> String {
+        let d = Date(timeIntervalSince1970: TimeInterval(ts))
+        return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(date: .abbreviated, time: .shortened)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1052,6 +1083,7 @@ struct ApprovalCard: View {
                 Text(StopGrouping.line(req.sentence, count: count))
                     .font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
+                Text(Self.time(req.ts)).font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize()
                 CopyButton(text: brief)
                 // More: Report a mistake, details.
                 Menu {
@@ -1172,6 +1204,7 @@ struct ApprovalsSection: View {
                 Text("Pending policy changes").font(.caption).foregroundColor(.secondary)
                 ForEach(manager.pendingPolicyGroups, id: \.first!.id) { PendingPolicyCard(changes: $0, manager: manager) }
             }
+            ToolCards()
             if !manager.pendingGroups.isEmpty {
                 HStack {
                     Text("Pending approvals").font(.caption).foregroundColor(.secondary)
@@ -1242,6 +1275,7 @@ struct DecisionRule: Decodable, Identifiable {
     var authenticated: Int? = 0
     var migrated: Int? = 0
     var session: String? = nil
+    var op: Int? = nil        // 2.0.1: 3 a login tool, 4 a project's keys (ToolApprovals shows those)
     var isSessionOnly: Bool { !(session ?? "").isEmpty }
     var created: Int { Int(created_utc) ?? 0 }
     var expires: Int { Int(expires_utc ?? "") ?? 0 }
@@ -1261,7 +1295,7 @@ struct DecisionRule: Decodable, Identifiable {
         switch agent {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "cursor": return "Cursor"
+        case "cursor", "grok": return "Grok Build"
         default: return agent.prefix(1).uppercased() + agent.dropFirst()
         }
     }

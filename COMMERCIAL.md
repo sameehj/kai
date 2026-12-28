@@ -18,7 +18,7 @@ A commercial license gives you:
 - Help with integration and, where relevant, evidence for your own compliance
   and certification needs.
 
-This is the same dual-licensing model used by projects like wolfSSL.
+This is a common dual-licensing model.
 
 **You do NOT need a commercial license to:**
 

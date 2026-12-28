@@ -72,8 +72,16 @@ enum StopWords {
         return StopReason.of(e).map { base + " · " + $0.phrase(content: StopReason.isContent(e)) } ?? base
     }
 
-    /// A storage stop: the file is named by its group ("a Git host login"),
-    /// never by its path or fingerprint; a process Kai couldn't attribute is
+    /// Did a storage record stop a change? By its operation; records from before
+    /// 2.0.1 say "open" for a write too, so those go by their sentence.
+    static func isStorageChange(op: String, detail: String) -> Bool {
+        if op == "open" { return detail.contains(" tried to change ") || detail.contains(" changing ") }
+        return ["write", "write-open", "rename", "unlink", "create", "truncate", "link", "edit", "clone", "copyfile",
+                "exchangedata"].contains(op)
+    }
+
+    /// A storage stop: what it is ("a Git host login") and the file's name;
+    /// records before 2.0.1 hold no name, only a code, which is never shown; a process Kai couldn't attribute is
     /// "an unattributed process", never an agent.
     static func storageLine(_ e: AuditEvent) -> String {
         let who = e.isUnattributed ? "an unattributed process" : e.agentName
@@ -82,9 +90,15 @@ enum StopWords {
         if reason == .tokenPrint, let t = tokenPrintSentence(e.detail) { return t }
         let op = (e.tool ?? "").lowercased()
         let k: Kind = reason == .tokenPrint || op == "exec" ? .command
-            : ["write", "rename", "unlink", "create", "truncate", "link", "edit"].contains(op) ? .change : .read
+            : isStorageChange(op: op, detail: e.detail) ? .change : .read
         let obj = reason.flatMap { $0 == .tokenPrint ? nil : article($0.rawValue) }
-        let base = line(agent: who, kind: k, object: obj ?? (k == .command ? nil : "a protected file"))
+        var name = ""
+        if k != .command, let t = e.target, t.hasPrefix("/") || t.hasPrefix("~") { name = " (" + (t as NSString).lastPathComponent + ")" }
+        var base = line(agent: who, kind: k, object: (obj ?? (k == .command ? nil : "a protected file")).map { $0 + name })
+        // the right word: a delete isn't "changing"
+        if k == .change, let v = ["unlink": "deleting", "rename": "moving", "clone": "copying", "copyfile": "copying"][op] {
+            base = base.replacingOccurrences(of: " changing ", with: " \(v) ")
+        }
         return reason == .tokenPrint ? base + " · printing a login token" : base
     }
 
@@ -210,7 +224,7 @@ enum StopReason: String, CaseIterable, Equatable {
             || [".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile"].contains(rule) { return .shellStartup }
         if any(path, [".codex/auth.json", ".credentials.json", ".gemini/oauth", "oauth_creds"])
             || any(detail, ["an openai api key", "an anthropic api key", "an openrouter api key"]) { return .aiLogin }
-        if any(path, [".claude/settings", ".codex/", ".cursor/", "hooks.json", "config.toml"]) { return .agentSettings }
+        if any(path, [".claude/settings", ".codex/", ".cursor/", ".grok/", "hooks.json", "config.toml"]) { return .agentSettings }
         if rule == ".env" || rule.hasPrefix(".env.") || file == ".env" || (file.hasPrefix(".env.") && !detail.contains("private key")) { return .envFile }
         if any(path, [".aws", "gcloud", ".azure", ".kube"]) || any(detail, ["an aws access key", "an aws secret key", "a google api key"]) { return .cloudCredential }
         if any(path, ["private_key", ".pem", ".key", "id_rsa", "id_ed25519", "id_ecdsa", "/.ssh"]) || detail.contains("a private key") { return .privateKey }
@@ -371,6 +385,11 @@ enum PathWords {
         case temp(String)             // file name; grouped as "tmp · 3 files"
     }
 
+    static func homeShort(_ p: String) -> String {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        return !home.isEmpty && p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p
+    }
+
     static func shown(_ path: String, project: String?) -> Shown {
         if isTemp(path) { return .temp((path as NSString).lastPathComponent) }
         if let w = project, !w.isEmpty, w != "/" {
@@ -378,7 +397,8 @@ enum PathWords {
             if path.hasPrefix(w + "/") { return .inProject(String(path.dropFirst(w.count + 1))) }
             if path.hasPrefix("/") { return .outside((path as NSString).lastPathComponent) }
         }
-        if path.hasPrefix("/") { return .outside((path as NSString).lastPathComponent) }
+        // No known project: "outside project" would be a guess, so the path itself.
+        if path.hasPrefix("/") { return .inProject(homeShort(path)) }
         return .inProject(path)   // already relative
     }
 

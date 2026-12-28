@@ -567,15 +567,13 @@ struct TimelineEventSheet: View {
     let event: TimelineEvent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        DetailsSheet(title: event.title, width: 540, copy: CardText.brief(event, session: session), close: { dismiss() }) {
+          VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 if !event.agent.isEmpty { AgentLogo(agent: event.agent, size: 28) }
-                Text(event.title).font(.system(size: 19, weight: .semibold))
-                Spacer()
-                CopyButton(text: CardText.brief(event, session: session))
+                Text(event.what).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(event.what).font(.system(size: 13)).foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             Divider().padding(.vertical, 14)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
                 row("Evidence", event.evidence)
@@ -588,7 +586,8 @@ struct TimelineEventSheet: View {
                 }
                 row("Time", Date(timeIntervalSince1970: event.ts).formatted(date: .abbreviated, time: .standard))
             }
-            HStack {
+          }
+        } buttons: {
                 if let site = event.site, InternetMode.blocklistOffered {
                     if event.kind == .stop {
                         Button("Unblock \(site)") { BlockList.shared.unblock(site, model: model); dismiss() }
@@ -598,13 +597,7 @@ struct TimelineEventSheet: View {
                             .buttonStyle(GhostButtonStyle())
                     }
                 }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            .padding(.top, 22)
         }
-        .padding(26)
-        .frame(width: 540)
     }
 
     private var session: String {

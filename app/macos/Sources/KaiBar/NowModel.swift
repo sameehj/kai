@@ -104,7 +104,7 @@ enum AgentReports {
     /// The one short note a card footer shows (only where something isn't reported).
     static func footnote(_ agent: String) -> String? {
         switch agent {
-        case "cursor": return "edits: not reported by Cursor"
+        case "cursor": return "edits: not reported by Grok Build"
         case "codex": return "files: not reported by Codex"
         default: return nil
         }
@@ -657,6 +657,26 @@ extension Timeline {
             g.firstRecord = g.firstRecord == 0 ? r.first : min(g.firstRecord, r.first)
             out[gid] = g
         }
+        var causes: [String: String] = [:], tries: [String: Int] = [:]   // stop row -> its cause
+        /// One row per cause, with its count and its files.
+        func groupStops(_ events: [TimelineEvent]) -> [TimelineEvent] {
+            var rows: [TimelineEvent] = [], at: [String: Int] = [:], files: [String: [String]] = [:], n: [String: Int] = [:]
+            for e in events.sorted(by: { $0.ts > $1.ts }) {
+                guard let c = causes[e.id] else { rows.append(e); continue }
+                if at[c] == nil { at[c] = rows.count; rows.append(e) }
+                n[c, default: 0] += tries[e.id] ?? 1
+                if !e.fullPath.isEmpty, files[c]?.contains(e.fullPath) != true { files[c, default: []].append(e.fullPath) }
+            }
+            for (c, i) in at where (n[c] ?? 1) > 1 {
+                rows[i].title += " · \(n[c]!) times"
+                let f = files[c] ?? []
+                if f.count > 1 {
+                    rows[i].object += " and \(f.count - 1) more"
+                    rows[i].fullPath = f.prefix(8).joined(separator: "\n") + (f.count > 8 ? "\nand \(f.count - 8) more" : "")
+                }
+            }
+            return rows
+        }
         // Stops Kai recorded that no activity line covers (recording off, or older records).
         for e in auditStops {
             let ts = e.date?.timeIntervalSince1970 ?? 0
@@ -672,6 +692,7 @@ extension Timeline {
             let item = ActivityFeed.stopItem(e, workspace: g.projectPath.isEmpty ? nil : g.projectPath)
             let shownObj = e.actionLabel == "Command" ? item.detail
                 : (e.excerpt.map { PathWords.text($0, project: g.projectPath.isEmpty ? nil : g.projectPath) } ?? item.detail)
+            if e.isStorage { causes["stop-" + e.id] = e.causeKey; tries["stop-" + e.id] = e.tries }
             g.events.append(TimelineEvent(id: "stop-" + e.id, kind: .stop, ts: ts, agent: e.agentKey,
                                           title: StopWords.line(e), object: shownObj, outcome: "Stopped",
                                           evidence: item.source, what: item.explanation, stopEventID: e.id,
@@ -736,7 +757,7 @@ extension Timeline {
         }
         return out.values.map { g in
             var g = g
-            g.events = groupTemp(g.events)
+            g.events = groupStops(groupTemp(g.events))
             g.events.sort { $0.ts > $1.ts }
             return g
         }.sorted { ($0.events.first?.ts ?? $0.start) > ($1.events.first?.ts ?? $1.start) }

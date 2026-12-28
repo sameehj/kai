@@ -20,7 +20,7 @@ build() {
 }
 build reach    reach_main.swift    "$S/AuditLog.swift" "$S/Reach.swift"
 # Decision-card buttons at the popover's width (SwiftUI, offscreen).
-build cards    cards_main.swift    "$S/Theme.swift" "$S/Info.swift" "$S/CardActions.swift"
+build cards    cards_main.swift    "$S/Theme.swift" "$S/Info.swift" "$S/CardActions.swift" "$S/DetailsSheet.swift"
 # Notifications: one per waiting card per agent and host (NotifyPlan.swift).
 build notify   notify_main.swift   "$S/NotifyPlan.swift"
 # Activity: icons, words, merges, scope and duration (ActivityRules.swift).
@@ -57,10 +57,15 @@ build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
 # preview.3: protection lines, stop sentence, repeats, no-card rule, Hidden and stopped.
 # shellcheck disable=SC2086
 build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
+# 2.0.1: tools and keys: addresses asked, ids that count, one list.
+build tools    tools_main.swift    "$S/PublicKeyCheck.swift" "$S/ToolRequests.swift"
+# 2.0.1: the one list of login tools, with the real rules from libkai.
+[ -f "$ROOT/libkai.a" ] || make -C "$ROOT" libkai.a > /dev/null
+build scan     scan_main.swift     -I "$ROOT/app/macos/KaiCore" "$S/PublicKeyCheck.swift" "$S/ToolRequests.swift" "$S/ToolScan.swift" "$ROOT/libkai.a"
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).
-for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update; do
+for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update tools scan; do
     cat "$OUT/$n/build.log"
     [ "$(cat "$OUT/$n/build.rc")" = 0 ] || { echo "  FAIL $n: swiftc failed"; exit 1; }
 done
@@ -80,6 +85,8 @@ rc=0
 "$OUT/storage2/run" || rc=1
 "$OUT/preview3/run" || rc=1
 "$OUT/update/run" || rc=1
+"$OUT/tools/run" || rc=1
+"$OUT/scan/run" || rc=1
 # app and CLI can't drift apart: decode the built kai's snapshot
 if [ -x "$ROOT/kai" ]; then
     SO="$OUT/snap"

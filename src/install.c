@@ -196,7 +196,7 @@ static void hook_command(char *cmd, size_t n, const char *exe, const char *agent
         !strcmp(agent, "cursor")
             ? "printf '%s\\n' '{\"continue\":true,\"permission\":\"ask\",\"user_message\":\"" KAI_MISSING_MSG
               "\",\"agent_message\":\"" KAI_MISSING_MSG "\"}'"
-        : !strcmp(agent, "codex")
+        : !strcmp(agent, "codex") || !strcmp(agent, "grok")
             ? "printf '%s\\n' '" KAI_MISSING_MSG "' >&2"
             : "printf '%s\\n' '{\"systemMessage\":\"" KAI_MISSING_MSG "\"}'";
     snprintf(cmd, n, "%s hook %s; r=$?; [ $r -lt 126 ] || { cat >/dev/null; %s; r=0; }; exit $r", exe, agent, say);
@@ -682,6 +682,63 @@ static int uninstall_file(const char *rel) {
     return rc;
 }
 
+/* ----- Grok Build in Terminal: ~/.grok/hooks/kai.json -----
+ * Claude Code's shape, in a file of Kai's own. A hook that doesn't answer in
+ * time is skipped by Grok Build, so Kai asks for more than its 5 seconds. */
+static cJSON *load_json_object(const char *path);
+static int same_json(const char *path, const cJSON *root) {
+    cJSON *cur = load_json_object(path);
+    int same = cJSON_Compare(cur, root, 1);
+    cJSON_Delete(cur);
+    return same;
+}
+
+static int install_grok(const char *exe) {
+    char *path = kai_expand_home(KAI_GROK_HOOKS);
+    cJSON *root = cJSON_CreateObject();
+    cJSON *hooks = cJSON_AddObjectToObject(root, "hooks");
+    static const char *const EV[] = {"PreToolUse", "PostToolUse", "UserPromptSubmit"};
+    char cmd[PATH_MAX + 1024];
+    hook_command(cmd, sizeof cmd, exe, "grok");
+    for (size_t i = 0; i < sizeof EV / sizeof EV[0]; i++) {
+        cJSON *g = cJSON_CreateObject();
+        cJSON *arr = cJSON_AddArrayToObject(g, "hooks");
+        cJSON *h = cJSON_CreateObject();
+        cJSON_AddStringToObject(h, "type", "command");
+        cJSON_AddStringToObject(h, "command", cmd);
+        cJSON_AddNumberToObject(h, "timeout", 20);
+        cJSON_AddItemToArray(arr, h);
+        cJSON_AddItemToArray(cJSON_AddArrayToObject(hooks, EV[i]), g);
+    }
+    int rc = 0;
+    if (!same_json(path, root)) {
+        mkparents(path);
+        char *out = cJSON_Print(root);
+        rc = write_file(path, out);
+        free(out);
+        if (rc) fprintf(stderr, "Failed to write %s\n", path);
+    }
+    if (!rc) printf("Installed Kai hooks into %s\n", path);
+    cJSON_Delete(root);
+    free(path);
+    return rc;
+}
+
+static int uninstall_grok(void) {
+    char *path = kai_expand_home(KAI_GROK_HOOKS);
+    int rc = unlink(path) == 0 || errno == ENOENT ? 0 : 1;
+    free(path);
+    return rc;
+}
+
+static int grok_present(void) {
+    char *home = kai_expand_home("~/.grok");
+    struct stat st;
+    int ok = home && stat(home, &st) == 0 && S_ISDIR(st.st_mode);
+    free(home);
+    return ok;
+}
+
 /* ----- Codex: $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) -----
  * Same shape as Claude Code's "hooks" block:
  *   { "hooks": { "<Event>": [ { "hooks": [ {type:command, command:"kai hook codex"} ] } ] } }
@@ -748,8 +805,51 @@ static cJSON *load_json_object(const char *path) {
     return root;
 }
 
+static const char *const CODEX_EVENTS[] = {"PreToolUse", "PostToolUse", "UserPromptSubmit"};
+
+/* 2.0.1: 1 when Kai's hooks in this file are already exactly these. Codex ties
+ * the trust you gave in /hooks to the hook's text and place: correct hooks are
+ * never written again, moved or reordered. */
+static int codex_hooks_current(const char *path, const char *cmd) {
+    cJSON *root = load_json_object(path);
+    const cJSON *hooks = cJSON_GetObjectItemCaseSensitive(root, "hooks"), *ev, *g, *h;
+    int right = 0, other = 0;
+    cJSON_ArrayForEach(ev, hooks) {
+        int want = 0, here = 0;
+        for (size_t i = 0; i < sizeof CODEX_EVENTS / sizeof CODEX_EVENTS[0]; i++)
+            if (ev->string && !strcmp(ev->string, CODEX_EVENTS[i])) want = 1;
+        cJSON_ArrayForEach(g, ev) cJSON_ArrayForEach(h, cJSON_GetObjectItemCaseSensitive(g, "hooks")) {
+            if (!is_kai_codex_handler(h)) continue;
+            const char *c = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(h, "command"));
+            if (want && !here && c && !strcmp(c, cmd) && !cJSON_GetObjectItemCaseSensitive(g, "matcher")) here = 1;
+            else other = 1;
+        }
+        right += here;
+    }
+    cJSON_Delete(root);
+    return !other && right == (int)(sizeof CODEX_EVENTS / sizeof CODEX_EVENTS[0]);
+}
+
+int kai_codex_trust(void) {
+    if (kai_hook_last_seen("codex") > 0) return KAI_CODEX_TRUSTED;
+    char *hp = kai_codex_hooks_path(), *home = kai_codex_home(), cp[PATH_MAX];
+    snprintf(cp, sizeof cp, "%s/config.toml", home ? home : "");
+    size_t n;
+    char *hooks = kai_read_file(hp, 8 * 1024 * 1024, &n), *conf = kai_read_file(cp, 8 * 1024 * 1024, &n);
+    int r = kai_codex_trust_in(hooks, hp, conf);
+    free(hooks); free(conf); free(hp); free(home);
+    return r;
+}
+
 static int install_codex(const char *exe) {
     char *path = kai_codex_hooks_path();
+    char want[PATH_MAX + 1024];
+    hook_command(want, sizeof want, exe, "codex");
+    if (codex_hooks_current(path, want)) {
+        printf("Kai hooks in %s are up to date\n", path);
+        free(path);
+        return 0;
+    }
     if (!settings_ok(path)) { free(path); return 3; }
     mkparents(path);
     backup(path);
@@ -761,10 +861,9 @@ static int install_codex(const char *exe) {
         cJSON_AddItemToObject(root, "hooks", hooks);
     }
     /* No matcher: Kai sees every tool (shell, apply_patch, MCP) and decides itself. */
-    const char *events[] = {"PreToolUse", "PostToolUse", "UserPromptSubmit"};
-    char cmd[PATH_MAX + 1024];
-    for (size_t i = 0; i < sizeof events / sizeof events[0]; i++) {
-        hook_command(cmd, sizeof cmd, exe, "codex");
+    const char *const *events = CODEX_EVENTS;
+    const char *cmd = want;
+    for (size_t i = 0; i < sizeof CODEX_EVENTS / sizeof CODEX_EVENTS[0]; i++) {
         cJSON *list = cJSON_GetObjectItemCaseSensitive(hooks, events[i]);
         if (!cJSON_IsArray(list)) {
             list = cJSON_CreateArray();
@@ -782,6 +881,7 @@ static int install_codex(const char *exe) {
     int rc = write_file(path, out);
     free(out); cJSON_Delete(root);
     if (rc == 0) {
+        kai_hook_unseen("codex");
         printf("Installed Kai hooks into %s (backup: %s.kai-bak)\n", path, path);
         printf("Codex asks you to review new hooks: open Codex and trust Kai's hooks once.\n");
     } else {
@@ -860,7 +960,8 @@ int kai_cmd_install(int argc, char **argv) {
         if ((rc = install_claude(exe)) == 0) { agent_instructions("claude", 1); try_it("Claude Code"); }
         return rc;
     }
-    if (strcmp(which, "cursor") == 0) { if ((rc = install_cursor(exe)) == 0) try_it("Cursor"); return rc; }
+    if (strcmp(which, "cursor") == 0) { if ((rc = install_cursor(exe)) == 0) try_it("Grok Build"); return rc; }
+    if (strcmp(which, "grok") == 0) { if ((rc = install_grok(exe)) == 0) try_it("Grok Build in Terminal"); return rc; }
     if (strcmp(which, "codex") == 0) {
         if ((rc = install_codex(exe)) == 0) { agent_instructions("codex", 1); try_it("Codex"); }
         return rc;
@@ -874,13 +975,14 @@ int kai_cmd_install(int argc, char **argv) {
         int a = install_claude(exe), b = install_cursor(exe);
         int has_codex = codex_present();
         int c = has_codex ? install_codex(exe) : 0;
+        if (grok_present()) c |= install_grok(exe);
         if (!a) agent_instructions("claude", 1);
         if (has_codex && !c) agent_instructions("codex", 1);
         other_agent_instructions(1);
-        if (!a && !b && !c) try_it(has_codex ? "Claude Code, Codex and Cursor" : "Claude Code and Cursor");
+        if (!a && !b && !c) try_it(has_codex ? "Claude Code, Codex and Grok Build" : "Claude Code and Grok Build");
         return (a || b || c) ? 1 : 0;
     }
-    fprintf(stderr, "kai install: expected claude | cursor | codex | all\n");
+    fprintf(stderr, "kai install: expected claude | cursor (Grok Build) | codex | grok (Grok Build in Terminal) | all\n");
     return 1;
 }
 
@@ -967,6 +1069,7 @@ int kai_cmd_uninstall(int argc, char **argv) {
     }
     if (strcmp(which, "cursor") == 0 || strcmp(which, "all") == 0)
         rc |= uninstall_file("~/.cursor/hooks.json");
+    if (strcmp(which, "grok") == 0 || strcmp(which, "all") == 0) rc |= uninstall_grok();
     if (strcmp(which, "codex") == 0 || strcmp(which, "all") == 0) {
         rc |= uninstall_codex();
         agent_instructions("codex", 0);
@@ -997,7 +1100,8 @@ int kai_cmd_doctor_fix(void) {
     const struct { const char *agent, *name, *config; } A[] = {
         {"claude", "Claude Code", "~/.claude/settings.json"},
         {"codex", "Codex", codex},
-        {"cursor", "Cursor", "~/.cursor/hooks.json"},
+        {"cursor", "Grok Build", "~/.cursor/hooks.json"},
+        {"grok", "Grok Build in Terminal", KAI_GROK_HOOKS},
     };
     int problems = 0;
     for (size_t i = 0; i < sizeof A / sizeof A[0]; i++) {
@@ -1008,7 +1112,8 @@ int kai_cmd_doctor_fix(void) {
         if (h.ok) { printf("\xE2\x9C\x93 %s: hooks work\n", A[i].name); continue; }
         if (!h.problem[0]) continue;            /* not installed: nothing to repair */
         int rc = !strcmp(A[i].agent, "claude") ? install_claude(target)
-               : !strcmp(A[i].agent, "codex") ? install_codex(target) : install_cursor(target);
+               : !strcmp(A[i].agent, "codex") ? install_codex(target)
+               : !strcmp(A[i].agent, "grok") ? install_grok(target) : install_cursor(target);
         kai_health after;
         memset(&after, 0, sizeof after);
         kai_health_agent(A[i].agent, A[i].config, &after);

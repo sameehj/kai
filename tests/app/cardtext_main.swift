@@ -46,8 +46,8 @@ let oldPrompt = ev(#"{"ts":"2026-11-02T19:16:25Z","source":"claude","event":"Use
 check(oldPrompt.detail == "Prompt blocked: it contained a password-like secret. Claude Code can't redact prompts, so Kai blocked it.",
       "an old blocked prompt reads what happened: '\(oldPrompt.detail)'")
 let oldCursor = ev(#"{"ts":"2026-11-02T19:16:25Z","source":"cursor","event":"beforeSubmitPrompt","decision":"block","rule":"prompt","detail":"secret:aws_access_key x1 (redact), secret:password_assign x2 (redact)","h":"x4"}"#)
-check(oldCursor.detail == "Prompt blocked: it contained an AWS access key and a password. Cursor can't redact prompts, so Kai blocked it.",
-      "two findings, Cursor: '\(oldCursor.detail)'")
+check(oldCursor.detail == "Prompt blocked: it contained an AWS access key and a password. Grok Build can't redact prompts, so Kai blocked it.",
+      "two findings, Grok Build: '\(oldCursor.detail)'")
 check(secretish.detail == "Kai stopped sending tests/x.sh to the model: it holds a GitHub token.",
       "rule ids inside a sentence become words: '\(secretish.detail)'")
 let custom = ev(#"{"ts":"2026-11-02T19:16:25Z","source":"claude","event":"PreToolUse","decision":"block","rule":"mcp_arguments","detail":"secret:acme_badge x1 (block)","h":"x5"}"#)

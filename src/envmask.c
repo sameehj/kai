@@ -16,6 +16,8 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
+#include <pwd.h>
 #include <regex.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +28,7 @@
 
 #define KAI_MASK_MIN 8          /* exact values shorter than this aren't matched in output */
 #define KAI_MASK_LINE_MIN 20    /* a multi-line value: each line this long is matched */
-#define KAI_MASK_MAX_FILES 32
+#define KAI_MASK_MAX_FILES 64
 #define KAI_MASK_MAX_DEPTH 4
 
 typedef struct {
@@ -442,6 +444,82 @@ int kai_mask_add_environ(kai_mask *m, char **envp) {
     return added;
 }
 
+/* ---- 2.0.1: API keys in MCP settings ---- */
+#define MCP_MASK_MAX (8 << 20)   /* a bigger one isn't loaded, so it stays blocked */
+
+static void mcp_value(void *ctx, const char *name, const char *value) {
+    char n[96];
+    size_t i = 0;
+    for (; name[i] && i + 1 < sizeof n; i++) n[i] = isalnum((unsigned char)name[i]) ? name[i] : '_';
+    n[i] = '\0';
+    kai_mask *m = ctx;
+    kai_mask_add(m, n, value);
+    add_raw(m, n, value, strlen(value));   /* also one that looks like a plain number */
+}
+
+static char *mcp_text(const char *path, struct stat *st) {
+    if (stat(path, st) != 0 || !S_ISREG(st->st_mode) || st->st_size <= 0 || st->st_size > MCP_MASK_MAX) return NULL;
+    return read_file(path, (size_t)st->st_size);
+}
+
+int kai_mask_load_mcp_file(kai_mask *m, const char *path) {
+    struct stat st;
+    char *t = m && path ? mcp_text(path, &st) : NULL;
+    if (!t) return -1;
+    size_t before = m->np;
+    kai_mcp_settings_values(path, t, mcp_value, m);
+    wipe_free(t);
+    if (m->nfiles < KAI_MASK_MAX_FILES) {
+        mfile *f = &m->files[m->nfiles++];
+        kai_strlcpy(f->path, path, sizeof f->path);
+        f->mtime = (long long)st.st_mtime;
+        f->size = (long long)st.st_size;
+    }
+    return (int)(m->np - before);
+}
+
+static const char *user_home(void) {
+    const char *h = KAI_ENV_OVERRIDES ? getenv("HOME") : NULL;
+    if (h && *h == '/') return h;
+    struct passwd *pw = getpwuid(getuid());
+    return pw ? pw->pw_dir : NULL;
+}
+
+static int mcp_files(const char *cwd, char (**out)[1024]) {
+    *out = calloc(KAI_MCP_FILES, sizeof **out);
+    return *out ? kai_mcp_settings_list(user_home(), cwd, *out, KAI_MCP_FILES) : 0;
+}
+
+int kai_mask_covers_mcp(const char *path, const char *cwd) {
+    char full[1100], real[PATH_MAX], r2[PATH_MAX];
+    if (!path || !*path || !cwd) return 0;
+    if (path[0] == '/') kai_strlcpy(full, path, sizeof full);
+    else if (path[0] == '~' && path[1] == '/' && user_home()) snprintf(full, sizeof full, "%s/%s", user_home(), path + 2);
+    else snprintf(full, sizeof full, "%s/%s", cwd, path);
+    struct stat st;
+    if (!realpath(full, real) || stat(real, &st) != 0 || st.st_size > MCP_MASK_MAX) return 0;
+    char (*l)[1024];
+    int n = mcp_files(cwd, &l), hit = 0;
+    for (int i = 0; i < n && !hit; i++) hit = realpath(l[i], r2) && !strcmp(real, r2);
+    free(l);
+    return hit;
+}
+
+char *kai_mask_view_mcp(const char *path) {
+    struct stat st;
+    char *t = mcp_text(path, &st), *o = NULL;
+    kai_mask *m = t ? kai_mask_new() : NULL;
+    if (m) {
+        size_t on = 0;
+        kai_mcp_settings_values(path, t, mcp_value, m);
+        o = kai_mask_apply(m, t, strlen(t), &on);
+        if (o && kai_mcp_settings_hold_key(path, o)) wipe_free(o), o = NULL;   /* one it couldn't hide: show nothing */
+        kai_mask_free(m);
+    }
+    wipe_free(t);
+    return o;
+}
+
 /* ------------------------------------------------------------ discovery */
 
 static int skip_dir(const char *b) {
@@ -547,7 +625,12 @@ int kai_mask_discover(kai_mask *m, const char *cwd) {
     double cpu_end = cpu_ms() + DISCOVER_CPU_MS, wall_end = now_ms() + DISCOVER_WALL_MS;
     walk(m, cwd, cpu_end, wall_end);
     if (root[0] && strcmp(root, cwd) != 0) walk(m, root, cpu_end, wall_end);
-    return m->nfiles - before;
+    int found = m->nfiles - before;   /* the .env files */
+    char (*l)[1024];
+    int nl = mcp_files(cwd, &l);
+    for (int i = 0; i < nl; i++) kai_mask_load_mcp_file(m, l[i]);
+    free(l);
+    return found;
 }
 
 int kai_mask_changed(const kai_mask *m) {

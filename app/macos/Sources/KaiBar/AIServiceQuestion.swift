@@ -75,6 +75,56 @@ enum AIServiceQuestion {
     }
 }
 
+/// 2.0.1: a model server (llama.cpp, Ollama) that may run commands on this Mac.
+/// Kai already treats it as an agent; the card says so once per program.
+enum ModelServerNotice {
+    static func productName(_ exe: String) -> String {
+        AIServiceQuestion.name(of: exe).lowercased().hasPrefix("ollama") ? "Ollama" : "llama.cpp"
+    }
+    static func text(_ exe: String) -> String {
+        "\(productName(exe)) can run commands on this Mac. Kai is protecting your keys from it."
+    }
+    static func pending(_ running: [String], answered: [AnsweredRecord]) -> String? {
+        let done = Set(answered.map(\.path))
+        return running.first { !done.contains($0) }
+    }
+    /// Reads the process list: call it off the main thread.
+    static func running() -> [String] {
+        guard let p = kai_policy_load(nil, nil, 0) else { return [] }
+        defer { kai_policy_free(p) }
+        let rows = 8, size = 1024
+        var buf = [CChar](repeating: 0, count: rows * size)
+        let n = Int(kai_model_servers_running(p, &buf, Int32(rows)))
+        return buf.withUnsafeBufferPointer { b in (0..<n).map { String(cString: b.baseAddress! + $0 * size) } }
+    }
+}
+
+struct ModelServerCard: View {
+    let exe: String
+    let notAgent: () async -> Bool
+    let done: () -> Void
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(ModelServerNotice.text(exe)).font(.system(size: 13, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(exe).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(exe)
+            HStack(spacing: 8) {
+                Button("OK") { AIServiceQuestion.remember(exe, answer: "agent"); done() }.disabled(busy)
+                Button("Not an agent") {
+                    busy = true
+                    Task {
+                        if await notAgent() { AIServiceQuestion.remember(exe, answer: "not-agent") }
+                        busy = false; done()
+                    }
+                }.disabled(busy)
+            }
+        }
+        .padding(10)
+    }
+}
+
 /// The card: one sentence, two buttons.
 struct AIServiceQuestionCard: View {
     let exe: String

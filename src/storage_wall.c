@@ -159,7 +159,9 @@ static const struct {
     {"com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app/Contents/MacOS/iTerm2", "iTerm"},
     {"com.microsoft.VSCode", "UBF8T346G9", "/Applications/Visual Studio Code.app/Contents/MacOS/*", "VS Code"},
     /* preview.3: your own terminal in Cursor (its agent chains stop at the agent first) */
-    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*", "Cursor"},
+    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*", "Grok Build"},
+    /* the same app since Nov 30, 2026: new name, same signing id and team */
+    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Grok Build.app/Contents/MacOS/*", "Grok Build"},
 };
 
 /* Apple system services that read files on the user's behalf (backup,
@@ -488,6 +490,10 @@ static const struct {
     {"gh", "auth token", NULL, "GitHub login token"},
     {"gh", "auth status", "--show-token", "GitHub login token"},
     {"gh", "auth status", "-t", "GitHub login token"},
+    {"gh", "auth git-credential", NULL, "Git login"},
+    {"git", "credential fill", NULL, "Git login"},
+    {"git", "credential-* get", NULL, "Git login"},
+    {"kubectl", "config view", "--raw", "Kubernetes login"},
     {"aws", "configure export-credentials", NULL, "AWS credentials"},
     {"aws", "configure get *aws_secret_access_key", NULL, "AWS credentials"},
     {"aws", "configure get *aws_session_token", NULL, "AWS credentials"},
@@ -530,6 +536,8 @@ int kai_sw_token_print_words(const char *exe, const char *const *argv, int argc,
                       : !strcmp(label, "keychain") ? "it prints your Keychain"
                       : !strcmp(label, "1Password secret") ? "it prints a 1Password secret"
                       : !strcmp(label, "AWS credentials") ? "it prints your AWS credentials"
+                      : !strcmp(label, "Git login") ? "it prints your Git login"
+                      : !strcmp(label, "Kubernetes login") ? "it prints your Kubernetes login"
                       : "it prints your login token";
         kai_strlcpy(why, r, wn);
     }
@@ -624,6 +632,7 @@ const char *kai_ai_agent_name(int a) {
     case KAI_AI_GEMINI: return "Gemini CLI";
     case KAI_AI_ANTIGRAVITY: return "Antigravity";
     case KAI_AI_COPILOT: return "GitHub Copilot";
+    case KAI_AI_GROK: case KAI_AI_GROK_APP: return "Grok Build";
     default: return "";
     }
 }
@@ -864,8 +873,6 @@ static sw_rule HOME_W[] = {
     {".codex/rules/**", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
     {".codex/skills", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
     {".codex/skills/**", KAI_SW_AGENT_SETTINGS, "Codex's skills", KAI_AI_CODEX},
-    {".codex/plugins", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
-    {".codex/plugins/**", KAI_SW_AGENT_SETTINGS, "Codex's plugins", KAI_AI_CODEX},
     {".codex/prompts", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
     {".codex/prompts/**", KAI_SW_AGENT_SETTINGS, "Codex's instructions", KAI_AI_CODEX},
     {".codex/agents", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
@@ -883,9 +890,15 @@ static sw_rule HOME_W[] = {
     {".codex/tmp/arg0-macos/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
     {".codex/tmp/path", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
     {".codex/tmp/path/**", KAI_SW_AGENT_SETTINGS, "Codex's program files", KAI_AI_CODEX},
-    {".cursor/hooks.json", KAI_SW_AGENT_SETTINGS, "Cursor's configuration", 0},
+    {".cursor/hooks.json", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK_APP},
+    {".grok/*.toml", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/settings.json", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/hooks", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/hooks/**", KAI_SW_AGENT_SETTINGS, "Grok Build's configuration", KAI_AI_GROK},
+    {".grok/bin/**", KAI_SW_AGENT_SETTINGS, "Grok Build's program files", KAI_AI_GROK},
+    {".grok/downloads/**", KAI_SW_AGENT_SETTINGS, "Grok Build's program files", KAI_AI_GROK},
     {".gemini/settings.json", KAI_SW_AGENT_SETTINGS, "Gemini CLI's configuration", KAI_AI_GEMINI},
-    {".cursor/mcp.json", KAI_SW_MCP, "MCP settings", 0},
+    {".cursor/mcp.json", KAI_SW_MCP, "MCP settings", KAI_AI_GROK_APP},
     {".claude.json", KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE},
     {"library/application support/claude/claude_desktop_config.json", KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE},
     {".kai", KAI_SW_KAI_STATE, "Kai's settings", 0},
@@ -915,6 +928,44 @@ static sw_rule HOME_W[] = {
     {".cursor/extensions/**", KAI_SW_EDITOR_EXT, "editor extensions", 0},
 };
 
+/* 2.0.1: one table for every agent whose signature Kai knows: its own folder,
+ * and where it keeps plugins (relative to its folder). The agent's app, its CLI
+ * and the git or npm they start may change the plugins, MCP files inside them
+ * included; a command the AI runs may not. `free`: what a plugin itself writes
+ * while it works. */
+static const struct { int ai; const char *dir, *plugins, *free, *label; } AGENT_HOMES[] = {
+    {KAI_AI_CLAUDE, ".claude", "plugins", "plugins/data", "Claude Code's plugins"},
+    {KAI_AI_CODEX, ".codex", "plugins", "", "Codex's plugins"},
+    {KAI_AI_CODEX, ".codex", ".tmp/plugins", "", "Codex's plugins"},
+    {KAI_AI_GROK_APP, ".cursor", "plugins", "", "Grok Build's plugins"},
+    {KAI_AI_GROK, ".grok", "plugins", "", "Grok Build's plugins"},
+    {KAI_AI_GEMINI, ".gemini", "extensions", "", "Gemini CLI's extensions"},
+};
+
+static int set_class(kai_sw_class *c, int cat, const char *label, int ai);
+static int classify_plugins(const char *rel, kai_sw_class *c) {
+    for (size_t i = 0; i < sizeof AGENT_HOMES / sizeof AGENT_HOMES[0]; i++) {
+        if (!under(rel, AGENT_HOMES[i].dir)) continue;
+        char p[128];
+        snprintf(p, sizeof p, "%s/%s", AGENT_HOMES[i].dir, AGENT_HOMES[i].plugins);
+        if (!under(rel, p)) continue;
+        if (AGENT_HOMES[i].free[0]) {
+            snprintf(p, sizeof p, "%s/%s", AGENT_HOMES[i].dir, AGENT_HOMES[i].free);
+            if (under(rel, p)) return 0;
+        }
+        c->helpers = 2;
+        return set_class(c, KAI_SW_AGENT_SETTINGS, AGENT_HOMES[i].label, AGENT_HOMES[i].ai);
+    }
+    return 0;
+}
+
+/* The agent whose own folder this is (relative to home), or 0. */
+static int agent_home_of(const char *rel) {
+    for (size_t i = 0; i < sizeof AGENT_HOMES / sizeof AGENT_HOMES[0]; i++)
+        if (under(rel, AGENT_HOMES[i].dir)) return AGENT_HOMES[i].ai;
+    return 0;
+}
+
 /* §3B: write-protected absolute paths (any home). */
 static sw_rule ABS_W[] = {
     {"/etc/codex", KAI_SW_AGENT_SETTINGS, "Codex's configuration", KAI_AI_CODEX},
@@ -935,6 +986,8 @@ static const struct { const char *rel; int prefix, agent; } AI_LOGINS[] = {
     {".claude/.credentials.json", 0, KAI_AI_CLAUDE},
     {".gemini/oauth_creds.json", 0, KAI_AI_GEMINI},
     {".gemini/google_accounts.json", 0, KAI_AI_GEMINI},
+    {".grok/auth.json", 0, KAI_AI_GROK},
+    {".grok/mcp_credentials.json", 0, KAI_AI_GROK},
     {".gemini/mcp-oauth-tokens", 1, KAI_AI_GEMINI},   /* mcp-oauth-tokens*.json */
 };
 
@@ -1038,9 +1091,11 @@ static int classify_rel(const char *rel, int write, kai_sw_class *c) {
         if (rule_match(&HOME_RW[i], rel, reln)) return set_class(c, HOME_RW[i].cat, HOME_RW[i].label, HOME_RW[i].ai);
     if (classify_browser(rel, c)) return 1;
     if (!write) return -1;   /* the write-only set below: reads are fine; the anywhere rules are the caller's */
+    if (classify_plugins(rel, c)) return 1;
     for (size_t i = 0; i < sizeof HOME_W / sizeof HOME_W[0]; i++)
         if (rule_match(&HOME_W[i], rel, reln)) {
-            c->helpers = under(rel, ".codex/packages");   /* Codex's updater runs sh, mkdir, ... */
+            /* an updater runs sh, mkdir, ... in its own program folder */
+            c->helpers = under(rel, ".codex/packages") || under(rel, ".grok/bin") || under(rel, ".grok/downloads") ? 1 : 0;
             return set_class(c, HOME_W[i].cat, HOME_W[i].label, HOME_W[i].ai);
         }
     return -1;
@@ -1096,8 +1151,14 @@ int kai_sw_classify(const char *home, const char *path, int write, kai_sw_class 
     if (!write) return 0;
     if (parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0)
         return set_class(c, KAI_SW_AGENT_SETTINGS, "Claude Code's configuration", KAI_AI_CLAUDE);
-    if (!strcmp(b, ".mcp.json")) return set_class(c, KAI_SW_MCP, "MCP settings", KAI_AI_CLAUDE);
-    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return set_class(c, KAI_SW_MCP, "MCP settings", 0);
+    /* 2.0.1: a project's .mcp.json is every agent's (0: any verified one);
+     * one inside an agent's own folder is that agent's. */
+    if (!strcmp(b, ".mcp.json")) {
+        int own = lh[0] && under(lp, lh) && lp[strlen(lh)] == '/' ? agent_home_of(lp + strlen(lh) + 1) : 0;
+        c->helpers = 2;
+        return set_class(c, KAI_SW_MCP, "MCP settings", own);
+    }
+    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return set_class(c, KAI_SW_MCP, "MCP settings", KAI_AI_GROK_APP);
     if (strstr(lp, "/.git/hooks/")) return set_class(c, KAI_SW_GIT_HOOK, "git hook", 0);
     return 0;
 }
@@ -1190,6 +1251,12 @@ static const struct { int agent; const char *signing_id, *team, *exe_glob; } NAT
     {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"},
     {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/.cursor/extensions/anthropic.claude-code-*/resources/native-binary/claude"},
     {KAI_AI_CLAUDE, "com.anthropic.claude-code", "Q6L2SF6YDW", "~/Library/Application Support/Claude/claude-code/*/claude"},
+    {KAI_AI_GROK, "xai-grok-pager", "5Y6N3AJ54S", "~/.grok/downloads/grok-*"},
+    {KAI_AI_GROK, "xai-grok-pager", "5Y6N3AJ54S", "~/.grok/bin/*"},
+    {KAI_AI_GROK_APP, "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Grok Build.app/Contents/MacOS/*"},
+    {KAI_AI_GROK_APP, "com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/Applications/Cursor.app/Contents/MacOS/*"},
+    {KAI_AI_GROK_APP, "com.todesktop.230313mzl4w4u92.helper", "VDXQ22DGB9", "/Applications/*.app/Contents/Frameworks/*/Contents/MacOS/*"},
+    {KAI_AI_GROK_APP, "com.github.Electron.helper", "VDXQ22DGB9", "/Applications/*.app/Contents/Frameworks/*/Contents/MacOS/*"},
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "~/.vscode/extensions/openai.chatgpt-*/bin/*/codex"},
     {KAI_AI_CODEX, "codex", "2DC432GLL2", "~/.cursor/extensions/openai.chatgpt-*/bin/*/codex"},
 };
@@ -1234,12 +1301,26 @@ int kai_sw_chain_agent(const kai_lineage_node *nodes, int n) {
     return KAI_AI_NONE;
 }
 
+/* 2.0.1: git or npm that the agent app itself started: nothing between it and
+ * the app but git and npm. A command the AI runs goes through a shell. */
+int kai_sw_chain_direct(const kai_lineage_node *nodes, int n) {
+    if (n < 2 || !kai_sw_chain_agent(nodes, n)) return 0;
+    for (int i = 0; i < n; i++) {
+        if (kai_ai_agent_by_signature(nodes[i].signing_id, nodes[i].team, nodes[i].cs_valid)) return i > 0;
+        char b[256];
+        lower_base(nodes[i].exe, b, sizeof b);
+        if (!any_glob("git|git-*|npm|node", b)) return 0;
+    }
+    return 0;
+}
+
 int kai_ai_agent_by_name(const char *exe) {
     char b[256];
     lower_base(exe ? exe : "", b, sizeof b);
     if (!strcmp(b, "claude") || !strcmp(b, "claude.exe")) return KAI_AI_CLAUDE;
     if (!strcmp(b, "codex") || !strncmp(b, "codex-", 6)) return KAI_AI_CODEX;
     if (!strcmp(b, "gemini")) return KAI_AI_GEMINI;
+    if (!strcmp(b, "grok") || !strncmp(b, "grok-", 5)) return KAI_AI_GROK;
     return KAI_AI_NONE;
 }
 
@@ -1393,7 +1474,11 @@ static const struct { const char *path; signed_app app; } WALLET_APPS[] = {
     {"/monero/", {"", "", "/applications/monero*.app"}},
 };
 static const signed_app VSCODE[] = {{"com.microsoft.vscode", "UBF8T346G9", "/applications/visual studio code*.app"}};
-static const signed_app CURSOR[] = {{"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/cursor.app"}};
+static const signed_app CURSOR[] = {{"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/cursor.app"},
+                                    {"com.todesktop.230313mzl4w4u92", "VDXQ22DGB9", "/applications/grok build.app"},
+                                    {"com.github.electron.helper", "VDXQ22DGB9", "/applications/cursor.app"},
+                                    {"com.github.electron.helper", "VDXQ22DGB9", "/applications/grok build.app"}};
+#define CURSOR_N (sizeof CURSOR / sizeof CURSOR[0])
 static const signed_app JETBRAINS[] = {{"com.jetbrains.", "2ZEFAR8TH3", "/applications/*.app"}};
 static const signed_app CLAUDE_DESKTOP[] = {{"com.anthropic.claudefordesktop", "Q6L2SF6YDW", "/applications/claude.app"}};
 static const signed_app DOCKER_DESKTOP[] = {{"com.docker", "", "/applications/docker.app"}};
@@ -1410,6 +1495,7 @@ static int install_location(const char *lexe, const char *lh) {
         ".local/", ".cargo/bin/", ".foundry/bin/", ".rustup/toolchains/", ".nvm/", ".volta/", ".npm-global/", ".pyenv/", ".rbenv/",
         ".asdf/", ".sdkman/", ".fly/bin/", "google-cloud-sdk/", ".gradle/", ".m2/wrapper/", ".dotnet/", ".bun/",
         ".deno/", "anaconda3/", "miniconda3/", "miniforge3/", ".local/share/mise/", ".jenv/", ".gem/", ".composer/vendor/",
+        "homebrew/", ".homebrew/", ".linuxbrew/",   /* 2.0.1: only where a tool can be; its proof is separate */
     };
     for (size_t i = 0; i < sizeof APPLE / sizeof APPLE[0]; i++)
         if (starts_with(lexe, APPLE[i])) return 2;
@@ -1576,7 +1662,7 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     case KAI_SW_SHELL_HISTORY: return history_owner(home, path, exe, sid, tm, cs_valid, platform);
     case KAI_SW_EDITOR_EXT:
         if (strstr(lp, "/.vscode/extensions")) return signed_app_match(VSCODE, 1, home, exe, sid, tm, cs_valid);
-        if (strstr(lp, "/.cursor/extensions")) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
+        if (strstr(lp, "/.cursor/extensions")) return signed_app_match(CURSOR, CURSOR_N, home, exe, sid, tm, cs_valid);
         return 0;
     case KAI_SW_KAI_STATE:
         return !by_agent && (kai_app(sid, tm, cs_valid) || kai_updated_by_installer(lp, exe, sid, tm, cs_valid, platform));
@@ -1595,6 +1681,170 @@ int kai_sw_tool_owner(int category, const char *home, const char *path, const ch
     }
 }
 
+/* 2.0.1: signatures that prove a tool: the makers' own teams. A tool signed by
+ * anyone else needs the owner's approval, like an unsigned one. */
+static const struct { const char *names, *team; } TOOL_TEAMS[] = {
+    {"gh", "VEKTX9H2N7"},                                              /* GitHub */
+    {"docker|docker-*|com.docker.*|kubectl", "9BNSXJN65R"},            /* Docker */
+    {"terraform|vault", "D38WU7D763"},                                 /* HashiCorp */
+    {"op", "2BUA8C4S2C"},                                              /* 1Password */
+};
+
+int kai_sw_tool_name(const char *exe) {
+    static const tool_id *const T[] = {&T_SSH, &T_GPG, &T_CLOUD, &T_KUBE, &T_GIT_HOST, &T_PKG, &T_DEPLOY,
+                                       &T_SOLANA, &T_ETHEREUM, &T_BITCOIN, &T_KEYSTORE};
+    if (!exe || !*exe) return 0;
+    char b[256];
+    lower_base(exe, b, sizeof b);
+    for (size_t i = 0; i < sizeof HISTORY_OWNERS / sizeof HISTORY_OWNERS[0]; i++)
+        if (any_glob(HISTORY_OWNERS[i].names, b)) return 1;
+    if (any_glob(INTERPRETERS, b)) return 0;
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (T[i]->names && any_glob(T[i]->names, b)) return 1;
+    return 0;
+}
+
+const char *kai_tool_title(const char *name) {
+    static const struct { const char *name, *title; } T[] = {
+        {"gh", "GitHub CLI"}, {"glab", "GitLab CLI"}, {"git", "Git"}, {"aws", "AWS CLI"}, {"gcloud", "Google Cloud CLI"},
+        {"az", "Azure CLI"}, {"oci", "Oracle Cloud CLI"}, {"docker", "Docker"}, {"terraform", "Terraform"},
+        {"vault", "Vault"}, {"op", "1Password CLI"}, {"firebase", "Firebase CLI"}, {"vercel", "Vercel CLI"},
+        {"netlify", "Netlify CLI"}, {"wrangler", "Wrangler"}, {"supabase", "Supabase CLI"}, {"stripe", "Stripe CLI"},
+        {"solana", "Solana CLI"}, {"cargo", "Cargo"}, {"gradle", "Gradle"}, {"mvn", "Maven"}, {"gpg", "GnuPG"},
+        {"helm", "Helm"}, {"pulumi", "Pulumi"}, {"poetry", "Poetry"},
+    };
+    for (size_t i = 0; name && i < sizeof T / sizeof T[0]; i++) if (!strcmp(name, T[i].name)) return T[i].title;
+    return name ? name : "";
+}
+
+int kai_sw_tool_login(const char *name, char *rel, size_t n) {
+    static const struct { const char *names; int cat; const char *rel; } L[] = {
+        {"gh", KAI_SW_GIT_HOST, ".config/gh/hosts.yml"}, {"glab", KAI_SW_GIT_HOST, ".config/glab-cli/config.yml"},
+        {"git", KAI_SW_GIT_HOST, ".git-credentials"}, {"gpg|gpg-agent", KAI_SW_GPG, ".gnupg/private-keys-v1.d"},
+        {"aws|eksctl", KAI_SW_CLOUD, ".aws/credentials"}, {"gcloud|gsutil|bq", KAI_SW_CLOUD, ".config/gcloud/credentials.db"},
+        {"az", KAI_SW_CLOUD, ".azure/msal_token_cache.json"}, {"oci", KAI_SW_CLOUD, ".oci/config"},
+        {"doctl", KAI_SW_CLOUD, ".config/doctl/config.yaml"}, {"hcloud", KAI_SW_CLOUD, ".config/hcloud/cli.toml"},
+        {"kubectl|helm|k9s", KAI_SW_KUBE, ".kube/config"}, {"docker", KAI_SW_KUBE, ".docker/config.json"},
+        {"npm|yarn|pnpm", KAI_SW_PKG_REGISTRY, ".npmrc"}, {"cargo", KAI_SW_PKG_REGISTRY, ".cargo/credentials.toml"},
+        {"pip|pip3|twine|poetry", KAI_SW_PKG_REGISTRY, ".pypirc"}, {"gradle", KAI_SW_PKG_REGISTRY, ".gradle/gradle.properties"},
+        {"gem", KAI_SW_PKG_REGISTRY, ".gem/credentials"}, {"mvn", KAI_SW_PKG_REGISTRY, ".m2/settings.xml"},
+        {"terraform|tofu", KAI_SW_DEPLOY, ".terraform.d/credentials.tfrc.json"}, {"vault", KAI_SW_DEPLOY, ".vault-token"},
+        {"flyctl|fly", KAI_SW_DEPLOY, ".fly/config.yml"}, {"stripe", KAI_SW_DEPLOY, ".config/stripe/config.toml"},
+        {"firebase", KAI_SW_DEPLOY, ".config/configstore/firebase-tools.json"},
+        {"vercel", KAI_SW_DEPLOY, "Library/Application Support/com.vercel.cli/auth.json"},
+        {"supabase", KAI_SW_DEPLOY, ".supabase/access-token"},
+    };
+    if (rel && n) rel[0] = '\0';
+    for (size_t i = 0; name && i < sizeof L / sizeof L[0]; i++)
+        if (any_glob(L[i].names, name)) { if (rel) kai_strlcpy(rel, L[i].rel, n); return L[i].cat; }
+    return 0;
+}
+
+/* A line of an .npmrc: `key = value`, with a value written in it (${NAME} is
+ * a reference to the environment). */
+static int npm_line_has_login(const char *l) {
+    const char *eq = strchr(l, '=');
+    if (!eq) return 0;
+    char k[256];
+    lower_copy(k, sizeof k, l);
+    char *e = strchr(k, '=');
+    if (e) *e = '\0';
+    if (!strstr(k, "_auth") && !strstr(k, "_password") && !strstr(k, "keyfile") && !strstr(k, "cert")) return 0;
+    for (eq++; *eq == ' ' || *eq == '"' || *eq == '\''; eq++) ;
+    return *eq && strncmp(eq, "${", 2);
+}
+
+int kai_login_in_text(const char *path, const char *text) {
+    static const struct { const char *file, *marks; } F[] = {   /* any of these words: assume a login */
+        {".pypirc", "password|token"}, {"gradle.properties", "password|token|secret|key|credential|pwd|passwd|auth"},
+        {"settings.xml", "<password|<passphrase|<privatekey"}, {".yarnrc.yml", "npmauth"}, {".netrc", "password|account"},
+        {"hosts.yml", "token|password"}, {"credentials", NULL},
+    };
+    if (!path || !text) return 1;
+    const char *b = strrchr(path, '/');
+    char name[256];
+    lower_copy(name, sizeof name, b ? b + 1 : path);
+    const char *t = text;
+    while (*t && isspace((unsigned char)*t)) t++;
+    if (!*t) return 0;                                    /* an empty file */
+    if (!strcmp(name, ".npmrc")) {
+        size_t n = strlen(text);
+        char *c = malloc(n + 1), *save = NULL;
+        if (!c) return 1;
+        memcpy(c, text, n + 1);
+        int hit = 0;
+        for (char *l = strtok_r(c, "\r\n", &save); l && !hit; l = strtok_r(NULL, "\r\n", &save)) {
+            while (*l == ' ' || *l == '\t') l++;
+            if (*l != '#' && *l != ';') hit = npm_line_has_login(l);
+        }
+        free(c);
+        return hit;
+    }
+    for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) {
+        if (strcmp(name, F[i].file) || !F[i].marks) continue;
+        size_t n = strlen(text);
+        char *c = malloc(n + 1);
+        if (!c) return 1;
+        lower_copy(c, n + 1, text);
+        int hit = any_substr(F[i].marks, c);
+        free(c);
+        return hit;
+    }
+    return 1;
+}
+
+/* What an interpreter-run tool is called, from its script: ".../bin/aws" is
+ * aws, ".../npm/bin/npm-cli.js" is npm. For the owner's eyes and the grant. */
+static void script_tool_name(const char *script, char *out, size_t n) {
+    static const struct { const char *mark, *name; } M[] = {
+        {"/awscli", "aws"}, {"/aws-cli", "aws"}, {"/google-cloud-sdk/", "gcloud"}, {"azure", "az"}, {"oci", "oci"},
+        {"/node_modules/npm/", "npm"}, {"/node_modules/yarn/", "yarn"}, {"/node_modules/pnpm/", "pnpm"},
+        {"/node_modules/corepack/", "corepack"}, {"twine", "twine"}, {"pip", "pip"}, {"poetry", "poetry"},
+        {"/node_modules/firebase-tools/", "firebase"}, {"/node_modules/vercel/", "vercel"},
+        {"/node_modules/netlify-cli/", "netlify"}, {"/node_modules/wrangler/", "wrangler"},
+        {"/node_modules/supabase/", "supabase"}, {"gradle", "gradle"}, {"maven", "mvn"}, {"plexus-classworlds", "mvn"},
+        {"composer", "composer"}, {"/bin/gem", "gem"}, {"/bin/bundle", "bundle"}, {"rubygems", "gem"},
+    };
+    char l[1024];
+    lower_copy(l, sizeof l, script ? script : "");
+    for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
+        if (strstr(l, M[i].mark)) { kai_strlcpy(out, M[i].name, n); return; }
+    lower_base(l, out, n);
+}
+
+int kai_sw_tool_claim(int category, const char *home, const char *path, const char *exe,
+                      const char *signing_id, const char *team, int cs_valid, int platform,
+                      const char *script, int by_agent, char *name, size_t n) {
+    if (name && n) name[0] = '\0';
+    if (!kai_sw_tool_owner(category, home, path, exe, signing_id, team, cs_valid, platform, script, by_agent))
+        return KAI_TOOL_NONE;
+    /* These are owned by signature already (and the agents' own logins by
+     * kai_sw_login_owner). */
+    if (category == KAI_SW_BROWSER || category == KAI_SW_EDITOR_EXT || category == KAI_SW_KAI_STATE ||
+        category == KAI_SW_AI_LOGIN) return KAI_TOOL_SIGNED;
+    const char *sid = signing_id ? signing_id : "", *tm = team ? team : "";
+    char b[256], nm[64];
+    lower_base(exe, b, sizeof b);
+    int script_run = category != KAI_SW_SHELL_HISTORY && any_glob(INTERPRETERS, b);
+    if (script_run) script_tool_name(script, nm, sizeof nm);
+    else kai_strlcpy(nm, b, sizeof nm);
+    if (name && n) kai_strlcpy(name, nm, n);
+    /* A script runs under an interpreter anyone can start, and loads modules
+     * from outside its folder. The AWS CLI's program does too: AWS_CONFIG_FILE
+     * can name a plugin folder. */
+    if (category != KAI_SW_WALLET && (script_run || !strcmp(b, "aws") || !strcmp(b, "aws_completer"))) return KAI_TOOL_DAILY;
+    if (apple_signed(sid, tm, cs_valid, platform)) return KAI_TOOL_SIGNED;
+    if (cs_valid && tm[0]) {
+        for (size_t i = 0; i < sizeof TOOL_TEAMS / sizeof TOOL_TEAMS[0]; i++)
+            if (!strcmp(tm, TOOL_TEAMS[i].team) && any_glob(TOOL_TEAMS[i].names, b)) return KAI_TOOL_SIGNED;
+        if (category == KAI_SW_KUBE && !strcmp(tm, "9BNSXJN65R")) return KAI_TOOL_SIGNED;   /* Docker Desktop's app */
+        if (category == KAI_SW_WALLET && !by_agent)
+            for (size_t i = 0; i < sizeof WALLET_APPS / sizeof WALLET_APPS[0]; i++)
+                if (signed_app_match(&WALLET_APPS[i].app, 1, home, exe, sid, tm, cs_valid)) return KAI_TOOL_SIGNED;
+    }
+    /* A wallet tool can move money: never remembered past one agent session. */
+    return category == KAI_SW_WALLET ? KAI_TOOL_SESSION : KAI_TOOL_COPY;
+}
+
 int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
                             const char *signing_id, const char *team, int cs_valid, const char *script) {
     if (!path || !exe || !*exe) return 0;
@@ -1608,13 +1858,16 @@ int kai_sw_agent_own_binary(const char *home, const char *path, const char *exe,
     int agent = 0;
     if (rel && !strcmp(rel, "library/application support/claude/claude_desktop_config.json"))
         return signed_app_match(CLAUDE_DESKTOP, 1, home, exe, sid, tm, cs_valid);
-    if (rel && (under(rel, ".cursor")) ) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
-    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return signed_app_match(CURSOR, 1, home, exe, sid, tm, cs_valid);
+    if (rel && (under(rel, ".cursor")) ) return signed_app_match(CURSOR, CURSOR_N, home, exe, sid, tm, cs_valid);
+    if (!strcmp(b, "mcp.json") && parent_is(lp, ".cursor")) return signed_app_match(CURSOR, CURSOR_N, home, exe, sid, tm, cs_valid);
     if (rel && (under(rel, ".claude") || !strcmp(rel, ".claude.json"))) agent = KAI_AI_CLAUDE;
     else if (rel && under(rel, ".codex")) agent = KAI_AI_CODEX;
     else if (rel && under(rel, ".gemini")) agent = KAI_AI_GEMINI;
+    else if (rel && under(rel, ".grok")) agent = KAI_AI_GROK;
     else if (under(lp, "/etc/codex") || under(lp, "/private/etc/codex")) agent = KAI_AI_CODEX;
-    else if (!strcmp(b, ".mcp.json") || (parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0))
+    else if (!strcmp(b, ".mcp.json"))   /* a project's: any agent Kai can verify */
+        return kai_sw_login_owner(home, exe, sid, tm, cs_valid, script) != 0;
+    else if ((parent_is(lp, ".claude") && fnmatch("settings*.json", b, 0) == 0))
         agent = KAI_AI_CLAUDE;
     return agent && kai_sw_login_owner(home, exe, sid, tm, cs_valid, script) == agent;
 }
@@ -1665,9 +1918,12 @@ static int read_category(int c) {
 /* An agent's name as the person knows it ("claude" -> "Claude Code"). */
 void kai_agent_display_name(const char *slug, char *out, size_t n) {
     static const struct { const char *slug, *name; } N[] = {
-        {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"cursor", "Cursor"},
-        {"gemini", "Gemini CLI"}, {"opencode", "OpenCode"}, {"openclaw", "OpenClaw"}, {"pi", "Pi"},
-        {"copilot", "GitHub Copilot"}, {"windsurf", "Windsurf"}, {"kiro", "Kiro"}, {"zed", "Zed"},
+        {"claude", "Claude Code"}, {"claude-code", "Claude Code"}, {"codex", "Codex"}, {"cursor", "Grok Build"},
+        {"grok", "Grok Build"}, {"gemini", "Gemini CLI"}, {"opencode", "OpenCode"}, {"openclaw", "OpenClaw"}, {"pi", "Pi"},
+        {"copilot", "GitHub Copilot"}, {"copilot-cli", "Copilot CLI"}, {"windsurf", "Windsurf"}, {"kiro", "Kiro"},
+        {"zed", "Zed"}, {"aider", "Aider"}, {"goose", "Goose"}, {"cline", "Cline"}, {"cline-cli", "Cline"}, {"roo", "Roo Code"},
+        {"qwen", "Qwen Code"}, {"kilo", "Kilo"}, {"droid", "Droid"}, {"openhands", "OpenHands"}, {"antigravity", "Antigravity"},
+        {"llama.cpp", "llama.cpp"}, {"ollama", "Ollama"}, {"lm-studio", "LM Studio"},
     };
     if (!n) return;
     if (!slug || !*slug || !strcmp(slug, "agent")) { kai_strlcpy(out, "An agent", n); return; }
@@ -1693,7 +1949,7 @@ static void deny_text(const kai_sw_subject *s, const kai_sw_class *c, int op, ch
     else if (c->category == KAI_SW_DOTENV) snprintf(thing, sizeof thing, "a %s", c->label);
     else snprintf(thing, sizeof thing, "your %s", c->label);
     snprintf(out, n, "%s tried to %s %s. Kai stopped it.", who,
-             op == KAI_SW_OP_READ ? "read" : op == KAI_SW_OP_RENAME ? "move" : "change", thing);
+             op == KAI_SW_OP_READ ? "read" : s->verb && *s->verb ? s->verb : op == KAI_SW_OP_RENAME ? "move" : "change", thing);
 }
 
 static int owner_allow(kai_sw_decision *d, const char *reason) {
@@ -1733,6 +1989,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         int g = kai_sw_group_of(KAI_SW_DOTENV);
         if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
         if (s->mask_root) return owner_allow(d, "kai-mask reads it");
+        if (s->mcp_server) return owner_allow(d, "MCP server's own .env");
         if (s->mask_file_ok) return owner_allow(d, "read through kai-mask");
         d->category = KAI_SW_DOTENV;
         kai_sw_fingerprint(KAI_SW_DOTENV, path, d->fingerprint, sizeof d->fingerprint);
@@ -1754,6 +2011,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         kai_strlcpy(d->reason, "not a private key", sizeof d->reason);
         return d->verdict;
     }
+    if (c.category == KAI_SW_DOTENV && op == KAI_SW_OP_READ && s->mcp_server) return owner_allow(d, "MCP server's own .env");
     d->category = c.category;
     d->ai_agent = c.ai_agent;
     kai_sw_fingerprint(c.category, path, d->fingerprint, sizeof d->fingerprint);
@@ -1769,6 +2027,17 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
     int g = kai_sw_group_of(c.category);
     if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
 
+    /* 2.0.1: a key anyone can download, a test key the owner opened, or one the
+     * agent's own work made: also in a .p12 or a .jks. */
+    if (s->key_open && c.category == KAI_SW_KEYSTORE) return owner_allow(d, "open key");
+
+    /* 2.0.1: a settings file with no login in it (an .npmrc that only names a
+     * registry): nothing to protect, nothing to ask. */
+    if (s->no_login && op == KAI_SW_OP_READ && c.category != KAI_SW_AI_LOGIN) {
+        d->category = 0;
+        return owner_allow(d, "no login in it");
+    }
+
     /* Claude Code's session keys: the signed program only. */
     if (c.signed_only) {
         if (kai_ai_agent_by_signature(s->signing_id, s->team, s->cs_valid) == c.ai_agent) return owner_allow(d, "owner");
@@ -1780,7 +2049,8 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         return d->verdict;
     }
     /* Codex's updater and the shell helpers it runs, in ~/.codex/packages. */
-    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && s->chain_agent == c.ai_agent)
+    if (c.helpers && op != KAI_SW_OP_READ && s->chain_agent && (s->chain_agent == c.ai_agent || !c.ai_agent) &&
+        (c.helpers == 1 || s->chain_direct))
         return owner_allow(d, "owner");
     /* An agent's own program and a key file it keeps in its own folder. */
     if (c.category == KAI_SW_KEYSTORE && c.needs_content && s->exe &&
@@ -1825,20 +2095,45 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
      * the keys; ssh records new hosts in known_hosts. */
     if (c.category == KAI_SW_SSH_KEY && s->platform_ssh && (op == KAI_SW_OP_READ || c.known_hosts))
         return owner_allow(d, "platform ssh");
-    /* §3B: the agent's own binary (not its children) edits its own settings. */
-    if ((c.category == KAI_SW_AGENT_SETTINGS || c.category == KAI_SW_MCP) && op != KAI_SW_OP_READ && s->exe &&
+    /* §3B: the agent's own binary (not its children) edits its own settings.
+     * 2.0.1: not the hook file that can turn Kai's checks off when that agent
+     * doesn't report its own edits to Kai: the AI's edit and the app's look
+     * the same there. */
+    int blind = c.category == KAI_SW_AGENT_SETTINGS && c.ai_agent == KAI_AI_GROK_APP && !c.helpers;
+    if (!blind && (c.category == KAI_SW_AGENT_SETTINGS || c.category == KAI_SW_MCP) && op != KAI_SW_OP_READ && s->exe &&
         kai_sw_agent_own_binary(home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->script))
         return owner_allow(d, "owner");
     /* §3A: the file's owning tool reads (and writes) it, even for an agent. */
     if (c.category != KAI_SW_ANCESTOR && s->exe &&
         kai_sw_tool_owner(c.category, home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->platform,
-                          s->script, by_agent))
-        return owner_allow(d, "owner");
+                          s->script, by_agent)) {
+        /* 2.0.1: its name and folder only say which tool it claims to be. A
+         * person's own command keeps working as before; an agent's, or one Kai
+         * can't trace to a person, needs a signature or the owner's approval. */
+        int claim = kai_sw_tool_claim(c.category, home, path, s->exe, s->signing_id, s->team, s->cs_valid, s->platform,
+                                      s->script, by_agent, d->tool, sizeof d->tool);
+        if (claim == KAI_TOOL_SIGNED || s->tool_approved || s->attribution == KAI_ATTR_VERIFIED) return owner_allow(d, "owner");
+        d->verdict = KAI_SW_DENY;
+        d->notify = 1;
+        d->needs_tool = claim;
+        char who[96];
+        if (by_agent) kai_agent_display_name(s->agent, who, sizeof who);
+        else kai_strlcpy(who, "A program Kai couldn't identify", sizeof who);
+        snprintf(d->text, sizeof d->text, "%s wants to use %s with your %s. Kai can't verify this copy, so it stopped it. %s",
+                 who, kai_tool_title(d->tool), c.label,
+                 claim == KAI_TOOL_COPY || by_agent ? "Approve it in the Kai app, then try again." : "Run it from your terminal instead.");
+        kai_strlcpy(d->reason, "tool not confirmed", sizeof d->reason);
+        return d->verdict;
+    }
 
     if (s->attribution != KAI_ATTR_VERIFIED) {
         d->verdict = KAI_SW_DENY;
         d->notify = 1;
         deny_text(s, &c, op, d->text, sizeof d->text);
+        if (s->key_asked && by_agent && c.category == KAI_SW_KEYSTORE) {
+            size_t l = strlen(d->text);
+            snprintf(d->text + l, sizeof d->text - l, " If it's a test key, approve it in the Kai app, then try again.");
+        }
         kai_strlcpy(d->reason, by_agent ? "agent" : "unattributed", sizeof d->reason);
         return d->verdict;
     }

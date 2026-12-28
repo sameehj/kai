@@ -69,7 +69,7 @@ func words(_ f: WallReading, _ n: WallReading) -> (ProtectionSummary, String) {
 }
 let ok = WallReading.running(level: 2), rec = WallReading.running(level: 1)
 check(words(ok, rec).0.health == "Protected", "both current: Protected")
-for (n, f, i) in [("the safety valve", WallReading.limited, rec), ("Files updating", .updating, rec), ("Files waiting for a restart", .restartToUpdate, rec),
+for (n, f, i) in [("Files updating", WallReading.updating, rec), ("Files waiting for a restart", .restartToUpdate, rec),
                   ("old Files", .oldBuild, rec), ("Files waiting for approval", .needsApproval, rec),
                   ("Internet updating", ok, .updating), ("Internet waiting for a restart", ok, .restartToUpdate), ("old Internet", ok, .oldBuild)] {
     let (s, t) = words(f, i)
@@ -80,7 +80,6 @@ check(words(.updating, rec).1.contains("Files: Updating"), "Updating")
 check(words(ok, .restartToUpdate).1.contains("Internet: Restart your Mac to finish updating"), "Restart your Mac to finish updating")
 let approve = words(.needsApproval, rec).0.rows.filter { $0.fix != nil }
 check(approve.count == 1 && approve[0].value == "Needs approval" && approve[0].fix == .approveExtension, "Needs approval: one Fix button")
-check(words(.limited, rec).1.contains("Your secrets are still blocked"), "limited: says secrets are still blocked")
 
 func header(_ build: String, valve: String, health: String, bundled: Int) -> String {
     let j = #"{"ts":\#(Int(Date().timeIntervalSince1970)),"es":"connected","policy_loaded":true,"health":"\#(health)",\#(build)"valve":{"mode":"\#(valve)"}}"#

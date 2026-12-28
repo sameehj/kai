@@ -16,6 +16,7 @@ struct MenuView: View {
     @State private var lookTick = Date()
     @AppStorage("advancedSection") private var advancedSection = "agents"
     @ObservedObject private var grantManager = GrantManager.shared
+    @ObservedObject private var tools = ToolApprovals.shared   // 2.0.1
     @ObservedObject private var agents = AgentsModel.shared
     @ObservedObject private var records = KaiRecords.shared
 
@@ -30,10 +31,14 @@ struct MenuView: View {
     // as one row) · Open Kai · footer. Ask Kai lives in the window's sidebar only.
     // preview.3: one question per program that talks to an AI service, ever.
     @State private var aiAnswered = 0
+    @State private var modelServers: [String] = []   // 2.0.1: running with their tools on
     @ViewBuilder private var aiQuestion: some View {
         let _ = aiAnswered
         if let exe = AIServiceQuestion.pending(model.events, answered: AIServiceQuestion.answers()).first {
             Card { AIServiceQuestionCard(exe: exe) { aiAnswered += 1 } }
+        }
+        if let exe = ModelServerNotice.pending(modelServers, answered: AIServiceQuestion.answers()) {
+            Card { ModelServerCard(exe: exe, notAgent: { await model.markNotAgent(exe) }) { aiAnswered += 1 } }
         }
     }
 
@@ -42,8 +47,14 @@ struct MenuView: View {
             header
             ProtectionPanel()
             alerts
-            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty { needsYou }
+            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty || !tools.isEmpty { needsYou }
             aiQuestion
+                .task {
+                    while !Task.isCancelled {
+                        modelServers = await Task.detached { ModelServerNotice.running() }.value
+                        try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    }
+                }
             migratedConfirm
             pausedBanner
             if DevFlags.perSessionPause { pauseBanner }
@@ -181,7 +192,7 @@ struct MenuView: View {
     static func agentState(_ a: AgentRow) -> (String, LiveCoverage.Tone) {
         switch a.hooks {
         case "installed": return ("Checking", .checking)
-        case "untrusted": return ("Not checked yet: run /hooks in Codex", .off)
+        case "untrusted": return ("Not checked yet: run /hooks in Codex, then any command", .off)
         case "failing": return ("Checks off: broken", .problem)
         default: return ("Not checking", .off)
         }
@@ -226,8 +237,9 @@ struct MenuView: View {
 
     private var needsYou: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty {
+            if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty || !tools.isEmpty {
                 CapsLabel("Needs you")
+                ToolCards()
                 ForEach(grantManager.pendingPolicyGroups, id: \.first!.id) { PendingPolicyCard(changes: $0, manager: grantManager) }
                 // Repeats within a session collapse into one card with a count.
                 ForEach(grantManager.pendingGroups) {
@@ -283,7 +295,7 @@ struct MenuView: View {
         if st != Int32(KAI_PAUSE_NONE) {
             PauseControl(state: st, until: grantManager.pauseEnds(nil),
                          title: "Kai is paused until \(grantManager.pauseEnds(nil).map { $0.formatted(date: .omitted, time: .shortened) } ?? "soon")",
-                         note: PauseText.global,
+                         note: PauseText.global, problem: grantManager.pauseProblem(),
                          pause: {}, resume: { grantManager.pauseAll(minutes: 0) },
                          extend: { grantManager.extendPause(nil) })
         }
@@ -451,9 +463,11 @@ struct MenuView: View {
                 }
                 .popover(isPresented: Binding(get: { openDecision == g.event.id },
                                               set: { if !$0 { openDecision = nil } }), arrowEdge: .leading) {
-                    DecisionSheet(event: g.event, count: g.count, grants: grantManager)
-                        .environmentObject(model)
-                        .padding(14).frame(width: 340)
+                    DetailsSheet(title: g.event.plainSentence, width: 360,
+                                 copy: CardText.brief(g.event, sessionName: AgentsModel.shared.sessions.first { $0.id == g.event.session }?.name),
+                                 close: { openDecision = nil }) {
+                        DecisionSheet(event: g.event, count: g.count, showHeader: false, grants: grantManager).environmentObject(model)
+                    } buttons: { EmptyView() }
                 }
             }
         }
@@ -602,7 +616,7 @@ struct AgentCard: View {
     private func subtitle(_ info: KaiStatus.Agent) -> String {
         if info.broken { return "Not working: " + (info.problem ?? "check failed") }
         if info.installed && agent == .codex && model.codexNeedsTrust {
-            return "On · not checked until you run /hooks in Codex once"
+            return "On · not checked yet. " + AutoConnect.codexTrustLine
         }
         if info.installed { return "On" }
         if !info.detected { return "Not found on this Mac" }
@@ -676,6 +690,9 @@ struct CodexTrustRow: View {
                     .disabled(checking)
                 }
                 .font(.system(size: 12))
+                if let a = model.codexAnswer {
+                    Text(a).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -797,6 +814,7 @@ struct PauseControl: View {
     var pauseLabel = "Pause 15 min"
     var title: String? = nil
     var note = "Kai still stops agents changing its own settings."
+    var problem: String? = nil      // which part hasn't confirmed the pause
     let pause: () -> Void
     let resume: () -> Void
     let extend: () -> Void
@@ -823,7 +841,8 @@ struct PauseControl: View {
         case KAI_PAUSE_PENDING:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("Pausing…").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                Text(problem.map { "Pausing… " + $0 } ?? "Pausing…").font(.system(size: 12))
+                    .foregroundStyle(problem == nil ? Theme.muted : Theme.amber).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Cancel", action: resume)
                     .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -868,8 +887,13 @@ enum PauseText {
     /// What a global pause means, exactly: the hooks and Files let soft blocks
     /// through and log them; the Internet wall lets everything through
     /// unrecorded; Kai's own files stay blocked.
-    static let global = "Agents aren't being checked and nothing is stopped, except agents changing Kai's own "
-        + "settings. Internet activity isn't recorded."
+    static let global = "Agents can read, change and delete protected files, and Internet activity isn't recorded. "
+        + "Still protected: Kai's own files and the agents' settings."
+    static func waiting(files: Bool, internet: Bool) -> String {
+        files && internet ? "Files and Internet protection haven't confirmed it, so they may still stop things."
+            : files ? "Files protection hasn't confirmed it, so it may still stop things."
+            : "Internet protection hasn't confirmed it, so it may still stop things."
+    }
 }
 
 enum ProtectionText {

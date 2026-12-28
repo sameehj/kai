@@ -79,7 +79,7 @@ struct FilesProtectionCard: View {
     private func isOn(_ r: WallReading) -> Bool {
         switch r {
         case .running(let l): return l >= 1
-        case .starting, .needsFullDiskAccess, .updating, .restartToUpdate, .oldBuild, .limited: return true
+        case .starting, .needsFullDiskAccess, .updating, .restartToUpdate, .oldBuild: return true
         default: return storage.isOn
         }
     }
@@ -271,14 +271,9 @@ struct AddAgentCard: View {
                     Button(open ? "Hide" : "Add agent…") { withAnimation { open.toggle() } }.buttonStyle(GhostButtonStyle())
                 }
                 if open {
-                    Text("Kai connects Claude Code, Cursor and Codex by itself when it finds them. For another agent that "
-                         + "runs in a terminal, start it through Kai so its commands get placeholders instead of your values:")
+                    Text("Kai connects Claude Code, Grok Build and Codex by itself when it finds them. Other agents "
+                         + "need no setup: Kai recognizes them when they start and protects your files from them.")
                         .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Text("kai run -- <your agent>").font(Theme.mono).textSelection(.enabled)
-                        CopyButton(text: "kai run -- ", label: "Copy command")
-                    }
-                    .padding(8).background(Theme.ink, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
         }

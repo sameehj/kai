@@ -16,7 +16,7 @@ print("== app: preview.3 mini window, Now and stops ==")
 
 let three = [AgentReading(name: "claude", title: "Claude Code", connected: true),
              AgentReading(name: "codex", title: "Codex", connected: true),
-             AgentReading(name: "cursor", title: "Cursor", connected: true)]
+             AgentReading(name: "cursor", title: "Grok Build", connected: true)]
 
 print("protection lines from what is running")
 var i = ProtectionInputs(files: .running(level: 2), internet: .running(level: 1), agents: three, valuesHidden: 14, stopped: 2)
@@ -24,7 +24,7 @@ var s = ProtectionSummary.make(i)
 check(s.title == "Protecting your secrets", "title: Protecting your secrets (\(s.title))")
 check(s.wallsLine == "Files: On · Internet: Recording", "Files: On · Internet: Recording (\(s.wallsLine))")
 check(s.todayLine == "Today: 14 values hidden · 2 stopped", "today line (\(s.todayLine))")
-check(s.agentsLine == "Claude Code · Codex · Cursor", "agents line (\(s.agentsLine))")
+check(s.agentsLine == "Claude Code · Codex · Grok Build", "agents line (\(s.agentsLine))")
 check(s.health == "Protected" && !s.needsAttention, "health: Protected")
 check(!s.rows.contains { $0.fix != nil }, "nothing to fix: no Fix button")
 check(ProtectionSummary.today(valuesHidden: 1, stopped: 0) == "Today: 1 value hidden · 0 stopped", "singular value")
@@ -61,7 +61,7 @@ var agents = three
 agents[2].connected = false
 i.agents = agents
 s = ProtectionSummary.make(i)
-check(s.rows.contains { $0.id == "agents" && $0.value == "Cursor isn't connected" && $0.fix == .agents },
+check(s.rows.contains { $0.id == "agents" && $0.value == "Grok Build isn't connected" && $0.fix == .agents },
       "an agent that isn't connected: Agents row with Fix")
 check(s.agentsLine == "Claude Code · Codex", "agents line lists only the connected ones")
 agents[2].turnedOff = true

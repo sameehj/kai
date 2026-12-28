@@ -92,7 +92,7 @@ static const char *agent_name(const cJSON *o) {
     const char *s = jstr(o, "source");
     if (!strcmp(s, "network") || !strcmp(s, "gateway")) s = jstr(o, "event");
     if (!strcmp(s, "claude")) return "Claude Code";
-    if (!strcmp(s, "cursor")) return "Cursor";
+    if (!strcmp(s, "cursor") || !strcmp(s, "grok")) return "Grok Build";
     if (!strcmp(s, "codex")) return "Codex";
     return s;
 }

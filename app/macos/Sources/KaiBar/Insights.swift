@@ -49,7 +49,7 @@ extension AppModel {
         var order: [String] = []
         var map: [String: [AuditEvent]] = [:]
         for e in importantEvents {
-            let key = "\(e.agentName)|\(e.rule)|\(e.target ?? "")|\(e.decision)"
+            let key = e.isStorage ? e.causeKey : "\(e.agentName)|\(e.rule)|\(e.target ?? "")|\(e.decision)"
             if map[key] == nil { order.append(key) }
             map[key, default: []].append(e)
         }

@@ -182,7 +182,7 @@ enum AppLifecycle {
 }
 
 /// The menu-bar icon's glance at both extensions' heartbeats: an old build is
-/// running, the safety valve limited Files, or Full Disk Access is missing.
+/// running, or Full Disk Access is missing.
 /// Read at most every 5 s.
 enum StorageValveGlance {
     private static var at = Date.distantPast

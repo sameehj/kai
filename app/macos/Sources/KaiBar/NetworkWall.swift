@@ -39,7 +39,7 @@ final class NetworkWall: NSObject, ObservableObject {
     }
 
     static let extensionID = "io.github.sameehj.kai.network"
-    @Published private(set) var state: State = .checking
+    @Published private(set) var state: State = .checking { didSet { PartsOn.internet = state == .on } }
 
     var isOn: Bool { state == .on }
 

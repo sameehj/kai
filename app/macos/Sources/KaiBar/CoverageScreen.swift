@@ -30,6 +30,13 @@ enum CoverageText {
                                     "Its screenshot and computer-use tools"],
                           observed: ["Routine MCP tool calls (left to Claude Code's own approval)", internet],
                           notCovered: neverSeen)
+        case "grok":
+            return Groups(checked: ["Files its read and edit tools open",
+                                    "Shell commands: protected paths, uploads, screen and app control",
+                                    "Prompts you submit (secrets)",
+                                    "Destructive MCP tools, and ones that name another host"],
+                          observed: ["Routine MCP tool calls (left to Grok Build's own approval)", internet],
+                          notCovered: ["A folder you haven't trusted in Grok Build yet: it runs no hooks there"] + neverSeen)
         case "codex", "Codex":
             return Groups(checked: ["Shell commands: protected paths, uploads, screen and app control",
                                     "Prompts you submit (secrets)",
@@ -37,14 +44,14 @@ enum CoverageText {
                                     "Its screenshot and computer-use tools"],
                           observed: ["Routine MCP tool calls (left to Codex's own approval)", internet],
                           notCovered: ["Codex reports no file-tool or web-fetch events"] + neverSeen)
-        case "cursor", "Cursor":
+        case "cursor", "Cursor", "Grok Build":
             return Groups(checked: ["Files its read tool opens",
                                     "Shell commands: protected paths, uploads, screen and app control",
                                     "Prompts you submit (secrets)",
-                                    "MCP tool arguments (secrets only; Cursor doesn't name the server)",
+                                    "MCP tool arguments (secrets only; Grok Build doesn't name the server)",
                                     "Its screenshot tool"],
                           observed: [internet],
-                          notCovered: ["Files Cursor's editor writes (no write event)", "Its web fetch (no event)"] + neverSeen)
+                          notCovered: ["Files Grok Build's editor writes (no write event)", "Its web fetch (no event)"] + neverSeen)
         default:
             return Groups(checked: [], observed: [], notCovered: ["Kai has no checks for this agent"] + neverSeen)
         }

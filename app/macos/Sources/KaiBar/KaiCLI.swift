@@ -19,6 +19,8 @@ struct KaiStatus: Decodable, Equatable {
         var problem: String? = nil
         /// 0.4.1: when the agent last called Kai's hook (0 = never); nil from older CLIs.
         var lastHook: Double? = nil
+        /// 2.0.1, Codex: "no-hooks", "review", "waiting" or "trusted" (kai_codex_trust).
+        var trust: String? = nil
         /// Installed, checked, and not working right now.
         var broken: Bool { installed && working == false }
     }
@@ -67,6 +69,7 @@ struct KaiStatus: Decodable, Equatable {
     let claude: Agent
     let cursor: Agent
     let codex: Agent?
+    var grok: Agent? = nil      // 2.0.1: Grok Build in Terminal
     let audit: Audit
     var walls: Walls? = nil
 }

@@ -393,7 +393,7 @@ has "an app name with a space is quoted" "$(cap claude "osascript -e 'tell appli
 has "a piped script names its app too" "$(cap claude "echo 'tell application \\\"Music\\\" to pause' | osascript")" "Claude Code wants to control Music."
 has "Codex gets its own command" "$(cap codex "screencapture -x /tmp/s.png")" "Codex wants to take a screenshot of your screen. If this was intended: kai allow-capture --app screencapture --agent codex --for 15m."
 o=$(printf '{"hook_event_name":"beforeShellExecution","command":"screencapture -x /tmp/s.png","workspace_roots":["/tmp"]}' | KAI_HOME="$CH/.kai" KAI_NO_APP=1 "$KAI" hook cursor)
-has "Cursor: stopped too" "$o" "Cursor wants to take a screenshot of your screen. If this was intended: kai allow-capture --app screencapture --agent cursor --for 15m."
+has "Cursor: stopped too" "$o" "Grok Build wants to take a screenshot of your screen. If this was intended: kai allow-capture --app screencapture --agent cursor --for 15m."
 has "an agent's computer-use tool" "$(cap claude "" mcp__computer-use__screenshot)" "Claude Code wants to take a screenshot of your screen. If this was intended: kai allow-capture --app computer-use --agent claude"
 has "...and its control tool" "$(cap claude "" mcp__computer-use__left_click)" "Claude Code wants to see and control your screen."
 [ -z "$(cap claude "osascript -e 'display notification \\\"done\\\"'")" ] && pass "osascript without tell application goes through" || fail "notification stopped"

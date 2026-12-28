@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define KAI_VERSION "2.0.0"
+#define KAI_VERSION "2.0.1"
 
 /* Where the package installs Kai (Nov 15). The program lives in a root-owned
  * folder: /usr/local/bin is often owned by the user (Homebrew), so any program
@@ -248,6 +248,21 @@ int kai_path_protected_as(const kai_policy *p, const char *agent, const char *pa
  * protected folder, is not a secret access: 1 = allow (and log) this open. Only
  * when o_creat is set and the file does not already exist. */
 int kai_new_secret_file(const kai_policy *p, const char *path, int o_creat);
+/* 2.0.1: 1 when only the *.pem / *.key name rules (`rule`) protect this file and
+ * it was read and holds no private key (kai_key_file_verdict 0). A file that
+ * can't be read, or that any other rule protects: 0. */
+int kai_key_name_cleared(const kai_policy *p, const char *path, const char *cwd, const char *rule);
+/* 2.0.1: 1 when writing `path` would create a new *.pem / *.key file, or a new
+ * cacert.pem outside the Mac's own trust folders, that no other rule protects:
+ * there is no secret in it yet. Ask only for a write. */
+int kai_new_key_file(const kai_policy *p, const char *path, const char *cwd);
+/* 2.0.1: is path protected by nothing but *.pem / *.key? */
+int kai_key_names_only(const kai_policy *p, const char *path, const char *cwd);
+int kai_is_keystore_name(const char *path);
+/* 2.0.1: the hook doesn't stop this *.pem / *.key: the running Files check
+ * (build 56 or later) sees the file itself and decides, or, when that isn't
+ * running, the owner's approvals say the key is open. */
+int kai_key_left_open(const kai_policy *p, const char *path, const char *cwd);
 /* Is `name` an agent product the storage and network walls recognize? (The
  * policy carries the built-in agent rules both walls classify by.) */
 int kai_agent_wall_recognized(const kai_policy *p, const char *name);
@@ -436,6 +451,11 @@ const char *kai_session_kind_name(int kind);
  * signing / exe / arg), recording start time, working dir, host app and child
  * count. Works with no storage wall. Caller frees *out. */
 int kai_sessions_scan(const kai_policy *p, kai_session **out, int *n);
+/* 2.0.1: 1 when the owner said this model server isn't an agent. */
+int kai_policy_not_agent(const kai_policy *p, const char *exe);
+/* 2.0.1: the model servers running now that may run commands on this Mac
+ * (kai_model_server_tools), one path each: max rows of 1024 bytes. The number put in out. */
+int kai_model_servers_running(const kai_policy *p, char *out, int max);
 
 /* The enforcement label for a session given which walls are observed active.
  * Never claims "protected" for a session no active wall can attribute. */
@@ -516,6 +536,13 @@ int kai_heartbeat_level(const char *path, const char *wall, uid_t owner);
  * lists it). sid NULL = the global pause. */
 enum { KAI_PAUSE_NONE = 0, KAI_PAUSE_PENDING = 1, KAI_PAUSE_ACTIVE = 2 };
 int kai_pause_state(const char *sid, long long now);
+/* 2.0.1: which parts that are on haven't confirmed the pause yet: 0 = all did. */
+enum { KAI_PAUSE_WAIT_FILES = 1, KAI_PAUSE_WAIT_INTERNET = 2 };
+int kai_pause_waiting(int files_on, int internet_on);
+int kai_pause_waiting_at(const char *files_hb, const char *net_hb, uid_t owner, int files_on, int internet_on);
+/* A key file in a temp folder, protected by its name alone: an agent may
+ * delete it. path must be absolute (macOS's own temp folders only). */
+int kai_temp_key_file(const kai_policy *p, const char *path, const char *cwd);
 /* One Kai: the release instance is /Applications/Kai.app signed by this team;
  * only it hosts the control service. */
 #define KAI_RELEASE_TEAM "KD446VDTM2"
@@ -670,7 +697,9 @@ int kai_session_pause_write(const char *session, long long minutes);
  * approval key — which lives in a control-path-protected file the agent cannot
  * read — so an agent that writes a grant file cannot forge consent. See
  * docs/SCOPED_APPROVALS.md. Nothing here changes a wall's live state. */
-typedef enum { KAI_OP_READ = 0, KAI_OP_WRITE = 1, KAI_OP_CONNECT = 2 } kai_grant_op;
+typedef enum { KAI_OP_READ = 0, KAI_OP_WRITE = 1, KAI_OP_CONNECT = 2,
+               KAI_OP_TOOL = 3,   /* 2.0.1: a login tool (kai_tool_*) */
+               KAI_OP_KEYS = 4    /* 2.0.1: private keys of one project (records only) */ } kai_grant_op;
 typedef enum { KAI_GRANT_PROCESS = 0, KAI_GRANT_ONESHOT = 1 } kai_grant_scope;
 typedef enum { KAI_ID_WEAK = 0, KAI_ID_MEDIUM = 1, KAI_ID_STRONG = 2 } kai_identity_strength;
 
@@ -768,6 +797,54 @@ typedef struct {
     char hmac[65];
 } kai_decision_rule;
 const char *kai_rules_dir(void);          /* <kai home>/rules */
+/* Every rule in dir whose signature verifies and that still counts. key NULL
+ * (the hook, which can't read the approval key): by location instead, as
+ * kai_mcp_grant_allows does. Caller frees *out. Returns the count. */
+int kai_rules_load(const char *dir, const unsigned char *key, size_t keylen, kai_decision_rule **out);
+
+/* ---- 2.0.1: login tools (tool_identity.c) ----
+ * A tool is itself by a verified signature or as an exact copy the owner
+ * approved, never by its name or folder.
+ *
+ * kai_tool_fingerprint: one SHA-256 over the program and every library it loads
+ * that isn't part of macOS. before (ns, 0 = none): when the process started; a
+ * file, or a folder or symlink on the way to it, changed after that doesn't
+ * count. dev/ino (ino 0 = none): the file that is actually running. */
+int kai_tool_fingerprint(const char *exe, long long before, unsigned long long dev, unsigned long long ino,
+                         char out[65], int *files);
+int kai_sha256_fd_hex(int fd, char out[65]);
+/* The command the owner runs (/opt/homebrew/bin/gh) for a program in a Cellar. */
+void kai_tool_command_path(const char *exe, char *out, size_t n);
+/* An environment variable that puts other code into a program (DYLD_*). */
+int kai_env_injects(const char *name);
+/* The same with its value, also for scripts (NODE_OPTIONS=--require x). */
+int kai_env_injects_value(const char *name, const char *value);
+/* A script-run tool as it is now: its name, its place and its own file. */
+int kai_tool_day_id(const char *name, const char *exe, const char *script, char out[65]);
+#define KAI_TOOL_IDENTITY "tool-copy:"      /* + the fingerprint: a rule's identity */
+#define KAI_TOOL_DAY_IDENTITY "tool-day:"   /* + kai_tool_day_id: a rule that ends after a day */
+#define KAI_TOOL_RESOURCE "tool:"           /* + the tool's name: a session grant's resource */
+/* Git's id for a file with this content. */
+void kai_git_blob_id(const void *data, size_t n, char out[41]);
+/* The project folder of path: the nearest one with a .git, else (a downloaded
+ * archive) the highest one with a build file. Never the home folder, a hidden
+ * folder in it, a folder for everything (Downloads) or above. */
+int kai_project_root(const char *home, const char *path, char *out, size_t n);
+int kai_path_in_project(const char *root, const char *path);
+/* Keys anyone can download: Git blob ids, one signed file per project under
+ * <kai home>/public-keys. build: ids is one id per line; caller frees. */
+char *kai_public_keys_build(const char *ids, const unsigned char *key, size_t keylen);
+typedef struct { char (*id)[41]; int n; } kai_public_keys;
+int kai_public_keys_load(const char *dir, const unsigned char *key, size_t keylen, kai_public_keys *out);
+int kai_public_keys_has(const kai_public_keys *k, const char *id);
+void kai_public_keys_free(kai_public_keys *k);
+/* Keys the owner called test keys: exactly these Git blob ids, inside this
+ * project folder. One signed file per project under <kai home>/project-keys. */
+char *kai_project_keys_build(const char *root, const char *ids, const unsigned char *key, size_t keylen);
+typedef struct { char root[1024]; kai_public_keys keys; } kai_project_keys;
+int kai_project_keys_load(const char *dir, const unsigned char *key, size_t keylen, kai_project_keys **out);
+int kai_project_keys_has(const kai_project_keys *k, int n, const char *path, const char *id);
+void kai_project_keys_free(kai_project_keys *k, int n);
 int kai_rule_dest_ok(int kind, const char *dest); /* no Allow rule for an IP */
 char *kai_rule_build_json(const char *id, int kind, const char *identity, const char *agent,
                           const char *dest, int op, long long created, int authenticated,
@@ -1021,6 +1098,16 @@ int kai_approval_store_decide(kai_approval_store *s, const char *resolved_path,
  * in-memory snapshot entry, bumping the generation). Returns number removed. */
 int kai_approval_store_revoke(kai_approval_store *s, const char *id_prefix);
 
+/* 2.0.1: has the owner approved this exact copy of `name`? */
+int kai_approval_store_tool_copy(kai_approval_store *s, const char *name, const char *fingerprint);
+/* 2.0.1: has the owner allowed this tool today? */
+int kai_approval_store_tool_day(kai_approval_store *s, const char *name, const char *day_id);
+/* 2.0.1: has the owner allowed `name` for this agent session? */
+int kai_approval_store_tool_session(kai_approval_store *s, const char *name, const char *session);
+/* 2.0.1: why a private key in a project is open: 1 anyone can download it (blob
+ * id), 2 the owner allowed this project's keys, 0 it isn't. */
+int kai_approval_store_key_open(kai_approval_store *s, const char *path, const char *blob_id);
+
 /* kai_path_protected over the store's CURRENT policy snapshot, under the read
  * lock. Lets a caller make the "is this protected / which rule" check against
  * the same coherent, reloaded snapshot the grant decision uses, instead of a
@@ -1031,6 +1118,10 @@ int kai_approval_store_decide_endpoint(kai_approval_store *s, const char *dest,
                                        char *why, size_t whylen);
 int kai_approval_store_own_state_exempt(kai_approval_store *s, const char *agent,
                                         const char *path, const char *cwd, const char *rule);
+/* 2.0.1: the *.pem / *.key name rule doesn't apply: the file holds no private
+ * key, or this write creates it. */
+int kai_approval_store_key_names_only(kai_approval_store *s, const char *path);
+int kai_approval_store_key_cleared(kai_approval_store *s, const char *path, const char *rule, int write);
 /* The same for an open() of an existing file or folder (never a symlink), by
  * the path Endpoint Security gives: already resolved, so no realpath, and a
  * path this policy doesn't protect is remembered until the policy reloads. */
@@ -1079,6 +1170,16 @@ const char *kai_agent_env_tag(const char *var);
 /* ---- Agent identity ----
  * An agent is matched by executable path, any argv element, or code-signing
  * Team ID, using the policy's `agent` lines. */
+/* 2.0.1: where Codex's one-time trust stands, for "Done" in the app. */
+enum { KAI_CODEX_NO_HOOKS = 0, KAI_CODEX_REVIEW = 1, KAI_CODEX_WAITING = 2, KAI_CODEX_TRUSTED = 3 };
+int kai_codex_trust(void);
+/* The pure part: is the pre_tool_use hook of Kai's in hooks (a hooks.json's
+ * text, at hooks_path) marked trusted in config (config.toml's text)? */
+int kai_codex_trust_in(const char *hooks, const char *hooks_path, const char *config);
+/* 2.0.1: Kai's own hook file for Grok Build in Terminal. */
+#define KAI_GROK_HOOKS "~/.grok/hooks/kai.json"
+int kai_model_server_tools(const char *exe, const char *const *argv, int argc);
+const char *kai_llama_env_option(const char *env);
 int kai_agent_match(const kai_policy *p, const char *exe, const char *const *argv,
                     int argc, const char *team, char *name, size_t namelen);
 /* Is pid an agent or a descendant of one? Walks the parent chain. Returns 1
@@ -1102,12 +1203,43 @@ void kai_report_plain(const kai_report *rep, char *out, size_t outlen);
 /* 1 if the scan found a known token format, a private key or a user rule,
  * not only a generic key=value guess (password_assign, generic_secret_assign). */
 int kai_report_high_confidence(const kai_report *rep);
+/* 1 if it found a value in a field named as a password. Still a guess, but a
+ * prompt with one shows the user a warning; the vaguer names don't. */
+int kai_report_password_guess(const kai_report *rep);
 /* S7: 1 only if text holds real private-key material: a BEGIN/END pair with a
  * private-key label and a base64 body (>= 120 chars) that decodes to a key
  * (DER SEQUENCE, openssh-key-v1, or a PGP block). A header, footer, regex or
  * placeholder is not a key. One level of escaping (\\n, CRLF, JSON, YAML
  * indentation) is undone first. Every private-key check goes through this. */
 int kai_pem_private_key_present(const char *text, size_t len);
+/* 2.0.1: is this an agent's MCP settings file (by name), and does its text hold
+ * a literal API key or token for a server? References (${VAR}, op://...) and
+ * placeholders don't count. */
+int kai_mcp_settings_file(const char *path);
+int kai_mcp_settings_hold_key(const char *path, const char *text);
+/* Every key it finds, with its name (commented-out ones too). fn may not keep them. */
+typedef void (*kai_mcp_value_fn)(void *ctx, const char *name, const char *value);
+int kai_mcp_settings_values(const char *path, const char *text, kai_mcp_value_fn fn, void *ctx);
+/* The settings files kai-mask hides keys of for a command in cwd: the home's,
+ * and the project's from cwd up to its top. The number put in out. */
+#define KAI_MCP_FILES 48
+int kai_mcp_settings_list(const char *home, const char *cwd, char (*out)[1024], int max);
+/* 1 when argv is a server these settings start and env is a file in that
+ * server's own folder. */
+int kai_mcp_server_owns_env(const char *settings, const char *text, const char *home, const char *const *argv, int argc,
+                            const char *cwd, const char *env);
+/* 1 when line (what kai-mask was asked to run) is argv and nothing more. */
+int kai_mcp_same_command(const char *line, const char *const *argv, int argc);
+/* The same for a running process: it, or a program above it, is a server its
+ * agent started straight from its settings. */
+int kai_mcp_server_pid_owns_env(const kai_policy *p, const char *home, int pid, const char *env);
+/* 2.0.1: a settings file of an AI app, or of a project for one (the Files check
+ * stops scripts reading its keys). Not every mcp.json: an MCP server's own
+ * settings stay readable to it. 2 = a project's file (git may read it). */
+int kai_mcp_agent_settings(const char *home, const char *path);
+/* 2.0.1: what a *.pem / *.key file holds: 1 a private key, 0 certainly not one
+ * (empty, or only public PEM blocks), -1 can't tell (treat as a key). */
+int kai_key_file_verdict(const char *text, size_t len);
 /* One rule id in plain words, or NULL for a rule the user defined. */
 const char *kai_rule_plain(const char *rule);
 
@@ -1195,6 +1327,7 @@ int kai_audit_verify(const char *path, int *nlines, char *err, size_t errlen);
 int kai_audit_verify_rotation(char *err, size_t errlen);
 /* A real hook call stamps <kai home>/hookseen/<agent>; when was it? 0 = never. */
 void kai_hook_seen(const char *agent);
+void kai_hook_unseen(const char *agent);   /* its hooks were written anew: wait for a real call again */
 long long kai_hook_last_seen(const char *agent);
 const char *kai_home(void);       /* $KAI_HOME or ~/.kai */
 void kai_home_changed(void);      /* HOME was set to another user's: forget remembered paths */
@@ -1270,7 +1403,9 @@ int kai_attribute(const kai_lineage_node *nodes, int n, int complete, kai_attr_r
 int kai_lineage_collect(const kai_policy *p, int pid, kai_lineage_node *out, int max, int *complete);
 
 enum { KAI_AI_NONE = 0, KAI_AI_CLAUDE = 1, KAI_AI_CODEX = 2, KAI_AI_GEMINI = 3, KAI_AI_ANTIGRAVITY = 4,
-       KAI_AI_COPILOT = 5 /* 2.0: GitHub Copilot's login (owned by the editors that run it) */ };
+       KAI_AI_COPILOT = 5 /* 2.0: GitHub Copilot's login (owned by the editors that run it) */,
+       KAI_AI_GROK = 6,       /* 2.0.1: Grok Build in Terminal (`grok`) */
+       KAI_AI_GROK_APP = 7    /* 2.0.1: Grok Build, the desktop app (was Cursor; agent id "cursor") */ };
 const char *kai_ai_agent_name(int a);
 
 enum {
@@ -1295,7 +1430,8 @@ typedef struct {
                              * key. The client reads it, runs kai_pem_private_key_present and
                              * passes the answer in kai_sw_subject.file_key_material. */
     int signed_only;        /* preview.4: only ai_agent's signed program (Claude Code's session keys) */
-    int helpers;            /* preview.4: also what ai_agent's own updater runs (kai_sw_subject.chain_agent) */
+    int helpers;            /* 1 (preview.4): also what ai_agent's own updater runs (kai_sw_subject.chain_agent);
+                             * 2 (2.0.1): also git and npm the agent app starts itself (chain_direct) */
 } kai_sw_class;
 
 /* Is path in the built-in protected set for this op? Matched without letter
@@ -1325,6 +1461,27 @@ int kai_sw_platform_ssh(const char *signing_id, int platform, const char *exe);
 void kai_sw_identity_key(const char *signing_id, const char *team, int cs_valid, const char *exe,
                          char *out, size_t n);
 int kai_sw_identity_listed(const char *list, const char *key);   /* one key per line */
+/* 2.0.1: how the process that kai_sw_tool_owner calls the file's own tool can
+ * prove it. NONE: it isn't the tool. SIGNED: its signature proves it. COPY:
+ * an owner-approved exact copy (kai_tool_fingerprint). DAILY: a script or a
+ * tool that loads code from outside its own files (aws, gcloud, npm, ...), so
+ * no copy can be pinned: the owner allows it for a day (kai_tool_day_id).
+ * SESSION: a wallet tool, which can move money: one agent session. */
+enum { KAI_TOOL_NONE = 0, KAI_TOOL_SIGNED = 1, KAI_TOOL_COPY = 2, KAI_TOOL_SESSION = 3, KAI_TOOL_DAILY = 4 };
+/* What people call it: "GitHub CLI" for gh. */
+const char *kai_tool_title(const char *name);
+/* The login a tool of this name uses (a path under the home folder), and its
+ * category; 0 = none. For the app's one list of the tools on this Mac. */
+int kai_sw_tool_login(const char *name, char *rel, size_t n);
+/* Does this settings file's text hold a login? 0 only when Kai knows the format
+ * and there is none in it (an .npmrc with just a registry). */
+int kai_login_in_text(const char *path, const char *text);
+int kai_sw_tool_claim(int category, const char *home, const char *path, const char *exe,
+                      const char *signing_id, const char *team, int cs_valid, int platform,
+                      const char *script, int by_agent, char *name, size_t n);
+/* Could this executable be a login tool that needs an approved copy? By file
+ * name only; asked at every exec. */
+int kai_sw_tool_name(const char *exe);
 /* "<category>:<12 hex of SHA-256(path)>": what events record instead of a path. */
 void kai_sw_fingerprint(int category, const char *path, char *out, size_t n);
 
@@ -1357,17 +1514,30 @@ typedef struct {
     /* preview.2: 1 when this exact file (path, modification time, size) is one
      * this process's kai-mask opened and the file hasn't changed since. */
     int mask_file_ok;
+    int mcp_server;           /* 2.0.1: an MCP server reading the .env in its own folder */
     /* preview.3: 1 when this is the verified kai-mask's `--env-add <file>`
      * run and the path is that file or its own temp file
      * (kai_mask_env_add_target): kai env add's one write. */
     int mask_env_write_ok;
     /* preview.4: kai_sw_chain_agent() for a kai_sw_class.helpers path, else 0. */
     int chain_agent;
+    /* 2.0.1: 1 when the owner approved this tool: this exact copy, or for this
+     * session (kai_sw_tool_claim says which it needs). */
+    int tool_approved;
+    int key_asked;            /* 2.0.1: the app asks the owner about this project's keys: the text says so */
+    int key_open;             /* 1: a private key that is no secret from this process (kai_approval_store_key_open,
+                               * or its own work made it) */
+    int no_login;             /* 1: the file was read and holds no login (kai_login_in_text) */
+    /* 2.0.1: git or npm the agent app started itself (kai_sw_chain_direct). */
+    int chain_direct;
+    const char *verb;         /* 2.0.1: "delete", "copy": the right word in the stop; NULL = from op */
 } kai_sw_subject;
 /* preview.4: the nearest agent above (or at) nodes[0], by verified signature
  * (KAI_AI_*); 0 when a nearer agent is another one or can't be verified. */
 int kai_sw_chain_agent(const kai_lineage_node *nodes, int n);
 /* The same for a live pid: checks the nearest agent's signature. */
+int kai_sw_chain_direct(const kai_lineage_node *nodes, int n);
+int kai_sw_chain_direct_pid(const kai_policy *p, int pid);
 int kai_sw_chain_agent_pid(const kai_policy *p, int pid);
 /* "claude" -> "Claude Code"; unknown: the word, capitalised. */
 void kai_agent_display_name(const char *slug, char *out, size_t n);
@@ -1409,6 +1579,8 @@ typedef struct {
     char text[256];           /* "Kai stopped python3 reading your Codex login." */
     char reason[64];
     char fingerprint[64];
+    int needs_tool;           /* 2.0.1: KAI_TOOL_COPY / SESSION: approving the tool would allow this */
+    char tool[64];            /* its name */
 } kai_sw_decision;
 
 int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, int op,
@@ -1556,6 +1728,9 @@ int kai_env_is_secret_name(const char *name);          /* KEY, TOKEN, SECRET, PA
 int kai_mask_safe_value(const char *v);                /* booleans, numbers, localhost, env names */
 int kai_mask_add(kai_mask *m, const char *name, const char *value);   /* raw, JSON- and URL-encoded forms */
 int kai_mask_load_env_file(kai_mask *m, const char *path);
+int kai_mask_load_mcp_file(kai_mask *m, const char *path);   /* 2.0.1: the API keys in MCP settings */
+int kai_mask_covers_mcp(const char *path, const char *cwd);  /* 1: a command in cwd shows it with its keys hidden */
+char *kai_mask_view_mcp(const char *path);                   /* the file with its keys hidden (caller frees) */
 int kai_mask_add_environ(kai_mask *m, char **envp);
 int kai_mask_discover(kai_mask *m, const char *cwd);   /* cwd and git root, 4 deep, < 50 ms */
 int kai_mask_changed(const kai_mask *m);               /* a loaded file changed since */
