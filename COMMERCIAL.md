@@ -31,8 +31,9 @@ This is a common dual-licensing model.
 
 - Ship Kai's code inside a closed-source product you distribute.
 
-To discuss a commercial license, contact **licensing@<domain>** (placeholder —
-set this before launch).
+To discuss a commercial license,
+[open an issue](https://github.com/sameehj/kai/issues/new?title=Commercial%20license)
+in Kai's repository. Issues are public, so leave out private details.
 
 Because every contribution is covered by the [CLA](CLA.md), the project holds the
 rights needed to offer these commercial terms.
