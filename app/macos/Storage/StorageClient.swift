@@ -2025,6 +2025,28 @@ final class StorageClient {
         return k.mtime == v.mtime && k.size == v.size ? 1 : 0
     }
 
+    /// 2.0.1: an AI app's MCP settings, read by kai-mask (remembered) or by a
+    /// command whose output it hides the keys of.
+    private func maskShowsMcp(root: pid_t, isRoot: Bool, path: String, msg: UnsafePointer<es_message_t>) -> Bool {
+        guard kai_mcp_agent_settings(homeDir(), path) != 0 || kai_mcp_settings_file(path) == 1 else { return false }
+        if isRoot { rememberMaskFile(root: root, path: path, msg: msg); return true }
+        return maskFileMatches(root: root, path: path, msg: msg) == 1
+    }
+
+    /// 2.0.1: an MCP server reads the .env in its own folder (kept per process).
+    private var mcpServerCache: [String: Bool] = [:]
+    private func mcpServerOwns(_ proc: UnsafeMutablePointer<es_process_t>, _ p: String, home: String) -> Bool {
+        let k = "\(pid(proc)).\(proc.pointee.audit_token.val.7)|\(p)"
+        lock.lock(); let known = mcpServerCache[k], pol = policy; lock.unlock()
+        if let known { return known }
+        let own = kai_mcp_server_pid_owns_env(pol, home, pid(proc), p) == 1
+        lock.lock()
+        if mcpServerCache.count > 1024 { mcpServerCache.removeAll() }
+        mcpServerCache[k] = own
+        lock.unlock()
+        return own
+    }
+
     /// The right word in a stop; nil: read, change or move, from the operation.
     private static func verb(_ op: String) -> UnsafePointer<CChar>? {
         let s: StaticString
@@ -2075,6 +2097,7 @@ final class StorageClient {
         for (i, p) in paths.enumerated() where !p.isEmpty {
             // 2.0.1: a script an agent runs doesn't read (or copy away) the MCP keys in an AI app's settings
             if !agentLabel.isEmpty, i == 0, !write || ["clone", "copyfile", "link", "rename"].contains(op),
+               !(op == "open" && viaMask == 1 && maskShowsMcp(root: maskRoot ?? 0, isRoot: isMaskRoot, path: p, msg: msg)),
                mcpKeyRead(msg, proc, p, home: realHome, exe: exe, sid: sid, team: team, csValid: csValid) {
                 var key = [CChar](repeating: 0, count: 160), fpb = [CChar](repeating: 0, count: 64)
                 kai_sw_identity_key(sid, team, csValid, exe, &key, key.count)
@@ -2158,6 +2181,8 @@ final class StorageClient {
                claim != Int32(KAI_TOOL_SIGNED), [Int32(KAI_SW_PKG_REGISTRY), Int32(KAI_SW_GIT_HOST)].contains(cls.category) {
                 noLogin = hasNoLogin(p, msg: msg) ? 1 : 0
             }
+            let mcpServer: Int32 = swOp == Int32(KAI_SW_OP_READ) && kai_sw_is_dotenv_path(p) == 1 && !isMaskRoot &&
+                                   attr != Int32(KAI_ATTR_VERIFIED.rawValue) && mcpServerOwns(proc, p, home: realHome) ? 1 : 0
             let scr = script ?? ""
             let decision: kai_sw_decision = procName.withCString { pn in agentLabel.withCString { an in
               exe.withCString { ex in sid.withCString { sg in team.withCString { tm in scr.withCString { sc in
@@ -2173,6 +2198,7 @@ final class StorageClient {
                 subj.no_login = noLogin
                 subj.key_open = openKey ? 1 : 0
                 subj.via_mask = viaMask
+                subj.mcp_server = mcpServer
                 subj.mask_root = isMaskRoot ? 1 : 0
                 subj.mask_file_ok = maskEnv && !isMaskRoot ? maskFileMatches(root: maskRoot ?? 0, path: p, msg: msg) : 0
                 subj.mask_env_write_ok = envWrite ? 1 : 0
@@ -2192,7 +2218,7 @@ final class StorageClient {
             }
             if decision.verdict == Int32(KAI_SW_ALLOW) {
                 if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
-                if openKey || reason == "owner" || reason == "no login in it" || reason == "platform ssh" || reason == "read through kai-mask" ||
+                if openKey || mcpServer == 1 || reason == "owner" || reason == "no login in it" || reason == "platform ssh" || reason == "read through kai-mask" ||
                    reason == "kai-mask reads it" || reason == "kai-mask adds a setting" { cleared.insert(p) }
                 continue
             }

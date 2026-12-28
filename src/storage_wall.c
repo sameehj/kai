@@ -1989,6 +1989,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         int g = kai_sw_group_of(KAI_SW_DOTENV);
         if (g >= 0 && !kai_sw_group_locked(g) && (s->groups_off & (1u << g))) return owner_allow(d, "group off");
         if (s->mask_root) return owner_allow(d, "kai-mask reads it");
+        if (s->mcp_server) return owner_allow(d, "MCP server's own .env");
         if (s->mask_file_ok) return owner_allow(d, "read through kai-mask");
         d->category = KAI_SW_DOTENV;
         kai_sw_fingerprint(KAI_SW_DOTENV, path, d->fingerprint, sizeof d->fingerprint);
@@ -2010,6 +2011,7 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         kai_strlcpy(d->reason, "not a private key", sizeof d->reason);
         return d->verdict;
     }
+    if (c.category == KAI_SW_DOTENV && op == KAI_SW_OP_READ && s->mcp_server) return owner_allow(d, "MCP server's own .env");
     d->category = c.category;
     d->ai_agent = c.ai_agent;
     kai_sw_fingerprint(c.category, path, d->fingerprint, sizeof d->fingerprint);

@@ -240,6 +240,7 @@ static void projects(void) {
 #include "v201_text.h"
 #include <signal.h>
 #include "v201_agents.h"
+#include "v201_mcp.h"
 
 int main(void) {
     char d[] = "/tmp/kai-v201-XXXXXX";
@@ -247,6 +248,7 @@ int main(void) {
     setenv("HOME", base, 1);
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
+    mcp_keys(); mcp_server_env();
     tools(); upkeep(); copies(); approvals(); projects(); text_or_open();
     agents_by_path();
     own_folders();

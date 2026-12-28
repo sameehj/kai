@@ -19,6 +19,7 @@
 #include "cJSON.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -148,6 +149,27 @@ void kai_envmask_cleanup(const char *path) {
     rmdir(dir);
 }
 
+/* 2.0.1: MCP settings holding a live key, by their real name too. */
+static int holds_mcp_key(const char *path) {
+    char real[PATH_MAX];
+    const char *f = kai_mcp_settings_file(path) ? path : realpath(path, real) && kai_mcp_settings_file(real) ? real : NULL;
+    if (!f) return 0;
+    size_t n = 0;
+    char *t = kai_read_file(f, 32u << 20, &n);
+    int hit = t && n && kai_mcp_settings_hold_key(f, t);
+    if (t) { memset(t, 0, n); free(t); }
+    return hit;
+}
+
+/* 2.0.1: may this command show the MCP settings it names? Only when kai-mask
+ * runs it and hides exactly that file's keys. After a cd, a relative name may
+ * mean another file. */
+int kai_envmask_shows_mcp(const char *source, const char *cmd, const char *match, const char *cwd) {
+    if (!cmd || !match || (!kai_envmask_active(source) && !kai_envmask_kai_command(cmd))) return 0;
+    if (match[0] != '/' && match[0] != '~' && (strstr(cmd, "cd ") || strstr(cmd, "pushd ") || strstr(cmd, "-C "))) return 0;
+    return kai_mask_covers_mcp(match, cwd);
+}
+
 static const char *const ENV_EDIT_MSG =
     "Kai hides values in this file. To add a setting, run: `kai env add NAME=value`. "
     "To change a hidden value, ask the user.";
@@ -169,10 +191,20 @@ int kai_envmask_pretool(const cJSON *root, const char *source, const char *cwd, 
     }
     const cJSON *fp = cJSON_GetObjectItemCaseSensitive(ti, "file_path");
     const char *path = cJSON_IsString(fp) ? fp->valuestring : NULL;
-    if (!path || !kai_mask_is_env_file(path)) return 0;
+    if (!path) return 0;
     char full[2048];
     if (path[0] != '/' && cwd) snprintf(full, sizeof full, "%s/%s", cwd, path);
     else kai_strlcpy(full, path, sizeof full);
+    if (!strcmp(tool, "Read") && !kai_mask_is_env_file(path)) {   /* 2.0.1: MCP settings with a key in them */
+        char copy[600];
+        if (!holds_mcp_key(full) || masked_copy(full, copy, sizeof copy) != 0) return 0;   /* the old check decides */
+        cJSON *u = cJSON_Duplicate(ti, 1);
+        cJSON_ReplaceItemInObjectCaseSensitive(u, "file_path", cJSON_CreateString(copy));
+        emit_pre("allow", "Kai shows these MCP settings with their keys hidden. The servers get the real ones.", u);
+        record(source, "allow", "mcp_keys_hidden", "read of MCP settings: servers shown, keys hidden", tool, session, cwd);
+        return 1;
+    }
+    if (!kai_mask_is_env_file(path)) return 0;
     if (writes) {
         emit_pre("deny", ENV_EDIT_MSG, NULL);
         record(source, "block", "env_values_hidden", "edit of a .env (values are hidden)", tool, session, cwd);
@@ -277,8 +309,8 @@ int kai_cmd_show(int argc, char **argv) {
     if (argv[0][0] == '/') kai_strlcpy(path, argv[0], sizeof path);
     else if (getcwd(cwd, sizeof cwd)) snprintf(path, sizeof path, "%s/%s", cwd, argv[0]);
     else kai_strlcpy(path, argv[0], sizeof path);
-    if (!kai_mask_is_env_file(path)) {
-        fprintf(stderr, "kai show: %s isn't a .env file (kai show is for .env files; read others as usual)\n", argv[0]);
+    if (!kai_mask_is_env_file(path) && !kai_mcp_settings_file(path)) {
+        fprintf(stderr, "kai show: %s isn't a .env file or MCP settings (read others as usual)\n", argv[0]);
         return 2;
     }
     fflush(NULL);
@@ -482,7 +514,13 @@ static int run_filter(const char *cwd, const char *in, size_t n, char **out, siz
     char envname[300] = "";
     const char *t = KAI_ENV_OVERRIDES ? getenv("KAI_TEST_ENV_NAME") : NULL;
     if (t && *t && strlen(t) < 200) snprintf(envname, sizeof envname, "KAI_TEST_ENV_NAME=%s", t);
-    char *envp[] = {envname[0] ? envname : NULL, NULL};
+    char hm[1100] = "";   /* dev/test builds: the test's home */
+    const char *h = KAI_ENV_OVERRIDES ? getenv("HOME") : NULL;
+    if (h && *h == '/') snprintf(hm, sizeof hm, "HOME=%s", h);
+    char *envp[3] = {NULL, NULL, NULL};
+    int ne = 0;
+    if (hm[0]) envp[ne++] = hm;
+    if (envname[0]) envp[ne++] = envname;
     fflush(NULL);
     pid_t c = fork();
     if (c < 0) { close(pi[0]); close(pi[1]); close(po[0]); close(po[1]); return -1; }

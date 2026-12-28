@@ -40,6 +40,7 @@ int main(void) {
     unsetenv("KAI_TEST_ENV_NAME");   /* the name checks use the real name; set below for the files */
     char dir[] = "/tmp/kai-maskXXXXXX";
     if (!mkdtemp(dir)) return 1;
+    setenv("HOME", dir, 1);   /* never this Mac's own MCP settings */
     char sub[200], env[300], ex[300], deep[300], nm[300];
     snprintf(sub, sizeof sub, "%s/app", dir);
     mkdir(sub, 0700);

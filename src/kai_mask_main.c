@@ -138,8 +138,9 @@ static int passthrough(void) {
  * agent instead of the file). Only kai-mask reads .env for an agent's tree:
  * the storage extension lets a verified kai-mask (and what it runs) read it. */
 static int view_mode(const char *path) {
-    if (!path || !kai_mask_is_env_file(path)) return 2;
-    char *v = kai_mask_view_env(path);
+    int env = path && kai_mask_is_env_file(path);
+    if (!env && !(path && kai_mcp_settings_file(path))) return 2;
+    char *v = env ? kai_mask_view_env(path) : kai_mask_view_mcp(path);
     if (!v) return 1;
     int rc = write_all(1, v, strlen(v)) == 0 ? 0 : 1;
     free(v);

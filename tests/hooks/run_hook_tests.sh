@@ -523,6 +523,7 @@ else
 fi
 
 echo "== MCP settings (2.0.1) =="
+unset CLAUDE_CODE_SHELL_PREFIX   # not this session's: the plain way first
 M="$TMP/mcp"; mkdir -p "$M/.codex" "$M/.gemini"
 python3 -I - "$M" 2>/dev/null <<'PY'
 import json, secrets, sys
@@ -558,6 +559,14 @@ if [ -s "$M/.codex/config.toml" ]; then expect "...Codex's config.toml" claude "
 if [ -s "$M/.gemini/settings.json" ]; then expect "...Gemini's settings.json" claude "$(mread Read "$M/.gemini/settings.json")" 'an API key or token for an MCP server'; else echo "  skip .gemini/settings.json (the installed Kai stops writing it)"; fi
 expect "...a project's servers in .claude.json" claude "$(mread Read "$M/home2/.claude.json")" 'an API key or token for an MCP server'
 expect "...Cursor: denied" cursor "$(printf '{"hook_event_name":"beforeReadFile","workspace_roots":["%s"],"file_path":"%s/env/.mcp.json"}' "$M" "$M")" '"deny"'
+expect "...and says how to see it with the keys hidden" cursor "$(printf '{"hook_event_name":"beforeReadFile","workspace_roots":["%s"],"file_path":"%s/env/.mcp.json"}' "$M" "$M")" 'kai show'
+# through kai-shell: kai-mask hides the keys, so the command runs
+mcat() { python3 -I -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[2],"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" "$2"; }
+CLAUDE_CODE_SHELL_PREFIX="$PWD/scripts/release/kai-shell"; export CLAUDE_CODE_SHELL_PREFIX
+refute "cat of the project's MCP settings through kai-shell: runs, keys hidden" claude "$(mcat 'cat .mcp.json' "$M/env")" 'permissionDecision'
+expect "...another project's: stopped" claude "$(mcat "cat $M/header/.mcp.json" "$M/env")" 'an API key or token for an MCP server'
+expect "...after a cd: stopped" claude "$(mcat 'cd ../header && cat .mcp.json' "$M/env")" 'an API key or token for an MCP server'
+unset CLAUDE_CODE_SHELL_PREFIX
 for c in ref fake plain; do
   refute "MCP settings without a key ($c): open" claude "$(mread Read "$M/$c/.mcp.json")" 'permissionDecision'
 done

@@ -1212,6 +1212,22 @@ int kai_pem_private_key_present(const char *text, size_t len);
  * placeholders don't count. */
 int kai_mcp_settings_file(const char *path);
 int kai_mcp_settings_hold_key(const char *path, const char *text);
+/* Every key it finds, with its name (commented-out ones too). fn may not keep them. */
+typedef void (*kai_mcp_value_fn)(void *ctx, const char *name, const char *value);
+int kai_mcp_settings_values(const char *path, const char *text, kai_mcp_value_fn fn, void *ctx);
+/* The settings files kai-mask hides keys of for a command in cwd: the home's,
+ * and the project's from cwd up to its top. The number put in out. */
+#define KAI_MCP_FILES 48
+int kai_mcp_settings_list(const char *home, const char *cwd, char (*out)[1024], int max);
+/* 1 when argv is a server these settings start and env is a file in that
+ * server's own folder. */
+int kai_mcp_server_owns_env(const char *settings, const char *text, const char *home, const char *const *argv, int argc,
+                            const char *cwd, const char *env);
+/* 1 when line (what kai-mask was asked to run) is argv and nothing more. */
+int kai_mcp_same_command(const char *line, const char *const *argv, int argc);
+/* The same for a running process: it, or a program above it, is a server its
+ * agent started straight from its settings. */
+int kai_mcp_server_pid_owns_env(const kai_policy *p, const char *home, int pid, const char *env);
 /* 2.0.1: a settings file of an AI app, or of a project for one (the Files check
  * stops scripts reading its keys). Not every mcp.json: an MCP server's own
  * settings stay readable to it. 2 = a project's file (git may read it). */
@@ -1493,6 +1509,7 @@ typedef struct {
     /* preview.2: 1 when this exact file (path, modification time, size) is one
      * this process's kai-mask opened and the file hasn't changed since. */
     int mask_file_ok;
+    int mcp_server;           /* 2.0.1: an MCP server reading the .env in its own folder */
     /* preview.3: 1 when this is the verified kai-mask's `--env-add <file>`
      * run and the path is that file or its own temp file
      * (kai_mask_env_add_target): kai env add's one write. */
@@ -1705,6 +1722,9 @@ int kai_env_is_secret_name(const char *name);          /* KEY, TOKEN, SECRET, PA
 int kai_mask_safe_value(const char *v);                /* booleans, numbers, localhost, env names */
 int kai_mask_add(kai_mask *m, const char *name, const char *value);   /* raw, JSON- and URL-encoded forms */
 int kai_mask_load_env_file(kai_mask *m, const char *path);
+int kai_mask_load_mcp_file(kai_mask *m, const char *path);   /* 2.0.1: the API keys in MCP settings */
+int kai_mask_covers_mcp(const char *path, const char *cwd);  /* 1: a command in cwd shows it with its keys hidden */
+char *kai_mask_view_mcp(const char *path);                   /* the file with its keys hidden (caller frees) */
 int kai_mask_add_environ(kai_mask *m, char **envp);
 int kai_mask_discover(kai_mask *m, const char *cwd);   /* cwd and git root, 4 deep, < 50 ms */
 int kai_mask_changed(const kai_mask *m);               /* a loaded file changed since */

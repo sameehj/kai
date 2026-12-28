@@ -987,6 +987,14 @@ static int skip_exempt_or_envmask(const char *rule, void *ud) {
     return skip_exempt(rule, ud);
 }
 
+/* 2.0.1: MCP settings stopped for the keys in them: how to see the rest. */
+static void mcp_way(const char *path, char *reason, size_t n) {
+    if (!path || !kai_mcp_settings_file(path)) return;
+    size_t l = strlen(reason);
+    snprintf(reason + l, n - l, " To see it with its keys hidden: `kai show %s`. That is the intended way and needs "
+             "no permission.", path);
+}
+
 /* preview.3: Codex and Cursor stopped on a .env: say how to use it instead. */
 static int env_agent_reason(const char *source, const char *rule, const char *cmd, const char *path,
                             const char *cwd, char *reason, size_t n) {
@@ -1832,6 +1840,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             kai_strlcpy(rule, "file_contents", sizeof rule);
             snprintf(reason, sizeof reason, "Kai stopped sending `%s` to the model: it holds %s.",
                      first_path, why);
+            mcp_way(first_path, reason, sizeof reason);
             subject = strdup(first_path);
         } else if (cmd && !is_patch) {
             if (command_controls_kai(cmd)) {
@@ -1877,6 +1886,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
             } else if ((strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match, why, sizeof why)) &&
                        !(kai_envmask_active(source) && kai_mask_is_env_file(match)) &&
                        !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
+                       !kai_envmask_shows_mcp(source, cmd, match, cwd) &&
                        !skip_exempt("file_contents", &ex)) {
                 decision = strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK
                                ? KAI_ACT_BLOCK : KAI_ACT_WARN;
@@ -1885,6 +1895,7 @@ static int hook_claude(const char *json, const char *cwd_arg, const char *source
                 snprintf(reason, sizeof reason,
                          "Kai stopped sending `%s` to the model: it holds %s. Ask the user to share only the "
                          "part you need.", match, why);
+                mcp_way(match, reason, sizeof reason);
                 if (kai_mask_is_env_file(match)) {   /* preview.3: Codex: the way that works */
                     decision = KAI_ACT_BLOCK; ask = 0;
                     env_agent_reason(source, NULL, cmd, match, cwd, reason, sizeof reason);
@@ -2239,6 +2250,7 @@ static int hook_cursor(const char *json) {
             deny = 1;
             kai_strlcpy(why, "file_contents", sizeof why);
             snprintf(reason, sizeof reason, "Kai stopped sending `%s` to the model: it holds %s.", fp, held);
+            mcp_way(fp, reason, sizeof reason);
         }
     } else if (ev && strcmp(ev, "beforeShellExecution") == 0) {
         tool = "Shell";
@@ -2286,6 +2298,7 @@ static int hook_cursor(const char *json) {
         } else if (cmd && (strength = command_reads_sensitive(p, cmd, cwd, match, sizeof match,
                                                               held, sizeof held)) &&
                    !(kai_mask_is_env_file(match) && kai_envmask_kai_command(cmd)) &&
+                   !kai_envmask_shows_mcp("cursor", cmd, match, cwd) &&
                    (strength == 2 || kai_policy_file_secret_action(p) >= KAI_ACT_BLOCK) &&
                    !skip_exempt("file_contents", &ex)) {
             deny = 1;
@@ -2293,6 +2306,7 @@ static int hook_cursor(const char *json) {
             kai_strlcpy(why, "file_contents", sizeof why);
             snprintf(reason, sizeof reason, "Kai stopped sending `%s` to the model: it holds %s. "
                      "Ask the user to share only the part you need.", match, held);
+            mcp_way(match, reason, sizeof reason);
         } else if (cmd && kai_upload_match(p, cmd, why, sizeof why, match, sizeof match,
                                            skip_exempt, &ex) &&
                    1) {

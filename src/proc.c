@@ -610,6 +610,64 @@ static int chain_agent_pid(const kai_policy *p, int pid, int direct) {
 int kai_sw_chain_agent_pid(const kai_policy *p, int pid) { return chain_agent_pid(p, pid, 0); }
 int kai_sw_chain_direct_pid(const kai_policy *p, int pid) { return chain_agent_pid(p, pid, 1); }
 
+/* 2.0.1: an MCP server and the .env in its own folder. The program right under
+ * the agent (Codex, Grok Build), or under the kai-mask Claude Code starts it
+ * through, must be a server from that agent's settings, word for word. What an
+ * AI runs in a shell has the shell, or more than that one command, in between. */
+int kai_mcp_server_pid_owns_env(const kai_policy *p, const char *home, int pid, const char *env) {
+#ifdef __APPLE__
+    kai_lineage_node nodes[32];
+    int complete = 0, n = kai_lineage_collect(p, pid, nodes, 32, &complete), agent = 0;
+    for (int i = 0; i < n && !agent; i++) {
+        kai_lineage_node *a = &nodes[i];
+        char ident[200];
+        if (!a->is_agent && i + 1 < n && !kai_ai_agent_by_signature(a->signing_id, a->team, a->cs_valid)) continue;
+        if (!a->cs_valid && kai_pid_code_identity(a->pid, ident, sizeof ident)) {
+            char *sp = strstr(ident, " ("), *e = sp ? strchr(sp, ')') : NULL;
+            if (sp && e) {
+                *sp = *e = '\0';
+                kai_strlcpy(a->signing_id, ident, sizeof a->signing_id);
+                kai_strlcpy(a->team, sp + 2, sizeof a->team);
+                a->cs_valid = 1;
+            }
+        }
+        if (kai_ai_agent_by_signature(a->signing_id, a->team, a->cs_valid)) agent = i;
+    }
+    if (agent < 1) return 0;
+    int top = agent - 1, mask = 0;
+    if (kai_is_mask_identity(nodes[top].signing_id, nodes[top].team, nodes[top].cs_valid)) mask = top--;
+    for (int i = top; i >= 0 && i >= top - (mask ? 1 : 0); i--) {
+        kai_proc s, m;
+        if (kai_proc_read_fast(nodes[i].pid, &s) != 0) continue;
+        const char *const *av = (const char *const *)s.argv;
+        int own = 1;
+        if (mask) {
+            own = kai_proc_read_fast(nodes[mask].pid, &m) == 0;
+            if (own) { own = m.argc == 2 && kai_mcp_same_command(m.argv[1], av, s.argc); kai_proc_free(&m); }
+        }
+        struct proc_vnodepathinfo v;
+        const char *cwd = proc_pidinfo(nodes[i].pid, PROC_PIDVNODEPATHINFO, 0, &v, sizeof v) > 0 ? v.pvi_cdir.vip_path : "";
+        if (own) {
+            own = 0;
+            char (*l)[1024] = calloc(KAI_MCP_FILES, sizeof *l);
+            int nl = l ? kai_mcp_settings_list(home, cwd, l, KAI_MCP_FILES) : 0;
+            for (int k = 0; k < nl && !own; k++) {
+                size_t len = 0;
+                char *t = kai_read_file(l[k], 32u << 20, &len);
+                if (t) own = kai_mcp_server_owns_env(l[k], t, home, av, s.argc, cwd, env);
+                free(t);
+            }
+            free(l);
+        }
+        kai_proc_free(&s);
+        if (own) return 1;
+    }
+#else
+    (void)p; (void)home; (void)pid; (void)env;
+#endif
+    return 0;
+}
+
 int kai_pid_in_background(const kai_policy *p, int pid) {
     kai_lineage_node nodes[32];
     int complete = 0, tty = 0;
