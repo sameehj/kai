@@ -3,6 +3,9 @@
  * 2.0.1: every agent is recognized by its real path, by itself; model servers
  * only with their tools on; an agent's own plugins and settings, one table.
  * Included by v201_tests.c. */
+#include <limits.h>
+#include <signal.h>
+#include <sys/wait.h>
 static int is_agent(const kai_policy *p, const char *want, const char *exe, const char *a1, const char *a2, const char *a3) {
     const char *argv[4] = {exe, a1, a2, a3};
     int n = a3 ? 4 : a2 ? 3 : a1 ? 2 : 1;
@@ -177,4 +180,37 @@ static void codex_trust(void) {
           "trusted, not used yet");
     CHECK(kai_codex_trust_in(H, P, "[hooks.state.\"/Users/u/.codex/hooks.json:pre_tool_use:1:0\"]\nenabled = false\n[y]\ntrusted_hash = \"b\"\n") == KAI_CODEX_REVIEW,
           "only its own entry counts");
+}
+
+/* A running llama-server (this test's own program under that name). */
+static int server_listed(const kai_policy *p, const char *exe, const char *opt, const char *val) {
+    char rows[8][1024];
+    int hit = 0;
+    pid_t c = fork();
+    if (c == 0) { execl(exe, exe, opt, val, (char *)NULL); _exit(127); }
+    for (int t = 0; t < 20 && !hit; t++) {
+        usleep(50000);
+        int n = kai_model_servers_running(p, rows[0], 8);
+        for (int i = 0; i < n; i++) hit |= !strcmp(rows[i], exe);
+    }
+    kill(c, SIGKILL);
+    waitpid(c, NULL, 0);
+    return hit;
+}
+static void model_server(const char *self) {
+    printf("a running model server\n");
+    char exe[PATH_MAX], cmd[3 * PATH_MAX], err[256] = "", pol[PATH_MAX];
+    kai_strlcpy(exe, at("llama-server"), sizeof exe);
+    snprintf(cmd, sizeof cmd, "cp '%s' '%s'", self, exe);
+    if (system(cmd) != 0) { CHECK(0, "a copy to run"); return; }
+    kai_policy *p = kai_policy_load(NULL, err, sizeof err);
+    CHECK(server_listed(p, exe, "--tools", "all"), "with tools: the app hears of it");
+    CHECK(!server_listed(p, exe, "--port", "8099"), "without: it doesn't");
+    kai_policy_free(p);
+    kai_strlcpy(pol, at("policy-na"), sizeof pol);
+    FILE *f = fopen(pol, "w");
+    if (f) { fprintf(f, "not_agent %s\n", exe); fclose(f); }
+    p = kai_policy_load(pol, err, sizeof err);
+    CHECK(p && kai_policy_not_agent(p, exe) && !server_listed(p, exe, "--tools", "all"), "\"Not an agent\": no longer");
+    kai_policy_free(p);
 }

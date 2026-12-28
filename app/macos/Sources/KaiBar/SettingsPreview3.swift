@@ -272,14 +272,8 @@ struct AddAgentCard: View {
                 }
                 if open {
                     Text("Kai connects Claude Code, Grok Build and Codex by itself when it finds them. Other agents "
-                         + "need no setup: Kai protects your files from the ones it recognizes. To also hide .env values "
-                         + "from one that runs in a terminal, run it with:")
+                         + "need no setup: Kai recognizes them when they start and protects your files from them.")
                         .font(.system(size: 12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Text("kai run -- <your agent>").font(Theme.mono).textSelection(.enabled)
-                        CopyButton(text: "kai run -- ", label: "Copy command")
-                    }
-                    .padding(8).background(Theme.ink, in: RoundedRectangle(cornerRadius: 8))
                 }
             }
         }

@@ -242,13 +242,15 @@ static void projects(void) {
 #include "v201_agents.h"
 #include "v201_mcp.h"
 
-int main(void) {
+int main(int argc, char **argv) {
+    const char *me = strrchr(argv[0], '/');
+    if (argc > 1 && !strcmp(me ? me + 1 : argv[0], "llama-server")) { sleep(20); return 0; }   /* model_server() */
     char d[] = "/tmp/kai-v201-XXXXXX";
     if (!mkdtemp(d) || !realpath(d, base)) return 1;
     setenv("HOME", base, 1);
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
-    mcp_keys(); mcp_server_env();
+    mcp_keys(); mcp_server_env(); model_server(argv[0]);
     tools(); upkeep(); copies(); approvals(); projects(); text_or_open();
     agents_by_path();
     own_folders();

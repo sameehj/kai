@@ -361,7 +361,7 @@ int kai_agent_match(const kai_policy *p, const char *exe, const char *const *arg
             const char *b = exe_base(exe);
             hit = (!strncmp(b, pat, strlen(pat)) || (!strcmp(pat, "llama-server") && !strcmp(b, "llama"))) &&
                   kai_model_server_tools(exe, argv, argc);
-            for (int k = 0; hit && k < p->nnot_agent; k++) hit = strcmp(p->not_agent[k], exe) != 0;
+            if (hit && kai_policy_not_agent(p, exe)) hit = 0;
         }
         if (hit) {
             if (name) kai_strlcpy(name, p->agents[i].name, namelen);
@@ -609,6 +609,27 @@ static int chain_agent_pid(const kai_policy *p, int pid, int direct) {
 }
 int kai_sw_chain_agent_pid(const kai_policy *p, int pid) { return chain_agent_pid(p, pid, 0); }
 int kai_sw_chain_direct_pid(const kai_policy *p, int pid) { return chain_agent_pid(p, pid, 1); }
+
+int kai_policy_not_agent(const kai_policy *p, const char *exe) {
+    for (int k = 0; p && exe && k < p->nnot_agent; k++) if (!strcmp(p->not_agent[k], exe)) return 1;
+    return 0;
+}
+
+int kai_model_servers_running(const kai_policy *p, char *out, int max) {
+    kai_session *l = NULL;
+    int n = 0, got = 0;
+    kai_sessions_scan(p, &l, &n);
+    for (int i = 0; i < n && got < max; i++) {
+        if (strcmp(l[i].agent, "llama.cpp") && strcmp(l[i].agent, "ollama")) continue;
+        char exe[1024] = "";
+        kai_pid_exe(l[i].root_pid, exe, sizeof exe);
+        int seen = !exe[0];
+        for (int k = 0; k < got && !seen; k++) seen = !strcmp(out + k * 1024, exe);
+        if (!seen) kai_strlcpy(out + 1024 * got++, exe, 1024);
+    }
+    free(l);
+    return got;
+}
 
 /* 2.0.1: an MCP server and the .env in its own folder. The program right under
  * the agent (Codex, Grok Build), or under the kai-mask Claude Code starts it

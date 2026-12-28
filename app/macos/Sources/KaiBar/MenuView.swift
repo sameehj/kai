@@ -31,10 +31,14 @@ struct MenuView: View {
     // as one row) · Open Kai · footer. Ask Kai lives in the window's sidebar only.
     // preview.3: one question per program that talks to an AI service, ever.
     @State private var aiAnswered = 0
+    @State private var modelServers: [String] = []   // 2.0.1: running with their tools on
     @ViewBuilder private var aiQuestion: some View {
         let _ = aiAnswered
         if let exe = AIServiceQuestion.pending(model.events, answered: AIServiceQuestion.answers()).first {
             Card { AIServiceQuestionCard(exe: exe) { aiAnswered += 1 } }
+        }
+        if let exe = ModelServerNotice.pending(modelServers, answered: AIServiceQuestion.answers()) {
+            Card { ModelServerCard(exe: exe, notAgent: { await model.markNotAgent(exe) }) { aiAnswered += 1 } }
         }
     }
 
@@ -45,6 +49,12 @@ struct MenuView: View {
             alerts
             if !grantManager.pendingPolicy.isEmpty || !grantManager.pending.isEmpty || !tools.isEmpty { needsYou }
             aiQuestion
+                .task {
+                    while !Task.isCancelled {
+                        modelServers = await Task.detached { ModelServerNotice.running() }.value
+                        try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    }
+                }
             migratedConfirm
             pausedBanner
             if DevFlags.perSessionPause { pauseBanner }

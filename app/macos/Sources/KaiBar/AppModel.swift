@@ -565,6 +565,15 @@ final class AppModel: ObservableObject {
     /// leaving it in a pending card they may never see, confirm it right away
     /// with Touch ID / the login password and apply it; cancelling rejects it,
     /// so the control snaps back. The engine still decides what loosens.
+    /// 2.0.1: a model server the owner says isn't an agent (asks for Touch ID).
+    /// True when the policy has it.
+    func markNotAgent(_ exe: String) async -> Bool {
+        await performPolicyChange(["policy", "add", "not_agent", exe])
+        guard let p = kai_policy_load(nil, nil, 0) else { return false }
+        defer { kai_policy_free(p) }
+        return kai_policy_not_agent(p, exe) == 1
+    }
+
     private func performPolicyChange(_ args: [String]) async {
         let before = Set(PendingPolicyStore.load().map(\.id))
         await perform(args)

@@ -451,6 +451,11 @@ const char *kai_session_kind_name(int kind);
  * signing / exe / arg), recording start time, working dir, host app and child
  * count. Works with no storage wall. Caller frees *out. */
 int kai_sessions_scan(const kai_policy *p, kai_session **out, int *n);
+/* 2.0.1: 1 when the owner said this model server isn't an agent. */
+int kai_policy_not_agent(const kai_policy *p, const char *exe);
+/* 2.0.1: the model servers running now that may run commands on this Mac
+ * (kai_model_server_tools), one path each: max rows of 1024 bytes. The number put in out. */
+int kai_model_servers_running(const kai_policy *p, char *out, int max);
 
 /* The enforcement label for a session given which walls are observed active.
  * Never claims "protected" for a session no active wall can attribute. */

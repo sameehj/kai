@@ -226,6 +226,7 @@ struct AuditEvent: Decodable, Identifiable, Equatable {
             return "\(who) tried to reach \(t). \(outcome)"
         }
         if let s = stopSentence { return s }
+        if isStorage && rule == "own-plugins" { return detail }   // 2.0.1: "Codex updated its plugins."
         if isStorage {
             // A fingerprint ("ssh-key:3f2a…") is never shown as a file name.
             let name = storageCategory != nil ? "" : (t as NSString).lastPathComponent

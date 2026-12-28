@@ -2217,6 +2217,13 @@ final class StorageClient {
             default: who = "unattributed process (\(procName))"
             }
             if decision.verdict == Int32(KAI_SW_ALLOW) {
+                // 2.0.1: one quiet line, however many files its plugin update changes
+                if cls.helpers == 2 && write && reason == "owner" && !agentLabel.isEmpty {
+                    var label = [CChar](repeating: 0, count: 96)
+                    kai_agent_display_name(agentLabel, &label, label.count)
+                    sliceRecord(proc, who: agentLabel, identity: agentLabel, op: recOp, fingerprint: "own-plugins",
+                                text: "\(String(cString: label)) updated its plugins.", notify: true, decision: "log", path: p)
+                }
                 if reason == "kai-mask reads it", let r = maskRoot { rememberMaskFile(root: r, path: p, msg: msg) }
                 if openKey || mcpServer == 1 || reason == "owner" || reason == "no login in it" || reason == "platform ssh" || reason == "read through kai-mask" ||
                    reason == "kai-mask reads it" || reason == "kai-mask adds a setting" { cleared.insert(p) }
