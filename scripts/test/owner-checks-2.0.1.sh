@@ -91,9 +91,12 @@ if [ "${1:-}" != "live" ]; then
     later "postinstall tests" postinstall.log sh tests/release/run_postinstall_tests.sh
     later "TLS tests" tls.log sh tests/gateway/run_tls_tests.sh tests/cli/kai-test
     later "sample files" corpus.log python3 -I tests/corpus/run_corpus.py ./kai
+    # it writes today's date into this file; the signed build needs a clean folder
+    covered=0; git diff --quiet -- docs/COVERAGE.md && covered=1
     later "coverage" coverage.log python3 -I tests/coverage/run_coverage.py ./kai
     later "what agents can get past" escape.log python3 -I tests/escape/run_escape.py ./kai
     together
+    [ "$covered" -eq 0 ] || git checkout -q -- docs/COVERAGE.md
     # it measures time, so it runs alone
     run "gateway tests" gateway.log sh tests/gateway/run_gateway_tests.sh tests/cli/kai-test
 
