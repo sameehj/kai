@@ -20,7 +20,7 @@
 
   <img src="app/macos/Sources/Assets.xcassets/AgentClaude.imageset/claude-spark@2x.png" height="18" alt="" /> Claude Code &nbsp;&nbsp;
   <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentOpenAI.imageset/openai-blossom-white@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentOpenAI.imageset/openai-blossom-black@2x.png" height="32" alt="" /></picture> Codex &nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-dark@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-light@2x.png" height="18" alt="" /></picture> Cursor &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-dark@2x.png" /><img src="app/macos/Sources/Assets.xcassets/AgentCursor.imageset/cursor-cube-light@2x.png" height="18" alt="" /></picture> Grok Build (was Cursor) &nbsp;&nbsp;
   [and others](#which-agents)
 
   **[Check your chats](#are-your-keys-already-in-your-chats) · [Install Kai](#install) · [Limits](#what-kai-cant-do)**
