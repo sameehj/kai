@@ -74,13 +74,15 @@ What each tool does **by default**, before you add your own rules.
 
 ## Where Kai is stronger
 
-**It covers scripts too, for your keys, logins and wallets.** Hooks see what the agent asks to do. If it asks to run `python3 fix.py`, a hook sees that line, not the file the script opens. We measured this on ourselves: Kai's hooks alone stop [29 of 65 escape attempts](https://github.com/sameehj/kai/blob/master/docs/ESCAPES.md). That's why Kai 2.0 also uses Apple's Endpoint Security, where macOS checks the file being opened. You turn that on with **Files**, and [it has limits too]({{ '/docs/#limits' | relative_url }}).
+**Your agent can use your `.env` without seeing it.** Blocking a `.env` completely also breaks the app that needs it. Kai lets the app have the value and hides it from the agent. It's automatic in Claude Code, and works with `kai run` in others.
 
-**Your agent keeps working.** Blocking a `.env` completely also breaks the app that needs it. Kai lets the app have the value and hides it from the agent.
+**macOS checks every file the agent opens.** With **Files** on, that covers a recognized agent's commands, its scripts, its own file tools and the MCP servers it starts, and macOS blocks them from your keys, logins and wallets. Hooks alone can't do that. If an agent asks to run `python3 fix.py`, a hook sees that line, not the file the script opens. We measured this on ourselves: Kai's hooks alone stop [29 of 65 escape attempts](https://github.com/sameehj/kai/blob/master/docs/ESCAPES.md). That's why Kai 2.0 also uses Apple's Endpoint Security, and [it has limits too]({{ '/docs/#limits' | relative_url }}).
+
+HOL Guard's macOS sandbox, on by default for Claude Code and Codex since 3.63.0, [contains commands it can't prove safe](https://github.com/hashgraph-online/hol-guard/blob/v3.63.0/docs/guard/contained-entry.md) unless the agent's own sandbox is on, while [the agent's own file tools run outside it](https://github.com/hashgraph-online/hol-guard/blob/v3.63.0/docs/guard/silent-sandbox.md) and are checked by its hooks.
 
 **One setup.** Turn it on once. Claude Code, Codex and Cursor connect by themselves (Codex also asks you to trust Kai's hooks), and Kai recognizes others. [See every agent]({{ '/integrations/' | relative_url }}).
 
-**Nothing to sign up for.** No account, no cloud, no telemetry, and no AI model deciding what to stop.
+**No account.** Nothing to sign up for, no cloud, no telemetry, and no AI model deciding what to stop.
 
 ## Where another tool is stronger
 
