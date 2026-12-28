@@ -41,11 +41,11 @@ An agent that reads its MCP settings (`.mcp.json`, `~/.claude.json`, `~/.codex/c
 
 ## Certificates and test keys
 
-Certificates and public keys are open. A private key in a project is open to your agents when anyone can download it with the project, or when you say it's a test key. Kai asks once per project, and again only for new or changed keys. `~/.ssh`, `~/.gnupg`, cloud logins and `.env` are never part of that question.
+Certificates and public keys are open. A private key in a project is open to your agents when anyone can download it with the project, or when you say it's a test key. Kai asks once per project, and again only for new or changed keys. Keys that Git ignores or doesn't track are listed separately and start unselected. `~/.ssh`, `~/.gnupg`, cloud logins and `.env` are never part of that question.
 
 ## Login tools
 
-Kai lets `git`, `ssh`, `aws` and others use their own logins. When it can't verify the copy an agent runs, the agent's command stops and Kai shows a card: allow it with Touch ID and let the agent try again. An allowed copy stays allowed for all agents until the file changes.
+Kai lets `git`, `ssh`, `aws` and others use their own logins. When it can't verify the copy an agent runs, the agent's command stops and Kai shows a card: allow it with Touch ID and let the agent try again. An allowed copy stays allowed for all agents until the file changes. Tools that run as scripts, such as `aws`, `gcloud` and `npm`, are asked about once a day, in one question. Wallet tools (`solana`, `cast`) are asked about in every agent session. **Keep blocked** lasts until the tool changes; to undo either choice, open Settings → Advanced → Permissions.
 
 ## See it work
 
