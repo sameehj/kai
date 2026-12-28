@@ -79,7 +79,7 @@ struct FilesProtectionCard: View {
     private func isOn(_ r: WallReading) -> Bool {
         switch r {
         case .running(let l): return l >= 1
-        case .starting, .needsFullDiskAccess, .updating, .restartToUpdate, .oldBuild, .limited: return true
+        case .starting, .needsFullDiskAccess, .updating, .restartToUpdate, .oldBuild: return true
         default: return storage.isOn
         }
     }

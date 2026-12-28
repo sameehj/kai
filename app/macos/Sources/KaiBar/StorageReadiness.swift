@@ -19,7 +19,6 @@ enum StorageReadiness {
         var storageActive: Bool?          // health "Protected" (enforcing, no gap, not paused)
         var health: String = ""           // the extension's own health word
         var valve: String = "protect"     // safety valve: protect / degraded / stuck (ship-live §1)
-        var valveUntil: Double = 0        // when full checks are back (degraded), 0 unknown
         var valveNumbers: String = ""     // the last degrade's reason and numbers, for diagnostics
         var oldBuild: Bool = false        // older than the extension in this Kai.app
         var appMissing: Bool = false      // the extension saw no app heartbeat for 30 s
@@ -57,25 +56,7 @@ enum StorageReadiness {
     }
 
     static let protectedHeader = "Your keys, logins and agents' configuration are protected"
-    /// The safety valve fired (or the app was missing): amber, and the critical files are still denied.
-    static let degradedHeader = "Kai limited itself. Your secrets are still blocked; some other checks only record."
-    static let stuckHeader = degradedHeader + " It happened three times today, so it lasts until tomorrow."
     static let oldBuildHeader = "An old version of Files protection is still running. Open Kai to finish updating."
-    /// " Full checks are back at 14:32.", or "" when the time isn't known.
-    static func backAt(_ until: Double) -> String {
-        guard until > 0 else { return "" }
-        let t = DateFormatter.localizedString(from: Date(timeIntervalSince1970: until), dateStyle: .none, timeStyle: .short)
-        return " Full checks are back at \(t)."
-    }
-    /// The Files row: that Kai limited itself, and when it will be back.
-    static func limitedText(valve: String, until: Double) -> String {
-        let s = "Kai limited itself. Your secrets are still blocked."
-        switch valve {
-        case "degraded": return s + backAt(until)
-        case "stuck": return s + " Full checks are back tomorrow."
-        default: return s + " Full checks are back when Kai's app is running."
-        }
-    }
     static func isProtectedHeader(_ h: String) -> Bool { h == protectedHeader }
     /// Rows 1-4 and 6 gate the header; row 5 (agent integrations) is shown but doesn't.
     static let requiredRows = [0, 1, 2, 3, 5]
@@ -163,8 +144,8 @@ enum StorageReadiness {
         if let m {   // Copy diagnostics: the valve's numbers (never a path or a process)
             let lat = [m.authP50.map { String(format: "p50 %.2f ms", $0) }, m.authP99.map { String(format: "p99 %.2f ms", $0) }]
                 .compactMap { $0 }.joined(separator: ", ")
-            extra.append("Safety valve: \(m.valve)" + (lat.isEmpty ? "" : "; file checks over the last minute: \(lat)") +
-                         (m.valveNumbers.isEmpty ? "" : "; last pause: \(m.valveNumbers)"))
+            extra.append("File checks: \(m.valve == "protect" ? "normal speed" : "slow today, still on")" + (lat.isEmpty ? "" : "; file checks over the last minute: \(lat)") +
+                         (m.valveNumbers.isEmpty ? "" : "; last slow period: \(m.valveNumbers)"))
             if m.appMissing { extra.append("Kai's app wasn't running: secrets were blocked, some other checks only recorded.") }
         }
         let head = r.header.hasSuffix(".") ? r.header : r.header + "."
@@ -206,7 +187,6 @@ enum StorageReadiness {
         m.oldBuild = fresh && bundledBuild > 0 && (Int(obj["build"] as? String ?? "") ?? 0) < bundledBuild
         if fresh, let v = obj["valve"] as? [String: Any] {
             m.valve = v["mode"] as? String ?? "protect"
-            m.valveUntil = (v["degraded_until"] as? NSNumber)?.doubleValue ?? 0
             let reason = v["last_reason"] as? String ?? ""
             if !reason.isEmpty {
                 let p99 = (v["last_p99_ms"] as? NSNumber)?.doubleValue ?? 0

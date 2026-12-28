@@ -1230,7 +1230,7 @@ struct WallPill: View {
     private var color: Color {
         switch word {
         case "blocking": return Theme.lime
-        case "watching", "starting", "old version", "limited", "updating": return Theme.amber
+        case "watching", "starting", "old version", "updating": return Theme.amber
         case "unhealthy": return Theme.coral
         default: return Theme.muted
         }

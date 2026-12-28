@@ -185,7 +185,7 @@ let hb = """
 let mv = StorageReadiness.measure(storageHealth: hb, networkLevel: 1, hooksOK: true)
 check(mv.valve == "degraded" && mv.authP99 == 6.5 && mv.valveNumbers.contains("p99 7.2"), "heartbeat valve parsed: \(mv.valveNumbers)")
 let diag = StorageReadiness.lines(StorageReadiness.evaluate(mv), mv)
-check(diag.contains { $0.hasPrefix("Safety valve: degraded") && $0.contains("p99 6.50 ms") && $0.contains("1 today") },
+check(diag.contains { $0.hasPrefix("File checks: slow today, still on") && $0.contains("p99 6.50 ms") && $0.contains("1 today") },
       "Copy diagnostics carries the latency numbers and the degrade: \(diag)")
 check(!diag.joined().contains("/Users/"), "diagnostics hold no path")
 

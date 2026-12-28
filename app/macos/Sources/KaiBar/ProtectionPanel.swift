@@ -41,7 +41,7 @@ enum ProtectionLive {
         return ProtectionInputs(files: f, internet: internet(wall), agents: readings,
                                 valuesHidden: Int(values), stopped: model.stoppedTodayCount,
                                 paused: GrantManager.shared.pauseState(nil) != Int32(KAI_PAUSE_NONE),
-                                kaiProblem: problem, limitedText: f == .limited ? StorageWall.limitedText() : nil)
+                                kaiProblem: problem)
     }
 
     /// The measured heartbeat wins; macOS's answer says what's missing.
@@ -51,7 +51,6 @@ enum ProtectionLive {
         switch kai_wall_truth("storage") {
         case Int32(KAI_WALL_TRUE_NO_ACCESS): return .needsFullDiskAccess
         case Int32(KAI_WALL_TRUE_OLD): return .oldBuild
-        case Int32(KAI_WALL_TRUE_LIMITED): return .limited
         default: break
         }
         let level = Int(kai_wall_observed_level("storage"))

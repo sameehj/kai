@@ -518,7 +518,7 @@ int kai_cmd_doctor(void) {
             printf("  %s %s: running, %s, heartbeat %llds old, policy %s\n", stale || truth != KAI_WALL_TRUE_OK ? "!" : "✓", walls[i][1],
                    truth == KAI_WALL_TRUE_OLD ? "an OLD BUILD (open Kai to finish updating)"
                    : truth == KAI_WALL_TRUE_NO_ACCESS ? "without Full Disk Access"
-                   : truth == KAI_WALL_TRUE_LIMITED ? "limited (secrets still blocked, some other checks only record)" : wall_word(lvl, 1), age, !have ? "version not reported (older extension)"
+                   : wall_word(lvl, 1), age, !have ? "version not reported (older extension)"
                    : stale ? "not the current file yet (reloads within seconds)" : "current");
         }
         printf("Enforcement coverage\n");
