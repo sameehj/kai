@@ -2130,6 +2130,10 @@ int kai_sw_decide(const kai_sw_subject *s, const char *home, const char *path, i
         d->verdict = KAI_SW_DENY;
         d->notify = 1;
         deny_text(s, &c, op, d->text, sizeof d->text);
+        if (s->key_asked && by_agent && c.category == KAI_SW_KEYSTORE) {
+            size_t l = strlen(d->text);
+            snprintf(d->text + l, sizeof d->text - l, " If it's a test key, approve it in the Kai app, then try again.");
+        }
         kai_strlcpy(d->reason, by_agent ? "agent" : "unattributed", sizeof d->reason);
         return d->verdict;
     }

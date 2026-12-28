@@ -5,7 +5,7 @@
 // hands to a stranger is no secret. There is no list of known projects.
 //
 // Kai never opens the project's key files here: it asks for the commit's own
-// *.pem / *.key files, and keeps the Git ids of the ones the host really sent.
+// key files (*.pem, *.key, *.p12, ...), and keeps the Git ids of the ones the host really sent.
 // Foundation only (tests/app/tools_main.swift).
 import Foundation
 
@@ -38,8 +38,7 @@ enum PublicKeyCheck {
     }
 
     static func isKeyName(_ p: String) -> Bool {
-        let l = p.lowercased()
-        return l.hasSuffix(".pem") || l.hasSuffix(".key")
+        ProjectKeyList.isKeyName(p)
     }
     static func isID(_ s: String) -> Bool { s.count == 40 && s.allSatisfy { $0.isHexDigit && !$0.isUppercase } }
 
@@ -97,6 +96,19 @@ enum PublicKeyCheck {
     }
 
     enum Result: Equatable { case none, notPublic, publicIDs([String]) }   // none: no key-named files here
+
+    /// The project's key files as last committed (empty = none, nil = no answer),
+    /// to notice when they change. Asks only the project's own folder.
+    static func committedKeys(project root: String) -> [String]? {
+        guard let git else { return nil }
+        let t = run(git, ["-c", "safe.directory=*", "-C", root, "ls-tree", "-r", "-z", "HEAD"], home: NSTemporaryDirectory(), seconds: 15)
+        return t.map { keyIDs(tree: $0).sorted() }
+    }
+
+    /// One git command in the project, for the lists of its own files.
+    static func inProject(_ root: String, _ args: [String]) -> String? {
+        git.flatMap { run($0, ["-c", "safe.directory=*", "-C", root] + args, home: NSTemporaryDirectory(), seconds: 20) }
+    }
 
     /// Ask the project's own host. Off the main thread: it can take a while.
     static func check(project root: String) -> Result {

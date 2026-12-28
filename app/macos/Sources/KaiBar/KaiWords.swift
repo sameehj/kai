@@ -224,7 +224,7 @@ enum StopReason: String, CaseIterable, Equatable {
             || [".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile"].contains(rule) { return .shellStartup }
         if any(path, [".codex/auth.json", ".credentials.json", ".gemini/oauth", "oauth_creds"])
             || any(detail, ["an openai api key", "an anthropic api key", "an openrouter api key"]) { return .aiLogin }
-        if any(path, [".claude/settings", ".codex/", ".cursor/", "hooks.json", "config.toml"]) { return .agentSettings }
+        if any(path, [".claude/settings", ".codex/", ".cursor/", ".grok/", "hooks.json", "config.toml"]) { return .agentSettings }
         if rule == ".env" || rule.hasPrefix(".env.") || file == ".env" || (file.hasPrefix(".env.") && !detail.contains("private key")) { return .envFile }
         if any(path, [".aws", "gcloud", ".azure", ".kube"]) || any(detail, ["an aws access key", "an aws secret key", "a google api key"]) { return .cloudCredential }
         if any(path, ["private_key", ".pem", ".key", "id_rsa", "id_ed25519", "id_ecdsa", "/.ssh"]) || detail.contains("a private key") { return .privateKey }

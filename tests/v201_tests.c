@@ -42,6 +42,53 @@ static int decide(int attr, const char *path, const char *exe, const char *sid, 
     return kai_sw_decide(&s, "/Users/u", path, KAI_SW_OP_READ, 0, d);
 }
 
+/* the owner is being asked about this project's keys: the stop says where */
+static void key_question(void) {
+    kai_sw_subject s;
+    kai_sw_decision d;
+    memset(&s, 0, sizeof s);
+    s.attribution = KAI_ATTR_AGENT; s.process = "p"; s.agent = "codex"; s.exe = "/bin/cat"; s.file_key_material = 1;
+    printf("a stop for a key says what to do\n");
+    CHECK(kai_sw_decide(&s, "/Users/u", "/Users/u/w/certs/server.key", KAI_SW_OP_READ, 0, &d) == KAI_SW_DENY &&
+          !strstr(d.text, "approve it"), "no question waiting: only what was stopped");
+    s.key_asked = 1;
+    CHECK(kai_sw_decide(&s, "/Users/u", "/Users/u/w/certs/server.key", KAI_SW_OP_READ, 0, &d) == KAI_SW_DENY &&
+          strstr(d.text, "approve it in the Kai app, then try again."), "a question waiting: approve it in the Kai app");
+    CHECK(kai_sw_decide(&s, "/Users/u", "/Users/u/.ssh/id_ed25519", KAI_SW_OP_READ, 0, &d) == KAI_SW_DENY &&
+          !strstr(d.text, "approve it"), "...never for an SSH key");
+}
+
+/* what the owner decided can't be written by an agent: not through its own
+ * tools, not in a command, not with the kai program */
+static void only_the_owner(void) {
+    char err[256] = "";
+    kai_policy *p = kai_policy_from_string(kai_default_policy(), err, sizeof err);
+    static const char *const F[] = {"rules/x.json", "grants/x.json", "pending-tools/x.json", "public-keys/x.keys", "project-keys/x.keys",
+                                    "tools-listed.json", "day-tools.json", "agent-programs.json", "approval.key"};
+    char why[200], what[160];
+    printf("only the owner approves\n");
+    for (size_t i = 0; p && i < sizeof F / sizeof F[0]; i++) {
+        char f[900];
+        snprintf(f, sizeof f, "%s/kai/%s", base, F[i]);
+        snprintf(what, sizeof what, "an agent can't write %s", F[i]);
+        CHECK(kai_path_protected(p, f, NULL, why, sizeof why) && kai_rule_is_builtin(why) && !kai_control_read_allowed(why), what);
+    }
+    unsigned char bad[32] = {9};
+    char fp[65];
+    memset(fp, 'a', 64); fp[64] = '\0';
+    char id[90];
+    snprintf(id, sizeof id, KAI_TOOL_IDENTITY "%s", fp);
+    mkdir(at("forged"), 0700); mkdir(at("forged/grants"), 0700); mkdir(at("forged/rules"), 0700);
+    char *j = kai_rule_build_json("r", KAI_RULE_ALLOW, id, "gh", "/opt/homebrew/bin/gh", KAI_OP_TOOL, 1, 1, bad, 32);
+    if (j) put(at("forged/rules/r.json"), j);
+    free(j);
+    unsigned char key[32] = {1};
+    kai_approval_store *s = kai_approval_store_open(NULL, at("forged/grants"), key, 32, 0);
+    CHECK(s && !kai_approval_store_tool_copy(s, "gh", fp), "an approval somebody else wrote doesn't count");
+    if (s) kai_approval_store_close(s);
+    kai_policy_free(p);
+}
+
 static void tools(void) {
     kai_sw_decision d;
     const char *gh = "/opt/homebrew/Cellar/gh/2.76.1/bin/gh", *hosts = "/Users/u/.config/gh/hosts.yml";
@@ -251,7 +298,7 @@ int main(int argc, char **argv) {
     setenv("KAI_HOME", at("kai"), 1);
     mkdir(at("kai"), 0700);
     mcp_keys(); mcp_server_env(); model_server(argv[0]);
-    tools(); upkeep(); copies(); approvals(); projects(); text_or_open();
+    tools(); key_question(); only_the_owner(); upkeep(); copies(); approvals(); projects(); text_or_open();
     agents_by_path();
     own_folders();
     codex_trust(); temp_keys();

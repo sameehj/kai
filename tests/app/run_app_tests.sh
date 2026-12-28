@@ -59,10 +59,13 @@ build cov      coverage_main.swift "$S/Sessions.swift" "$S/LiveCoverage.swift"
 build preview3 preview3_main.swift $FEED "$S/NotifyPlan.swift" "$S/KaiWords.swift" "$S/StorageGroups.swift" "$S/CardText.swift" "$S/AgentIconSource.swift" "$S/SettingsModel.swift"
 # 2.0.1: tools and keys: addresses asked, ids that count, one list.
 build tools    tools_main.swift    "$S/PublicKeyCheck.swift" "$S/ToolRequests.swift"
+# 2.0.1: the one list of login tools, with the real rules from libkai.
+[ -f "$ROOT/libkai.a" ] || make -C "$ROOT" libkai.a > /dev/null
+build scan     scan_main.swift     -I "$ROOT/app/macos/KaiCore" "$S/PublicKeyCheck.swift" "$S/ToolRequests.swift" "$S/ToolScan.swift" "$ROOT/libkai.a"
 wait
 
 # Any compile failure fails the suite, as before (its log is shown).
-for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update tools; do
+for n in reach cards notify activity cardtext ask now v051 storage v053 storage2 sessions cov preview3 update tools scan; do
     cat "$OUT/$n/build.log"
     [ "$(cat "$OUT/$n/build.rc")" = 0 ] || { echo "  FAIL $n: swiftc failed"; exit 1; }
 done
@@ -83,6 +86,7 @@ rc=0
 "$OUT/preview3/run" || rc=1
 "$OUT/update/run" || rc=1
 "$OUT/tools/run" || rc=1
+"$OUT/scan/run" || rc=1
 # app and CLI can't drift apart: decode the built kai's snapshot
 if [ -x "$ROOT/kai" ]; then
     SO="$OUT/snap"

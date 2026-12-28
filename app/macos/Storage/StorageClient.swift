@@ -1354,7 +1354,8 @@ final class StorageClient {
                 #else
                 let cleared = kai_key_name_cleared(pol, p, nil, why) == 1 || (write && kai_new_key_file(pol, p, nil) == 1)
                 #endif
-                if cleared || keyIsOpen(proc, p, agent: agent) { continue }
+                var keysAsked = false
+                if cleared || keyIsOpen(proc, p, agent: agent, asked: &keysAsked) { continue }
                 // 2.0.1: deleting a key in a temp folder harms nobody
                 if op == "unlink" && kai_temp_key_file(pol, p, nil) == 1 { continue }
                 // An agent READING its own hook config (not Kai's home, not a
@@ -1413,7 +1414,7 @@ final class StorageClient {
                     // Built-in control paths cannot be granted, so theirs is a
                     // never-tier (4) "Always protected" card with no allow button.
                     // preview.4: no card when nobody is waiting (an agent's updater).
-                    if !isBackgroundStop(proc, sid: stopSession(proc)) {
+                    if !keysAsked, !isBackgroundStop(proc, sid: stopSession(proc)) {   // the app asks once for the project
                         requestApproval(proc, path: p, agent: agent, opStr: grantOp, rule: reason)
                     }
                     #endif
@@ -1850,7 +1851,7 @@ final class StorageClient {
     /// it, the owner allowed this project's keys, or this session made it. If
     /// not, the app is told, and asks once for the project if the key isn't
     /// public. Only where nothing but the *.pem / *.key names protects the file.
-    private func keyIsOpen(_ proc: UnsafeMutablePointer<es_process_t>, _ p: String, agent: String) -> Bool {
+    private func keyIsOpen(_ proc: UnsafeMutablePointer<es_process_t>, _ p: String, agent: String, asked: inout Bool) -> Bool {
         #if KAI_STORAGE_ENFORCE
         guard let gs = grantStore, ToolProof.isKeyName(p), kai_approval_store_key_names_only(gs, p) == 1,
               let id = ToolProof.blobID(p) else { return false }
@@ -1862,6 +1863,7 @@ final class StorageClient {
         var root = [CChar](repeating: 0, count: 1024)
         if kai_project_root(homeDir(), p, &root, root.count) == 1 {
             let r = String(cString: root)
+            asked = true
             ask(["kind": "project-keys", "project": r, "agent": agent, "session": sess.sid, "blob": id,
                  "file": String(p.dropFirst(r.count + 1))], key: "keys|\(r)")
         }
@@ -2159,9 +2161,9 @@ final class StorageClient {
             // *.pem / *.key: protected only if the file holds a private key (-1 unknown = protected)
             var keyMaterial: Int32 = cls.needs_content != 0 ? keyMaterialOf(p, write: write && !isRename) : -1
             // 2.0.1: a key that is no secret from this process counts as none
-            var openKey = false
+            var openKey = false, keysAsked = false
             if keyMaterial == 1 || (cls.category == Int32(KAI_SW_KEYSTORE) && cls.needs_content == 0),
-               attr != Int32(KAI_ATTR_VERIFIED.rawValue), keyIsOpen(proc, p, agent: agentLabel) {
+               attr != Int32(KAI_ATTR_VERIFIED.rawValue), keyIsOpen(proc, p, agent: agentLabel, asked: &keysAsked) {
                 keyMaterial = 0; openKey = true
             }
             // 2.0.1: a login tool is itself by proof, not by its name
@@ -2197,6 +2199,7 @@ final class StorageClient {
                 subj.tool_approved = approved ? 1 : 0
                 subj.no_login = noLogin
                 subj.key_open = openKey ? 1 : 0
+                subj.key_asked = keysAsked ? 1 : 0
                 subj.via_mask = viaMask
                 subj.mcp_server = mcpServer
                 subj.mask_root = isMaskRoot ? 1 : 0

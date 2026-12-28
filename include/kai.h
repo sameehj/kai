@@ -1524,6 +1524,7 @@ typedef struct {
     /* 2.0.1: 1 when the owner approved this tool: this exact copy, or for this
      * session (kai_sw_tool_claim says which it needs). */
     int tool_approved;
+    int key_asked;            /* 2.0.1: the app asks the owner about this project's keys: the text says so */
     int key_open;             /* 1: a private key that is no secret from this process (kai_approval_store_key_open,
                                * or its own work made it) */
     int no_login;             /* 1: the file was read and holds no login (kai_login_in_text) */
