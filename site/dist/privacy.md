@@ -23,10 +23,6 @@ Kai checks what AI coding agents (Claude Code, Codex, Grok Build and others) do 
 
 When you report a false positive with `kai report` or "Not a threat", Kai writes the report to a local file and opens a pre-filled GitHub issue in your browser. Nothing is sent unless you submit that issue yourself.
 
-## If you contact us
-
-The [Kai for teams]({{ '/teams/' | relative_url }}) form on this website sends what you enter: your name, work email, company, how many Macs would use Kai, the agents you use, what you need, and anything you add. It goes through [Web3Forms](https://web3forms.com/privacy), which emails it to us, and [hCaptcha](https://www.hcaptcha.com/privacy) checks that you're a person. Both services see your IP address, and their own privacy policies apply. We use your details only to reply. The form is on the website: the Kai app itself still sends us nothing.
-
 ## Contact
 
 Questions: open an issue at [github.com/sameehj/kai](https://github.com/sameehj/kai/issues). Security reports: see [SECURITY.md](https://github.com/sameehj/kai/blob/master/SECURITY.md).
